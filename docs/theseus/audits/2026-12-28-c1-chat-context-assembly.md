@@ -10,18 +10,18 @@ Source evidence: repository source at the pinned revision, existing tests listed
 
 | Entry | Location | Assembly path | Notes |
 | --- | --- | --- | --- |
-| Web chat (`POST /api/chat`) | `routes/chat_routes.py:2342` | `build_chat_context(...)` | History, system/preface, client runtime context, active document, memory/web (options and agent-mode assembly feed the same model call. |
+| Web chat (`POST /api/chat`) | `routes/chat_routes.py:2342` | `build_chat_context(...)` | History, system/preface, client runtime context, active document, memory/web options and agent-mode assembly feed the same model call. |
 | Streaming chat (`POST /api/chat/stream`) | `routes/chat_routes.py:2566` | `build_chat_context(...)` and streaming agent path | Native document streaming and live events use this path. |
 | Resume/stop/finish/status | `routes/chat_routes.py:5434`, `5469`, `5476`, `5487` | Runtime/session state and stored messages | Resume replays or continues an existing run; stop/finish change lifetime, not context assembly. |
 | Inject context | `routes/chat_routes.py:5510` | Context injection into an active session | Adds context to subsequent turns. |
 | Chat search/rewrite | `routes/chat_routes.py:5525`, `5549` | History search/rewrite requests | Uses message history; not a full agent turn. |
 | Shared chat helper | `routes/chat_helpers.py:1334` (`build_chat_context`) | Volatile placement (`before_history` default, optional `before_latest_user`, helpers at `1192-1335`, placement at `1556-1563`) → context resolution (`1595-1604`) → compaction (`1607`) → trimming (`1619`) | Primary chat/agent context assembly entrypoint. |
-| Agent system/context assembly | `src/agent_loop.py:14377` (`_build_system_prompt` ), `14959-15002` | System prompt, runtime helpers, active document, email, skills and datetime messages | Also inserts runtime/document/skill/datetime context around the latest user message. |
+| Agent system/context assembly | `src/agent_loop.py:14377` (`_build_system_prompt`), `14959-15002` | System prompt, runtime helpers, active document, email, skills and datetime messages | Also inserts runtime/document/skill/datetime context around the latest user message. |
 | Tool result continuation | `src/agent_loop.py:15654` (`_append_tool_results`) | Appends assistant tool calls and tool results; metadata/capabilities at `15858-15870` | This is where native tool-call evidence enters the next model request. |
 | Agent completion gate | `src/agent_loop.py:24911-24919` | `requirements_from_runtime_context` → evidence ledger → completion gate | Couples the route-supplied runtime context to completion requirements. |
 | Group orchestration | `routes/group_routes.py:439`; `services/group/orchestrator.py:26-35`, `51` | `_peer_message_payload`, peer synchronization | Peer messages are wrapped as group payloads rather than ordinary chat history. |
 | Deep Research | `src/deep_research.py:522`, `794`, `848-851`, `879-899`, `939-957`, `1022-1035`, `1945-2036`; `src/research_handler.py:362-408` | Dedicated research prompts and staged messages | Separate assembly path; see comparison below. |
-| Auxiliary prompts | `src/memory.py:659`; `routes/memory/memory_routes.py:26`, `278`, `305`; `routes/history/history_routes.py:980-1025`; `routes/editor_agent_routes.py:790`; `src/background_tool_jobs.py:75`, `140`; `src/request_models.py:115` | Per-feature prompt messages | Not all route through `build_chat_context`; each feature owns its prompt text. |
+| Auxiliary prompts | `src/memory.py:659`; `routes/memory/memory_routes.py:26`, `278`, `305`; `routes/history/history_routes.py:980-1025`; `routes/editor_agent_routes.py:790`; `src/background_tool_jobs.py:75`, `140`; `src/request_models.py:115` | Per-feature prompt messages | Not all route through `build_chat_context`; each feature owns its prompt text. |
 
 ## Context and injection inventory
 
