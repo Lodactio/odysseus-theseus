@@ -539,7 +539,10 @@ def setup_group_routes(
                 if snapshot["finished"] or sub_queue is None:
                     return
                 try:
-                    await asyncio.wait_for(sub_queue.get(), timeout=DEFAULT_FALLBACK_POLL_MS / 1000)
+                    signal = await asyncio.wait_for(sub_queue.get(), timeout=DEFAULT_FALLBACK_POLL_MS / 1000)
+                    if signal is None:
+                        execution.subscribers.discard(sub_queue)
+                        sub_queue = None  # Fetch the final guarded snapshot, then detach.
                 except asyncio.TimeoutError:
                     pass  # Check revocation even when the producer is idle.
         finally:

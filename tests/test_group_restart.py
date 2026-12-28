@@ -412,6 +412,69 @@ def test_snapshot_admitted_before_delete_finishes_acquisition_before_delete(job_
         assert client.get(f"{BASE}/delete-race/resume").status_code == 404
 
 
+def test_generic_snapshot_finishes_acquisition_before_delete(job_database, tmp_path, monkeypatch):
+    """The generic job route fences acquisition against real account deletion."""
+    from core import auth
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    manager = auth.AuthManager(str(tmp_path / "auth.json"))
+    assert manager.setup("admin", "AdminPass12345!")
+    assert manager.create_user("alice", "AlicePass12345!")
+    generation = manager.get_user_created_stamp("alice")
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    store = JobStore()
+    claim = start_turn(store, "alice", generation, "generic-delete", "once")
+    store.renew(claim, events=[{"event": "participant_completed", "message": "private"}])
+    entered, release, deleting, deleted = (threading.Event() for _ in range(4))
+    original = JobStore.events_after
+
+    def paused(self, job_id, number, caller, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return original(self, job_id, number, caller, **kwargs)
+
+    monkeypatch.setattr(JobStore, "events_after", paused)
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def attach(request, call_next):
+        request.state.current_user = "alice"
+        request.state.owner_created = generation
+        return await call_next(request)
+
+    app.include_router(setup_job_routes())
+    results = {}
+    with TestClient(app) as client:
+        reader = threading.Thread(target=lambda: results.setdefault(
+            "snapshot", client.get(f"/api/jobs/{claim.job_id}/resume")))
+
+        def delete():
+            deleting.set()
+            results["deleted"] = manager.delete_user("alice", "admin")
+            deleted.set()
+
+        worker = threading.Thread(target=delete)
+        reader.start()
+        try:
+            assert entered.wait(5)
+            worker.start()
+            assert deleting.wait(5)
+            assert not deleted.wait(0.3)
+        finally:
+            release.set()
+            reader.join(10)
+            if worker.ident:
+                worker.join(10)
+        assert not reader.is_alive() and not worker.is_alive()
+        assert results["deleted"] is True
+        assert results["snapshot"].status_code == 200
+        assert "private" in results["snapshot"].text
+        for method, suffix in ((client.get, "resume"), (client.get, "stream"), (client.post, "cancel")):
+            response = method(f"/api/jobs/{claim.job_id}/{suffix}")
+            assert response.status_code == 404
+            assert "private" not in response.text
+
+
 def test_delete_tombstone_before_snapshot_refuses_events(job_database, tmp_path, monkeypatch):
     """An in-progress deletion that wins admission makes replay unavailable."""
     from core import auth
@@ -444,6 +507,7 @@ def test_delete_tombstone_before_snapshot_refuses_events(job_database, tmp_path,
         return await call_next(request)
 
     app.include_router(setup_group_routes())
+    app.include_router(setup_job_routes())
     with TestClient(app) as client:
         worker = threading.Thread(target=delete)
         worker.start()
@@ -452,6 +516,10 @@ def test_delete_tombstone_before_snapshot_refuses_events(job_database, tmp_path,
             assert result["deleted"] is True
             for suffix in ("resume", "stream"):
                 response = client.get(f"{BASE}/delete-first/{suffix}")
+                assert response.status_code == 404
+                assert "private" not in response.text
+            for method, suffix in ((client.get, "resume"), (client.get, "stream"), (client.post, "cancel")):
+                response = method(f"/api/jobs/{claim.job_id}/{suffix}")
                 assert response.status_code == 404
                 assert "private" not in response.text
         finally:
