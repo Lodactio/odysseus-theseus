@@ -162,8 +162,7 @@ export function pasteRecorder(textarea) {
     takeScripted();
     announced = true;
     keep();
-    selection = event.inputType?.startsWith('insert')
-      ? [textarea.selectionStart, textarea.selectionEnd] : null;
+    selection = [textarea.selectionStart, textarea.selectionEnd];
   });
   textarea.addEventListener('input', (event) => {
     const before = value;
@@ -171,11 +170,17 @@ export function pasteRecorder(textarea) {
     // scripted replacement must still recover the remembered paste ranges.
     if (event.isTrusted === false && !event.inputType) takeScripted();
     else if (announced || PASTE_INPUTS.has(event.inputType)) {
-      // The selection disambiguates repeated text at the insertion point.
-      const replaced = selection
-        && value.slice(0, selection[0]) === textarea.value.slice(0, selection[0])
-        && value.slice(selection[1]) === textarea.value.slice(textarea.selectionStart)
-        ? selection : null;
+      // Selection and the final caret disambiguate repeated text. A deletion
+      // can extend beyond a collapsed selection (Backspace, Delete or a word).
+      let replaced = null;
+      if (selection && event.inputType?.startsWith('insert')) replaced = selection;
+      if (selection && event.inputType?.startsWith('delete')) {
+        const start = textarea.selectionStart;
+        replaced = [start, start + value.length - textarea.value.length];
+      }
+      if (replaced && (replaced[1] < replaced[0]
+        || value.slice(0, replaced[0]) !== textarea.value.slice(0, replaced[0])
+        || value.slice(replaced[1]) !== textarea.value.slice(textarea.selectionStart))) replaced = null;
       sync(replaced);
     }
     else takeScripted();
