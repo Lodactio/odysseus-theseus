@@ -84,6 +84,10 @@ Deep Research does not call `routes.chat_helpers.build_chat_context`; it builds 
 
 ## Pinned fixtures and checks
 
+### Slice 4 correction to the reconstructed receipt
+
+The original fixture's successful `exit_code: 0` was a hypothetical normalized event, not a captured dispatcher receipt. At the pinned base, `CreateDocumentTool.execute` returned document fields after commit without an exit code; the journal required an integer exit code for an authoritative success. A temporary-database test reproduced that discrepancy through the native-call parser, dispatcher and journal. The Slice 4 work adds a producer success code and records the committed editor document's ID, title, version, action, execution and native call identity separately from filesystem mutation evidence. A document title is not evidence that a workspace file exists. The original fixture stays a negative case because it has no document receipt; it does not demonstrate a live provider trace.
+
 Fixtures (sanitized reconstructions, no private data):
 
 - `tests/fixtures/c1/native_tool_only_create_document.json` — native `create_document` receipt with empty `client_runtime_context.completion_requirements`, exact current notice, and alternate inferred-requirements result.
