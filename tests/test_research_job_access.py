@@ -23,6 +23,10 @@ URL = "http://models.test:8000/v1/chat/completions"
 
 @pytest.fixture
 def accounts(monkeypatch):
+    # Keep auth_helpers' imported auth_disabled function bound to the real
+    # environment-aware implementation before stubbing the owner module.
+    import src.auth_helpers
+
     manager = SimpleNamespace(is_configured=True, users={"ada": {}}, privileges={})
     manager.get_privileges = lambda owner: manager.privileges
     monkeypatch.setattr("core.auth.get_auth_manager", lambda: manager)
@@ -133,13 +137,20 @@ def test_a_reader_gets_no_event_twice_when_one_is_saved_meanwhile(client, monkey
     assert [seen["last"]] == [event["number"] for event in seen["events"]]
 
 
-def test_deleting_a_report_deletes_its_jobs(client, job_database, tmp_path):
+def test_deleting_an_unstamped_report_does_not_forget_its_jobs(client, job_database, tmp_path, monkeypatch):
     store = JobStore()
     store.finish(store.claim(_job(), "r"), RunPhase.SUCCEEDED)
     (tmp_path / "rp-1.json").write_text('{"owner": "ada", "query": "q"}')
-    assert client.delete("/api/research/rp-1").json() == {"deleted": True}
+
+    def refused(*args, **kwargs):
+        raise AssertionError("username forget is not the research delete path")
+
+    monkeypatch.setattr("src.research_jobs.forget_research", refused)
+    response = client.delete("/api/research/rp-1")
+    assert response.status_code == 404
+    assert (tmp_path / "rp-1.json").exists()
     with job_database() as db:
-        assert db.query(database.ExecutionJob).count() == db.query(database.ExecutionTask).count() == 0
+        assert db.query(database.ExecutionJob).count() == 1
 
 
 def test_research_reads_are_fenced_against_account_deletion(job_database, tmp_path, monkeypatch):
@@ -674,3 +685,206 @@ async def test_manage_research_auth_disabled_reads_only_absent_uuid_empty_owner(
     with bind_request_authority(_report_authority("ada")):
         named_caller = await do_manage_research(json.dumps({"action": "list"}), owner="ada")
     assert named_caller["error"] == "Research is not available for this account."
+
+
+def _ada_account(tmp_path, monkeypatch):
+    from core import auth
+
+    manager = auth.AuthManager(str(tmp_path / "auth.json"))
+    assert manager.setup("admin", "AdminPass12345!")
+    assert manager.create_user("ada", "AdaPass12345!")
+    generation = manager.get_user_created_stamp("ada")
+    account_id = manager.signed_in_account_id("ada", generation)
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    return manager, generation, account_id
+
+
+def _stamped_job(account_id, subject="rp-1", *, finish=True):
+    job = JobStore().start(
+        RESEARCH_KIND,
+        Caller("ada", CallerKind.APP),
+        JobInput("q", options={
+            "endpoint": endpoint_identity(URL),
+            "model": "m",
+            RESEARCH_ACCOUNT_ID: account_id,
+        }),
+        subject=subject,
+    )[0]
+    if finish:
+        JobStore().finish(JobStore().claim(job, "r"), RunPhase.SUCCEEDED)
+    return job
+
+
+def _delete_app(tmp_path, monkeypatch, generation, manager):
+    from routes.research import research_routes
+
+    monkeypatch.setattr(rh, "RESEARCH_DATA_DIR", tmp_path)
+    monkeypatch.setattr(research_routes, "DEEP_RESEARCH_DIR", str(tmp_path))
+    handler = rh.ResearchHandler.__new__(rh.ResearchHandler)
+    handler._active_tasks = {}
+    app = FastAPI()
+    app.state.auth_manager = manager
+
+    @app.middleware("http")
+    async def identify(request, call_next):
+        request.state.current_user = "ada"
+        request.state.owner_created = generation
+        request.state.api_token = False
+        return await call_next(request)
+
+    app.include_router(research_routes.setup_research_routes(handler))
+    return TestClient(app), handler
+
+
+def test_deleting_a_stamped_report_deletes_its_named_jobs(job_database, tmp_path, monkeypatch):
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
+    _stamped_job(account_id)
+    (tmp_path / "rp-1.json").write_text(
+        '{"owner": "renamed", "query": "q", "research_account_id": "%s"}' % account_id,
+        encoding="utf-8",
+    )
+
+    def refused(*args, **kwargs):
+        raise AssertionError("username forget is not the research delete path")
+
+    monkeypatch.setattr("src.research_jobs.forget_research", refused)
+    client, _handler = _delete_app(tmp_path, monkeypatch, generation, manager)
+    assert client.delete("/api/research/rp-1").json() == {"deleted": True}
+    assert not (tmp_path / "rp-1.json").exists()
+    with job_database() as db:
+        assert db.query(database.ExecutionJob).count() == db.query(database.ExecutionTask).count() == 0
+
+
+def test_delete_keeps_a_report_another_job_still_needs(job_database, tmp_path, monkeypatch):
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
+    _stamped_job(account_id)
+    _stamped_job(account_id, finish=False)
+    (tmp_path / "rp-1.json").write_text(
+        '{"owner": "ada", "research_account_id": "%s"}' % account_id, encoding="utf-8")
+    client, _handler = _delete_app(tmp_path, monkeypatch, generation, manager)
+    assert client.delete("/api/research/rp-1").json() == {"deleted": False}
+    assert (tmp_path / "rp-1.json").exists()
+    with job_database() as db:
+        assert db.query(database.ExecutionJob).count() == 2
+
+
+def test_delete_refuses_a_report_whose_account_does_not_match(job_database, tmp_path, monkeypatch):
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
+    _stamped_job(account_id)
+    (tmp_path / "rp-1.json").write_text(
+        '{"owner": "ada", "research_account_id": "%s"}' % BOB_REPORT_ID, encoding="utf-8")
+    client, _handler = _delete_app(tmp_path, monkeypatch, generation, manager)
+    assert client.delete("/api/research/rp-1").status_code == 404
+    assert (tmp_path / "rp-1.json").exists()
+    with job_database() as db:
+        assert db.query(database.ExecutionJob).count() == 1
+
+
+def test_start_research_stamps_only_a_canonical_account_id(job_database, monkeypatch, tmp_path):
+    monkeypatch.setattr(rh, "RESEARCH_DATA_DIR", tmp_path)
+    handler = rh.ResearchHandler.__new__(rh.ResearchHandler)
+    handler._active_tasks = {}
+    handler._legacy_engine = None
+    monkeypatch.setattr(handler, "_launch", lambda *args, **kwargs: None)
+    handler.start_research("rp-stamp", "q", URL, "m", owner="ada", account_id=ADA_REPORT_ID)
+    job = JobStore().latest(RESEARCH_KIND.name, "rp-stamp", Caller("ada", CallerKind.APP))
+    assert job.input.options[RESEARCH_ACCOUNT_ID] == ADA_REPORT_ID
+    report = handler._report_data({
+        **handler._entry_for(job), "status": "done", "result": "body",
+    })
+    assert report[RESEARCH_ACCOUNT_ID] == ADA_REPORT_ID
+    assert report["owner"] == "ada"
+    handler.start_research("rp-plain", "q", URL, "m", owner="ada")
+    plain = JobStore().latest(RESEARCH_KIND.name, "rp-plain", Caller("ada", CallerKind.APP))
+    assert RESEARCH_ACCOUNT_ID not in plain.input.options
+    plain_report = handler._report_data({
+        **handler._entry_for(plain), "status": "done", "result": "body",
+    })
+    assert RESEARCH_ACCOUNT_ID not in plain_report
+    with pytest.raises(ExecutionError) as refused:
+        handler.start_research("rp-bad", "q", URL, "m", owner="ada", account_id="not-a-uuid")
+    assert refused.value.code is ErrorCode.INVALID_REQUEST
+    assert JobStore().latest(RESEARCH_KIND.name, "rp-bad", Caller("ada", CallerKind.APP)) is None
+
+
+@pytest.mark.asyncio
+async def test_research_start_stamps_the_session_generation_not_the_body(tmp_path, monkeypatch):
+    import httpx
+    from routes.research import research_routes
+
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
+    monkeypatch.setattr(research_routes, "resolve_endpoint", lambda *args, **kwargs: ("http://m.test", "m", {}))
+    monkeypatch.setattr("src.model_policy.require_model_allowed_for_owner", lambda *args, **kwargs: None)
+    started = []
+
+    class ResearchService:
+        def start_research(self, **kwargs):
+            started.append(kwargs)
+            return {"session_id": kwargs["session_id"], "status": "running"}
+
+    app = FastAPI()
+    app.state.auth_manager = manager
+
+    @app.middleware("http")
+    async def identify(request, call_next):
+        request.state.current_user = "ada"
+        request.state.owner_created = generation
+        request.state.api_token = False
+        return await call_next(request)
+
+    app.include_router(research_routes.setup_research_routes(ResearchService()))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+        accepted = await client.post("/api/research/start", json={
+            "query": "q", "research_account_id": BOB_REPORT_ID,
+        })
+        assert accepted.status_code == 200, accepted.text
+        missing = await client.post("/api/research/start", json={"query": "q"})
+    app_without_generation = FastAPI()
+    app_without_generation.state.auth_manager = manager
+
+    @app_without_generation.middleware("http")
+    async def identify_without_generation(request, call_next):
+        request.state.current_user = "ada"
+        request.state.api_token = False
+        return await call_next(request)
+
+    app_without_generation.include_router(research_routes.setup_research_routes(ResearchService()))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_without_generation), base_url="http://t",
+    ) as client:
+        refused = await client.post("/api/research/start", json={
+            "query": "q", "research_account_id": account_id,
+        })
+    assert missing.status_code == 200, missing.text
+    assert refused.status_code == 404
+    assert [item["account_id"] for item in started] == [account_id, account_id]
+    assert BOB_REPORT_ID not in started[0]["account_id"]
+
+
+@pytest.mark.asyncio
+async def test_trigger_research_does_not_post_without_an_admitted_account(monkeypatch):
+    import httpx
+    from src.tools.research import do_trigger_research
+
+    posted = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, **kwargs):
+            posted.append(kwargs)
+            return httpx.Response(200, json={"session_id": "rp-fixture"})
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    result = await do_trigger_research('{"topic": "AI", "owner_created": 1}', owner="ada")
+    assert result["error"] == "Research is not available for this account."
+    assert posted == []

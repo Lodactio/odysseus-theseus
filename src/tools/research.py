@@ -181,6 +181,18 @@ async def do_trigger_research(content: str, owner: Optional[str] = None, *, chat
     topic = args.get("topic", "") or args.get("query", "")
     if not topic:
         return {"error": "topic (or query) is required", "exit_code": 1}
+    account_id = _admitted_research_account(owner)
+    if account_id is None:
+        return {"error": "Research is not available for this account.", "exit_code": 1}
+    headers = _internal_headers(owner)
+    if account_id:
+        from src.agent_runtime.authority import active_request_authority
+        from src.research_jobs import RESEARCH_OWNER_CREATED_HEADER
+
+        created = getattr(active_request_authority(), "owner_created", None)
+        if isinstance(created, bool) or not isinstance(created, (int, float)):
+            return {"error": "Research is not available for this account.", "exit_code": 1}
+        headers[RESEARCH_OWNER_CREATED_HEADER] = repr(float(created))
     payload: Dict[str, Any] = {"query": topic}
     if chat_session_id:
         # The dispatcher supplies the origin, never model-authored arguments.
@@ -199,7 +211,7 @@ async def do_trigger_research(content: str, owner: Optional[str] = None, *, chat
     try:
         async with httpx.AsyncClient(timeout=_START_TIMEOUT_SECONDS) as client:
             resp = await client.post(f"{_INTERNAL_BASE}/api/research/start",
-                                     json=payload, headers=_internal_headers(owner))
+                                     json=payload, headers=headers)
         if resp.status_code >= 400:
             return {
                 "error": f"research/start returned HTTP {resp.status_code}: {resp.text[:_MAX_ERROR_CHARS]}",

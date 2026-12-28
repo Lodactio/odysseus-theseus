@@ -4229,18 +4229,35 @@ def setup_chat_routes(
                     )
                     logger.info(f"Research query: {_research_query[:120]}")
 
-                    research_handler.start_research(
-                        session, _research_query, _r_ep, _r_model,
-                        llm_headers=_r_headers,
-                        prior_report=_prior_report,
-                        prior_findings=_prior_findings,
-                        prior_urls=_prior_urls,
-                        owner=_user,
-                        chat_id=session,
-                        # The report is saved to the chat when it is ready, also
-                        # after a restart. An incognito chat keeps nothing.
-                        delivery=None if incognito else DELIVER_REPLY,
-                    )
+                    from core.account_operations import AccountBusy, account_lifecycle
+                    from src.research_jobs import research_start_account
+
+                    _generation = getattr(request.state, "owner_created", None)
+
+                    def _admitted_stamp():
+                        with account_lifecycle(_user, _generation):
+                            return research_start_account(_user, _generation)
+
+                    try:
+                        _may_start, _account_id = await asyncio.to_thread(_admitted_stamp)
+                    except AccountBusy:
+                        _may_start, _account_id = False, None
+                    if not _may_start:
+                        yield f"data: {json.dumps({'type': 'error', 'error': 'Research is not available for this account.'})}\n\n"
+                    else:
+                        research_handler.start_research(
+                            session, _research_query, _r_ep, _r_model,
+                            llm_headers=_r_headers,
+                            prior_report=_prior_report,
+                            prior_findings=_prior_findings,
+                            prior_urls=_prior_urls,
+                            owner=_user,
+                            chat_id=session,
+                            # The report is saved to the chat when it is ready, also
+                            # after a restart. An incognito chat keeps nothing.
+                            delivery=None if incognito else DELIVER_REPLY,
+                            account_id=_account_id,
+                        )
 
                     _heartbeat_counter = 0
                     _last_progress = {}

@@ -27,7 +27,11 @@ from src.research_handler import (
 from src import shutdown as _shutdown
 from src.execution.caller import CallerKind
 from src.execution.errors import ErrorCode, ExecutionError
-from src.research_jobs import DELIVER_SUMMARY, forget_research
+from src.research_jobs import (
+    DELIVER_SUMMARY, RESEARCH_ACCOUNT_ID, RESEARCH_OWNER_CREATED_HEADER,
+    _valid_account_id, admitted_research_account_id, finished_research_ids_for_account,
+    research_start_account, research_subject_has_jobs,
+)
 from src.deep_research import (
     DEFAULT_MIN_ROUNDS,
     MAX_EXTRACTION_CONCURRENCY,
@@ -84,6 +88,40 @@ def _require_research_path(session_id: str) -> Path:
     if path is None:
         raise HTTPException(404, "Research not found")
     return path
+
+
+def _stored_report_account(path: Path) -> str | None:
+    """The report's server-written account UUID, or None when it cannot delete."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(data, dict) or RESEARCH_ACCOUNT_ID not in data:
+        return None
+    stored = data[RESEARCH_ACCOUNT_ID]
+    if not _valid_account_id(stored):
+        return None
+    return stored
+
+
+def _internal_owner_generation(request: Request):
+    """Generation carried by a trusted internal tool call. Not a request body field."""
+    import secrets
+    from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
+
+    supplied = request.headers.get(INTERNAL_TOOL_HEADER)
+    if not supplied or not secrets.compare_digest(str(supplied), str(INTERNAL_TOOL_TOKEN)):
+        return None
+    raw = (request.headers.get(RESEARCH_OWNER_CREATED_HEADER) or "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return value
 
 
 def _find_owned_research_path(session_id: str, user: str) -> Path | None:
@@ -546,25 +584,49 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
 
     @router.delete("/api/research/{session_id}")
     async def research_delete(session_id: str, request: Request):
-        """Delete a research result from disk."""
+        """Delete a research result whose stored account UUID is the caller's.
+
+        The file is removed only after the named-job transaction commits, and
+        only outside the lifecycle guard. A missing or different UUID deletes
+        nothing. Username is not the selector, and this route does not call
+        forget_research.
+        """
+        from src.job_store import JobStore
+
         user = _require_user(request)
         _validate_session_id(session_id)
+        generation = getattr(request.state, "owner_created", None)
         json_path = _find_research_path(session_id)
-        deleted = False
-        if json_path is not None:
-            # SECURITY: verify ownership before letting the caller delete it.
-            try:
-                data = json.loads(json_path.read_text(encoding="utf-8"))
-                if data.get("owner") != user:
-                    raise HTTPException(404, "Research not found")
-            except HTTPException:
-                raise
-            except Exception:
-                raise HTTPException(404, "Research not found")
+        if json_path is None:
+            return {"deleted": False}
+
+        def _commit_named_jobs():
+            with account_lifecycle(user, generation):
+                account_id = admitted_research_account_id(user, generation)
+                if account_id is None or _stored_report_account(json_path) != account_id:
+                    return ("deny", None)
+                job_ids = finished_research_ids_for_account(session_id, account_id)
+                if job_ids is None:
+                    return ("keep", None)
+                if job_ids:
+                    JobStore().delete_named_finished_research(job_ids, account_id)
+                return ("unlink", account_id)
+
+        try:
+            decision, account_id = await asyncio.to_thread(_commit_named_jobs)
+        except AccountBusy as exc:
+            raise HTTPException(404, "Research not found") from exc
+        if decision == "deny":
+            raise HTTPException(404, "Research not found")
+        if decision != "unlink":
+            return {"deleted": False}
+        if research_subject_has_jobs(session_id) or _stored_report_account(json_path) != account_id:
+            return {"deleted": False}
+        try:
             json_path.unlink()
-            forget_research(session_id, user)
-            deleted = True
-        return {"deleted": deleted}
+        except OSError:
+            return {"deleted": False}
+        return {"deleted": True}
 
     # ------------------------------------------------------------------
     # Panel endpoints — launch research without a chat session
@@ -673,6 +735,21 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             auth_manager=getattr(request.app.state, "auth_manager", None),
         )
 
+        generation = getattr(request.state, "owner_created", None)
+        if generation is None:
+            generation = _internal_owner_generation(request)
+
+        def _resolve_start_account():
+            with account_lifecycle(user, generation):
+                return research_start_account(user, generation)
+
+        try:
+            may_start, account_id = await asyncio.to_thread(_resolve_start_account)
+        except AccountBusy as exc:
+            raise HTTPException(404, "Research is not available for this account.") from exc
+        if not may_start:
+            raise HTTPException(404, "Research is not available for this account.")
+
         # 0 = auto research capped at 20. Auto lets the model stop after the
         # normal minimum rounds instead of max_rounds - 2.
         effective_max_rounds = body.max_rounds if body.max_rounds != 0 else _MAX_RESEARCH_ROUNDS
@@ -699,6 +776,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                 delivery=DELIVER_SUMMARY if body.origin_chat_id else None,
                 caller_kind=caller_kind,
                 repeat_key=body.repeat_key,
+                account_id=account_id,
             )
         except ExecutionError as e:
             raise HTTPException(400 if e.code is ErrorCode.INVALID_REQUEST else 404, e.message)

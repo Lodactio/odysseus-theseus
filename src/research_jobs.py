@@ -39,6 +39,9 @@ DELIVER_REPLY = "reply"      # research mode in a chat: the report is the reply
 # Reserved for the server-derived identity at research admission. It is not a
 # permission, and must never be copied from request or model supplied options.
 RESEARCH_ACCOUNT_ID = "research_account_id"
+# Internal tool loopback only. The start route resolves the account from this
+# generation. It is not an account UUID and not a model argument.
+RESEARCH_OWNER_CREATED_HEADER = "X-Odysseus-Owner-Created"
 
 
 def _valid_account_id(value: object) -> bool:
@@ -82,6 +85,91 @@ def endpoint_identity(url: str) -> str:
 def forget_research(session_id: str, owner: str) -> None:
     """Remove the job records of finished research whose report was deleted."""
     JobStore().forget(RESEARCH_KIND.name, session_id, Caller(owner or "", CallerKind.APP))
+
+
+def _generation_stamp(generation: object) -> Optional[float]:
+    """A real account generation. Booleans and missing values are not stamps."""
+    if isinstance(generation, bool) or not isinstance(generation, (int, float)):
+        return None
+    value = float(generation)
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return value
+
+
+def admitted_research_account_id(username: str, generation: object) -> Optional[str]:
+    """The active account UUID for this username and generation.
+
+    A missing generation does not call ``signed_in_account_id(username)``.
+    This does not take the account lifecycle lock.
+    """
+    stamp = _generation_stamp(generation)
+    if stamp is None:
+        return None
+    try:
+        from core.auth import get_auth_manager
+        account_id = get_auth_manager().signed_in_account_id(str(username or ""), stamp)
+    except Exception:
+        return None
+    if not _valid_account_id(account_id):
+        return None
+    return account_id
+
+
+def research_start_account(username: str, generation: object) -> tuple[bool, Optional[str]]:
+    """Whether this caller may start research, and the UUID to stamp.
+
+    Explicit auth-disabled mode may start without a UUID. It does not invent one.
+    Every other caller needs ``admitted_research_account_id``.
+    """
+    from src.owner_identity import auth_disabled
+
+    if auth_disabled():
+        return True, None
+    account_id = admitted_research_account_id(username, generation)
+    if account_id is None:
+        return False, None
+    return True, account_id
+
+
+def finished_research_ids_for_account(subject: str, account_id: str) -> Optional[list[str]]:
+    """Finished research job ids for ``subject`` that store ``account_id``.
+
+    None when any job for the subject is not finished research stored for that
+    exact UUID. An empty list means there is no job. Callers must not pass an
+    empty list to ``delete_named_finished_research``. This only reads.
+    """
+    from src.run_status import TERMINAL_PHASES
+    from core.database import ExecutionJob, SessionLocal
+
+    if not _valid_account_id(account_id):
+        return None
+    finished = {phase.value for phase in TERMINAL_PHASES}
+    with SessionLocal() as db:
+        rows = db.query(
+            ExecutionJob.id, ExecutionJob.kind, ExecutionJob.phase, ExecutionJob.input,
+        ).filter(ExecutionJob.subject == subject).all()
+    ids: list[str] = []
+    for job_id, kind, phase, payload in rows:
+        options = payload.get("options") if isinstance(payload, dict) else None
+        if not isinstance(options, dict) or RESEARCH_ACCOUNT_ID not in options:
+            return None
+        if (
+            kind != RESEARCH_KIND.name
+            or phase not in finished
+            or options.get(RESEARCH_ACCOUNT_ID) != account_id
+        ):
+            return None
+        ids.append(job_id)
+    return ids
+
+
+def research_subject_has_jobs(subject: str) -> bool:
+    """True when any job row still uses this research subject."""
+    from core.database import ExecutionJob, SessionLocal
+
+    with SessionLocal() as db:
+        return db.query(ExecutionJob.id).filter(ExecutionJob.subject == subject).first() is not None
 
 
 def _require_access(owner: str, model: str) -> None:

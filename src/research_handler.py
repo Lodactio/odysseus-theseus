@@ -34,7 +34,8 @@ from src.llm_usage import Usage, collect_usage
 from src.llm_timeouts import quick_llm_timeout
 from src.provider_wait import provider_wait
 from src.research_jobs import (
-    DELIVER_REPLY, HARNESS, REPORT_ARTIFACT, RESEARCH_KIND, endpoint_identity, resolve_model_access,
+    DELIVER_REPLY, HARNESS, REPORT_ARTIFACT, RESEARCH_ACCOUNT_ID, RESEARCH_KIND,
+    _valid_account_id, endpoint_identity, resolve_model_access,
 )
 from src.run_status import RunPhase
 from src.research_utils import normalize_report_markdown, strip_thinking, is_low_quality
@@ -499,7 +500,7 @@ class ResearchHandler:
 
     def _entry_for(self, job: Job) -> dict:
         """What the routes show for a job."""
-        return {
+        entry = {
             "job_id": job.id,
             "task": None,
             "researcher": None,
@@ -513,6 +514,11 @@ class ResearchHandler:
             # SECURITY: track ownership so all reads / saves can filter by user.
             "owner": job.owner,
         }
+        options = job.input.options if isinstance(job.input.options, dict) else {}
+        stored = options.get(RESEARCH_ACCOUNT_ID)
+        if RESEARCH_ACCOUNT_ID in options and _valid_account_id(stored):
+            entry[RESEARCH_ACCOUNT_ID] = stored
+        return entry
 
     def _prior_artifact(self, session_id: str, owner: str) -> Optional[ArtifactRef]:
         """The saved report that this research continues, as an artifact."""
@@ -549,6 +555,7 @@ class ResearchHandler:
         delivery: Optional[str] = None,
         caller_kind: CallerKind = CallerKind.APP,
         repeat_key: Optional[str] = None,
+        account_id: Optional[str] = None,
     ) -> dict:
         """Start research as a background job. Returns task info dict.
 
@@ -563,6 +570,11 @@ class ResearchHandler:
         """
         if _research_json_path(session_id) is None:
             raise ValueError("Invalid research session_id")
+        if account_id is not None and not _valid_account_id(account_id):
+            raise ExecutionError(
+                ErrorCode.INVALID_REQUEST,
+                "Research requires the hyphenated active account UUID.",
+            )
         owner = owner or ""
         previous = self._prior_artifact(session_id, owner) if prior_report else None
         job, created = self.jobs.start(
@@ -586,6 +598,10 @@ class ResearchHandler:
                     "category": category,
                     "extraction_timeout": extraction_timeout,
                     "extraction_concurrency": extraction_concurrency,
+                    **(
+                        {RESEARCH_ACCOUNT_ID: account_id}
+                        if account_id is not None else {}
+                    ),
                 },
             ),
             subject=session_id, repeat_key=repeat_key, delivery=delivery,
@@ -1369,7 +1385,7 @@ class ResearchHandler:
                 source_state = ""
                 source_coverage = {}
 
-        return {
+        report = {
             "query": entry["query"],
             "status": entry["status"],
             "result": entry["result"],
@@ -1394,6 +1410,10 @@ class ResearchHandler:
             # SECURITY: stamp owner so route handlers can filter by user.
             "owner": entry.get("owner", ""),
         }
+        stored = entry.get(RESEARCH_ACCOUNT_ID)
+        if RESEARCH_ACCOUNT_ID in entry and _valid_account_id(stored):
+            report[RESEARCH_ACCOUNT_ID] = stored
+        return report
 
     def _get_session_json(self, session_id: str) -> Optional[dict]:
         """Load the saved research JSON for a session, if it exists."""
