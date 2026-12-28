@@ -18,6 +18,7 @@ function box() {
     value: '', selectionStart: 0, selectionEnd: 0,
     addEventListener: (name, fn) => { listeners[name] = fn; },
     noOpBeforeInput() { listeners.beforeinput({ inputType: 'deleteContentBackward' }); },
+    history(inputType, text) { listeners.beforeinput({ inputType }); this.value = text; listeners.input({ inputType }); },
     scripted(text) { this.value = text; listeners.input({ isTrusted: false }); },
     edit(inputType, text, start = this.value.length, end = start, before = true) {
       this.selectionStart = start; this.selectionEnd = end;
@@ -132,6 +133,22 @@ deletedTyped.edit('insertText', 'delete all');
 deletedTyped.edit('insertFromPaste', 'delete all');
 deletedTyped.edit('deleteContentForward', '', 0, 10);
 out.deletedTyped = deletedTypedRecorder.rangesFor(deletedTyped.value);
+const undoBox = box();
+const undoRecorder = pasteRecorder(undoBox);
+undoBox.edit('insertFromPaste', 'a');
+undoBox.edit('insertText', 'a', 0, 1);
+undoBox.history('historyUndo', 'a');
+out.undoPaste = undoRecorder.rangesFor('a');
+undoBox.history('historyRedo', 'a');
+out.redoTyped = undoRecorder.rangesFor('a');
+const inverseUndo = box();
+const inverseRecorder = pasteRecorder(inverseUndo);
+inverseUndo.edit('insertText', 'a');
+inverseUndo.edit('insertFromPaste', 'a', 0, 1);
+inverseUndo.history('historyUndo', 'a');
+out.undoTyped = inverseRecorder.rangesFor('a');
+inverseUndo.history('historyRedo', 'a');
+out.redoPaste = inverseRecorder.rangesFor('a');
 console.log(JSON.stringify(out));
 """
 
@@ -166,5 +183,7 @@ def test_pastes_are_tracked_through_edits():
     assert out["typedRepeat"] == [[10, 20]]
     assert out["deletedRepeat"] == []
     assert out["deletedTyped"] == [[0, 10]]
+    assert out["undoPaste"] == [[0, 1]] and out["redoTyped"] == []
+    assert out["undoTyped"] == [] and out["redoPaste"] == [[0, 1]]
     from src.message_text import typed_text
     assert typed_text(out["joined"]["message"], out["joined"]["pasted"], out["joined"]["blocked"]) == "summarize https://x.com/a"

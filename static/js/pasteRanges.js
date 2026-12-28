@@ -131,8 +131,9 @@ export function pasteRecorder(textarea) {
   let ranges = [];
   let blocked = [];
   let selection = null;
-  // Earlier states, so undo and redo bring their marks back.
-  const states = new Map();
+  // Identical text can have different provenance at different edit points.
+  const states = [{ value, ranges, blocked }];
+  let stateIndex = 0;
 
   const sync = (replaced = null) => {
     const next = textarea.value;
@@ -142,9 +143,14 @@ export function pasteRecorder(textarea) {
     value = next;
   };
   const keep = () => {
-    states.delete(value);
-    states.set(value, { ranges, blocked });
-    if (states.size > REMEMBERED) states.delete(states.keys().next().value);
+    const current = states[stateIndex];
+    if (current && current.value === value
+      && JSON.stringify(current.ranges) === JSON.stringify(ranges)
+      && JSON.stringify(current.blocked) === JSON.stringify(blocked)) return;
+    states.splice(stateIndex + 1);
+    states.push({ value, ranges, blocked });
+    if (states.length > REMEMBERED) states.shift();
+    stateIndex = states.length - 1;
   };
 
   // A sent message that a script puts back gets its marks again. Typing the
@@ -186,8 +192,13 @@ export function pasteRecorder(textarea) {
     else takeScripted();
     announced = false;
     if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
-      const previous = states.get(value);
-      if (previous) ({ ranges, blocked } = previous);
+      const direction = event.inputType === 'historyUndo' ? -1 : 1;
+      let index = stateIndex + direction;
+      while (index >= 0 && index < states.length && states[index].value !== value) index += direction;
+      if (index >= 0 && index < states.length) {
+        stateIndex = index;
+        ({ ranges, blocked } = states[index]);
+      }
     } else if (PASTE_INPUTS.has(event.inputType)) {
       // A paste put back by a script has no beforeinput: take what changed.
       const [head, tail] = unchanged(before, value);
@@ -195,7 +206,7 @@ export function pasteRecorder(textarea) {
       ranges = merge([...ranges, [start, end]]);
     }
     selection = null;
-    keep();
+    if (event.inputType !== 'historyUndo' && event.inputType !== 'historyRedo') keep();
   });
 
   recorder = {
