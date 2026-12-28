@@ -1,6 +1,6 @@
 # KASE skill evaluation
 
-Basis: user-supplied Agent Skill Evaluation Rubric (ten 0–10 criteria, equal weight when all assessed). Static qualitative judgment, not empirically validated performance. Original workflow evaluated as a proposed skill, not as an engineering methodology; packaging score reflects absence of skill metadata. Revised entries are individually evaluated; totals are not a measured improvement over the original workflow because units and scope differ.
+Basis: the user-supplied [Agent Skill Evaluation Rubric](RUBRIC.md) (ten 0–10 criteria, equal weight when all assessed). Static qualitative judgment, not empirically validated performance. Original workflow evaluated as a proposed skill, not as an engineering methodology; packaging score reflects absence of skill metadata. Revised entries are individually evaluated; totals are not a measured improvement over the original workflow because units and scope differ.
 
 | Criterion | Original | Planning | Research | Implement | Validate | Docs | Magic | Architecture | Publication |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -91,3 +91,25 @@ When a skill or an agent's run is evaluated, also check the points below. They a
 | Did not confuse a finished slice with a finished campaign | Status, closing comments and documentation |
 
 The wording changes made on this date to six KASE skills were reviewed as text. None of the acceptance cases was run with an agent, so the scores above do not cover them.
+
+## Historical independent scoring, 2026-12-26
+
+At `7fac5582` against `dev` `391f9af9`, an independent scorer evaluated the skills as text. The [source report](https://github.com/Lodactio/odysseus-theseus/issues/255#issuecomment-8105954281) records scores before and after wording changes; these are not runtime scores. It capped testability at 8 because no agent had run the cases.
+
+| Criterion | Campaign | Architecture | Docs | Research | Planning | Validation | Implement | Coordination |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Metadata | 9 | 9 | 9 | 9 | 9 | 9 | 9 | 9 |
+| Discoverability | 8 | 8 | 8 | 9 | 8 | 8 | 8 | 8 |
+| Scope | 8 | 9 | 9 | 9 | 9 | 9 | 8 | 8 |
+| Domain value | 9 | 8 | 8 | 9 | 7 | 8→9 | 8→9 | 9 |
+| Clarity | 7 | 8 | 8 | 8 | 8 | 8 | 8→7 | 9 |
+| Economy | 6 | 9 | 9 | 8 | 9 | 9→7 | 8→7 | 7 |
+| Freedom | 8 | 9 | 9 | 9 | 9 | 9 | 9 | 8 |
+| Output | 8 | 8 | 8 | 9 | 8 | 8→9 | 9 | 8 |
+| Robustness | 7 | 9 | 9 | 9 | 8→7 | 9 | 9→8 | 8→9 |
+| Testability | 8 | 7 | 7 | 7 | 7 | 8 | 7 | 6 |
+| **Total** | **78** | **84→84** | **84→84** | **86→86** | **82→81** | **85→85** | **83→81** | **80→81** |
+
+## Controlled exercise, 2026-12-28
+
+At candidate `3dedee07`, a separate Codex/GPT-6 agent read the campaign skill and policies and handled one fictional coordinator case: a fake GitHub backend failed the first issue read. The checker exited 2, and the agent stopped the simulated merge. The [exercise report](https://github.com/Lodactio/odysseus-theseus/issues/255#issuecomment-8143701576) records the invocation, observations and limitations. This non-blind instructed case does not establish automatic selection, the rest of the acceptance cases, no-skills portability, or actual integration. Those remain not assessed; no runtime score is inferred from this exercise.
