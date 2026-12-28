@@ -12,7 +12,10 @@ from src.execution.caller import Caller, CallerKind
 from src.execution.errors import ErrorCode, ExecutionError
 from src.execution.job import JobInput
 from src.job_store import JobStore
-from src.research_jobs import RESEARCH_KIND, endpoint_identity, resolve_model_access
+from src.research_jobs import (
+    RESEARCH_ACCOUNT_ID, RESEARCH_KIND, endpoint_identity, research_identity_matches,
+    resolve_model_access,
+)
 from src.run_status import RunPhase
 
 URL = "http://models.test:8000/v1/chat/completions"
@@ -298,3 +301,376 @@ def test_recreated_account_cannot_read_unstamped_research_job(job_database, tmp_
     response = TestClient(app).get("/api/research/events/rp-1")
     assert response.status_code == 404
     assert "private" not in response.text
+
+
+_FENCE_ACCOUNT = "0ce7b7d8-285e-4e51-a1b0-8f1e2c21db1c"
+_FENCE_OTHER = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+_FENCE_KEY = "research_account_id"
+
+
+def _fence_hex(number):
+    return f"{number:032x}"
+
+
+def _fence_plant(
+    db, *, job_id, task_id, phase="succeeded", kind="research", owner="ada",
+    subject="rp-fence", account_id=_FENCE_ACCOUNT, include_account=True, new_task=True,
+):
+    options = {_FENCE_KEY: account_id} if include_account else {}
+    if new_task:
+        db.add(database.ExecutionTask(
+            id=task_id, owner=owner, kind=kind, subject=subject, objective="q"))
+        db.flush()
+    db.add(database.ExecutionJob(
+        id=job_id, task_id=task_id, owner=owner, kind=kind, kind_version=1,
+        subject=subject, caller={"kind": "app", "permissions": []}, caller_kind="app",
+        input=JobInput("q", options=options).to_dict(), input_hash="x",
+        phase=phase, claim_number=0,
+    ))
+    db.flush()
+
+
+def _fence_exists(factory, model, row_id):
+    with factory() as db:
+        return db.get(model, row_id) is not None
+
+
+def test_store_fence_rejects_bad_ids_before_the_transaction(job_database, monkeypatch):
+    job_id, task_id = _fence_hex(1), _fence_hex(2)
+    with job_database() as db:
+        assert db.connection().exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+        _fence_plant(db, job_id=job_id, task_id=task_id)
+        db.commit()
+    store = JobStore()
+
+    def swept(*args, **kwargs):
+        raise AssertionError("empty tasks were swept")
+
+    monkeypatch.setattr(JobStore, "_drop_empty_tasks", staticmethod(swept))
+    hex_account = _FENCE_ACCOUNT.replace("-", "")
+    refused = (
+        lambda: store.delete_named_finished_research([], _FENCE_ACCOUNT),
+        lambda: store.delete_named_finished_research([job_id, job_id], _FENCE_ACCOUNT),
+        lambda: store.delete_named_finished_research(["rp-1"], _FENCE_ACCOUNT),
+        lambda: store.delete_named_finished_research([job_id], ""),
+        lambda: store.delete_named_finished_research([job_id], hex_account),
+        lambda: store.delete_named_finished_research([job_id], _FENCE_ACCOUNT.upper()),
+    )
+    for call in refused:
+        with pytest.raises(ExecutionError) as caught:
+            call()
+        assert caught.value.code is ErrorCode.INVALID_REQUEST
+        assert _fence_exists(job_database, database.ExecutionJob, job_id)
+
+
+def test_store_fence_rolls_back_when_any_named_id_does_not_match(job_database):
+    good, running, missing = _fence_hex(11), _fence_hex(12), _fence_hex(13)
+    legacy, other_kind, mismatch = _fence_hex(16), _fence_hex(18), _fence_hex(20)
+    with job_database() as db:
+        _fence_plant(db, job_id=good, task_id=_fence_hex(14))
+        _fence_plant(db, job_id=running, task_id=_fence_hex(15), phase="running")
+        _fence_plant(db, job_id=legacy, task_id=_fence_hex(17), include_account=False)
+        _fence_plant(db, job_id=other_kind, task_id=_fence_hex(19), kind="mail")
+        _fence_plant(db, job_id=mismatch, task_id=_fence_hex(21), account_id=_FENCE_OTHER)
+        db.commit()
+    store = JobStore()
+    for ids in ([good, running], [good, missing], [legacy], [other_kind], [mismatch], [good, legacy]):
+        with pytest.raises(ExecutionError) as caught:
+            store.delete_named_finished_research(ids, _FENCE_ACCOUNT)
+        assert caught.value.code is ErrorCode.INVALID_REQUEST
+    with job_database() as db:
+        assert db.query(database.ExecutionJob).count() == 5
+        assert db.get(database.ExecutionJob, good).phase == "succeeded"
+
+
+def test_store_fence_deletes_only_the_named_finished_rows(job_database, monkeypatch):
+    def swept(*args, **kwargs):
+        raise AssertionError("empty tasks were swept")
+
+    monkeypatch.setattr(JobStore, "_drop_empty_tasks", staticmethod(swept))
+    first, second, unnamed, other = _fence_hex(31), _fence_hex(32), _fence_hex(33), _fence_hex(34)
+    empty_task = _fence_hex(39)
+    with job_database() as db:
+        _fence_plant(db, job_id=first, task_id=_fence_hex(35), subject="rp-one", owner="bob")
+        _fence_plant(db, job_id=second, task_id=_fence_hex(36), subject="rp-two", phase="failed")
+        _fence_plant(db, job_id=unnamed, task_id=_fence_hex(37), subject="rp-unnamed")
+        _fence_plant(db, job_id=other, task_id=_fence_hex(38), account_id=_FENCE_OTHER)
+        db.add(database.ExecutionEvent(job_id=first, number=1, data={"phase": "done"}))
+        db.add(database.ExecutionAttempt(job_id=first, number=1, runner="r", phase="succeeded"))
+        db.add(database.ExecutionTask(
+            id=empty_task, owner="ada", kind="research", subject="other-empty", objective="q"))
+        db.commit()
+    assert JobStore().delete_named_finished_research([second, first], _FENCE_ACCOUNT) is None
+    with job_database() as db:
+        assert db.get(database.ExecutionJob, first) is None
+        assert db.get(database.ExecutionJob, second) is None
+        assert db.get(database.ExecutionTask, _fence_hex(35)) is None
+        assert db.get(database.ExecutionTask, _fence_hex(36)) is None
+        assert db.query(database.ExecutionEvent).count() == 0
+        assert db.query(database.ExecutionAttempt).count() == 0
+        assert db.get(database.ExecutionJob, unnamed) is not None
+        assert db.get(database.ExecutionJob, other) is not None
+        assert db.get(database.ExecutionTask, empty_task) is not None
+
+
+def test_store_fence_keeps_a_task_another_row_still_needs(job_database):
+    shared, gone, stays = _fence_hex(41), _fence_hex(42), _fence_hex(43)
+    artifact_task, artifact_job = _fence_hex(44), _fence_hex(45)
+    owned_task, owned_job = _fence_hex(46), _fence_hex(47)
+    with job_database() as db:
+        _fence_plant(db, job_id=gone, task_id=shared, subject="rp-shared")
+        _fence_plant(db, job_id=stays, task_id=shared, subject="rp-shared", new_task=False, phase="cancelled")
+        _fence_plant(db, job_id=artifact_job, task_id=artifact_task, subject="rp-artifact")
+        db.add(database.ExecutionArtifact(
+            id=_fence_hex(48), task_id=artifact_task, job_id=None, owner="ada", kind="report",
+            media_type="application/json", size=1, sha256="a" * 64, location="keep"))
+        _fence_plant(db, job_id=owned_job, task_id=owned_task, subject="rp-owned", phase="skipped")
+        db.add(database.ExecutionArtifact(
+            id=_fence_hex(49), task_id=owned_task, job_id=owned_job, owner="ada", kind="report",
+            media_type="application/json", size=1, sha256="b" * 64, location="drop"))
+        db.commit()
+    store = JobStore()
+    store.delete_named_finished_research([gone], _FENCE_ACCOUNT)
+    store.delete_named_finished_research([artifact_job], _FENCE_ACCOUNT)
+    store.delete_named_finished_research([owned_job], _FENCE_ACCOUNT)
+    with job_database() as db:
+        assert db.get(database.ExecutionJob, gone) is None
+        assert db.get(database.ExecutionJob, stays) is not None
+        assert db.get(database.ExecutionTask, shared) is not None
+        assert db.get(database.ExecutionJob, artifact_job) is None
+        assert db.get(database.ExecutionArtifact, _fence_hex(48)) is not None
+        assert db.get(database.ExecutionTask, artifact_task) is not None
+        assert db.get(database.ExecutionJob, owned_job) is None
+        assert db.get(database.ExecutionArtifact, _fence_hex(49)) is None
+        assert db.get(database.ExecutionTask, owned_task) is None
+
+
+def test_store_fence_accepts_every_finished_phase_and_refuses_the_others(job_database):
+    store = JobStore()
+    finished = ("succeeded", "failed", "cancelled", "interrupted", "skipped")
+    for number, phase in enumerate(finished, start=50):
+        job_id, task_id = _fence_hex(number), _fence_hex(number + 30)
+        with job_database() as db:
+            _fence_plant(db, job_id=job_id, task_id=task_id, phase=phase, subject=f"rp-{phase}")
+            db.commit()
+        assert store.delete_named_finished_research([job_id], _FENCE_ACCOUNT) is None
+        assert not _fence_exists(job_database, database.ExecutionJob, job_id)
+        assert not _fence_exists(job_database, database.ExecutionTask, task_id)
+    for number, phase in enumerate(("queued", "running", "waiting_permission", "unknown"), start=90):
+        job_id, task_id = _fence_hex(number), _fence_hex(number + 30)
+        with job_database() as db:
+            _fence_plant(db, job_id=job_id, task_id=task_id, phase=phase, subject=f"rp-{phase}")
+            db.commit()
+        with pytest.raises(ExecutionError) as caught:
+            store.delete_named_finished_research([job_id], _FENCE_ACCOUNT)
+        assert caught.value.code is ErrorCode.INVALID_REQUEST
+        assert _fence_exists(job_database, database.ExecutionJob, job_id)
+
+
+def test_store_fence_does_not_change_forget(job_database):
+    from src.research_jobs import forget_research
+
+    finished, running = _fence_hex(81), _fence_hex(82)
+    with job_database() as db:
+        _fence_plant(db, job_id=finished, task_id=_fence_hex(83), subject="rp-forget", include_account=False)
+        _fence_plant(db, job_id=running, task_id=_fence_hex(84), subject="rp-forget", phase="running", include_account=False)
+        db.commit()
+    with pytest.raises(ExecutionError):
+        JobStore().delete_named_finished_research([finished], _FENCE_ACCOUNT)
+    assert _fence_exists(job_database, database.ExecutionJob, finished)
+    assert JobStore().forget("research", "rp-forget", Caller("ada", CallerKind.APP)) == 1
+    assert not _fence_exists(job_database, database.ExecutionJob, finished)
+    assert _fence_exists(job_database, database.ExecutionJob, running)
+    forget_research("rp-forget", "ada")
+    assert _fence_exists(job_database, database.ExecutionJob, running)
+
+
+
+def test_research_identity_matches_keeps_the_absent_key_exception_narrow(monkeypatch):
+    account = "0ce7b7d8-285e-4e51-a1b0-8f1e2c21db1c"
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    assert research_identity_matches("ada", account, account)
+    for stored in (None, "", "not-a-uuid", account.replace("-", ""), account.upper()):
+        assert not research_identity_matches("ada", stored, account)
+    monkeypatch.setenv("AUTH_ENABLED", " FALSE ")
+    monkeypatch.setenv("LOCALHOST_BYPASS", "true")
+    for owner in ("", "   ", None):
+        assert research_identity_matches(owner, None, "")
+    for stored in ("", "not-a-uuid", account):
+        assert not research_identity_matches("", stored, "")
+    for owner in ("ada", "__odysseus_local__", "internal-tool", "api", "demo", "system"):
+        assert not research_identity_matches(owner, None, "")
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    for owner in ("", "   ", None, "__odysseus_local__", "ada"):
+        assert not research_identity_matches(owner, None, "")
+
+
+ADA_REPORT_ID = "0ce7b7d8-285e-4e51-a1b0-8f1e2c21db1c"
+BOB_REPORT_ID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+_REPORT_STAMP = 7.0
+
+
+def _report_manager():
+    manager = SimpleNamespace(is_configured=True)
+
+    def stamp(owner):
+        return _REPORT_STAMP if owner in {"ada", "bob"} else None
+
+    def signed_in(username, created=None):
+        if created != _REPORT_STAMP:
+            return None
+        if username == "ada":
+            return ADA_REPORT_ID
+        if username == "bob":
+            return BOB_REPORT_ID
+        return None
+
+    manager.get_user_created_stamp = stamp
+    manager.signed_in_account_id = signed_in
+    return manager
+
+
+def _report_authority(owner, stamp=_REPORT_STAMP):
+    from dataclasses import replace
+    from src.agent_runtime.authority import RequestAuthority
+
+    created = None if stamp is None else float(stamp)
+    return replace(RequestAuthority.empty(owner=owner), owner_created=created)
+
+
+def _save_report(directory, stem, **fields):
+    import json
+    from pathlib import Path
+
+    path = Path(directory) / f"{stem}.json"
+    path.write_text(json.dumps(fields), encoding="utf-8")
+    return path
+
+
+def _bind_reports(monkeypatch, directory):
+    monkeypatch.setattr("src.tools.research.DEEP_RESEARCH_DIR", str(directory))
+    monkeypatch.setattr("core.auth.get_auth_manager", lambda: _report_manager())
+
+
+async def test_manage_research_reads_only_the_admitted_account(tmp_path, monkeypatch):
+    import json
+    from src.agent_runtime.authority import bind_request_authority
+    from src.tools.research import do_manage_research
+
+    _bind_reports(monkeypatch, tmp_path)
+    _save_report(tmp_path, "ada-report", owner="ada", query="ada question", result="ada body",
+                 **{RESEARCH_ACCOUNT_ID: ADA_REPORT_ID})
+    _save_report(tmp_path, "bob-report", owner="bob", query="bob question", result="bob body",
+                 **{RESEARCH_ACCOUNT_ID: BOB_REPORT_ID})
+    _save_report(tmp_path, "missing-report", owner="ada", query="missing question", result="missing body")
+    _save_report(tmp_path, "bad-report", owner="ada", query="bad question", result="bad body",
+                 **{RESEARCH_ACCOUNT_ID: "not-a-uuid"})
+    _save_report(tmp_path, "null-report", owner="ada", query="null question", result="null body",
+                 **{RESEARCH_ACCOUNT_ID: None})
+    calls = []
+    monkeypatch.setattr("src.research_jobs.forget_research", lambda *args, **kwargs: calls.append(args))
+
+    def locked(*_args, **_kwargs):
+        raise AssertionError("research tool took the lifecycle lock")
+
+    monkeypatch.setattr("core.account_lifecycle.owner_lifecycle", locked)
+    with bind_request_authority(_report_authority("Ada")):
+        listed = await do_manage_research(json.dumps({
+            "action": "list", "owner": "bob",
+        }), owner="Ada")
+        ada = await do_manage_research(json.dumps({"action": "read", "id": "ada-report"}), owner="ada")
+        bob = await do_manage_research(json.dumps({"action": "read", "id": "bob-report"}), owner="ada")
+        missing = await do_manage_research(json.dumps({"action": "read", "id": "missing-report"}), owner="ada")
+        malformed = await do_manage_research(json.dumps({"action": "read", "id": "bad-report"}), owner="ada")
+        present_null = await do_manage_research(json.dumps({"action": "read", "id": "null-report"}), owner="ada")
+        deleted = await do_manage_research(json.dumps({"action": "delete", "id": "ada-report"}), owner="ada")
+    assert "ada question" in listed["output"]
+    assert "bob question" not in listed["output"]
+    assert "missing question" not in listed["output"]
+    assert "bad question" not in listed["output"]
+    assert "null question" not in listed["output"]
+    assert "ada body" in ada["output"]
+    assert bob.get("error") == "Research 'bob-report' not found."
+    assert "bob body" not in bob.get("output", "")
+    assert "not found" in missing["error"]
+    assert "not found" in malformed["error"]
+    assert present_null.get("error") == "Research 'null-report' not found."
+    assert "null body" not in present_null.get("output", "")
+    assert deleted["error"] == "Research delete is not available."
+    assert (tmp_path / "ada-report.json").exists()
+    assert (tmp_path / "bob-report.json").exists()
+    assert (tmp_path / "null-report.json").exists()
+    assert calls == []
+
+
+async def test_manage_research_rejects_missing_or_mismatched_authority(tmp_path, monkeypatch):
+    import json
+    from src.agent_runtime.authority import bind_request_authority
+    from src.tools.research import do_manage_research
+
+    _bind_reports(monkeypatch, tmp_path)
+    _save_report(tmp_path, "ada-report", owner="ada", query="ada question", result="ada body",
+                 **{RESEARCH_ACCOUNT_ID: ADA_REPORT_ID})
+    missing = await do_manage_research(json.dumps({"action": "list"}), owner="ada")
+    with bind_request_authority(_report_authority("bob")):
+        mismatched = await do_manage_research(json.dumps({"action": "read", "id": "ada-report"}), owner="ada")
+    with bind_request_authority(_report_authority("ada", stamp=1.0)):
+        stale = await do_manage_research(json.dumps({"action": "list"}), owner="ada")
+    monkeypatch.setattr(
+        "core.auth.get_auth_manager",
+        lambda: SimpleNamespace(
+            is_configured=True,
+            get_user_created_stamp=lambda owner: _REPORT_STAMP,
+            signed_in_account_id=lambda username, created=None: None,
+        ),
+    )
+    with bind_request_authority(_report_authority("ada")):
+        unresolved = await do_manage_research(json.dumps({"action": "list"}), owner="ada")
+    for result in (missing, mismatched, stale, unresolved):
+        assert result["error"] == "Research is not available for this account."
+        assert "ada body" not in result.get("output", "")
+        assert "ada question" not in result.get("output", "")
+
+
+async def test_manage_research_auth_disabled_reads_only_absent_uuid_empty_owner(tmp_path, monkeypatch):
+    import json
+    from src.agent_runtime.authority import bind_request_authority
+    from src.tools.research import do_manage_research
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    _bind_reports(monkeypatch, tmp_path)
+    _save_report(tmp_path, "local-report", owner="   ", query="local question", result="local body")
+    _save_report(tmp_path, "named-report", owner="ada", query="named question", result="named body")
+    _save_report(tmp_path, "sentinel-report", owner="__odysseus_local__", query="sentinel question")
+    _save_report(tmp_path, "uuid-report", owner="", query="uuid question", result="uuid body",
+                 **{RESEARCH_ACCOUNT_ID: ADA_REPORT_ID})
+    _save_report(tmp_path, "blank-uuid", owner="", query="blank question",
+                 **{RESEARCH_ACCOUNT_ID: ""})
+    _save_report(tmp_path, "null-report", owner="", query="null question", result="null body",
+                 **{RESEARCH_ACCOUNT_ID: None})
+    with bind_request_authority(_report_authority("", stamp=None)):
+        listed = await do_manage_research(json.dumps({"action": "list"}), owner="")
+        local = await do_manage_research(json.dumps({"action": "read", "id": "local-report"}), owner=None)
+        named = await do_manage_research(json.dumps({"action": "read", "id": "named-report"}), owner="")
+        present = await do_manage_research(json.dumps({"action": "read", "id": "uuid-report"}), owner="")
+        blank = await do_manage_research(json.dumps({"action": "read", "id": "blank-uuid"}), owner="")
+        present_null = await do_manage_research(json.dumps({"action": "read", "id": "null-report"}), owner="")
+        deleted = await do_manage_research(json.dumps({"action": "delete", "id": "local-report"}), owner="")
+    assert "local question" in listed["output"]
+    assert "named question" not in listed["output"]
+    assert "sentinel question" not in listed["output"]
+    assert "uuid question" not in listed["output"]
+    assert "blank question" not in listed["output"]
+    assert "null question" not in listed["output"]
+    assert "local body" in local["output"]
+    assert "not found" in named["error"]
+    assert "not found" in present["error"]
+    assert "not found" in blank["error"]
+    assert present_null.get("error") == "Research 'null-report' not found."
+    assert "null body" not in present_null.get("output", "")
+    assert deleted["error"] == "Research delete is not available."
+    assert (tmp_path / "local-report.json").exists()
+    assert (tmp_path / "null-report.json").exists()
+    with bind_request_authority(_report_authority("ada")):
+        named_caller = await do_manage_research(json.dumps({"action": "list"}), owner="ada")
+    assert named_caller["error"] == "Research is not available for this account."

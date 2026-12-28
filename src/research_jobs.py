@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from typing import Any, Optional
+from uuid import UUID
 from urllib.parse import urlsplit, urlunsplit
 
 from src.execution.caller import Caller, CallerKind
@@ -32,6 +33,43 @@ REPORT_ARTIFACT = "research_report"
 # How a finished run gets back into the chat that asked for it.
 DELIVER_SUMMARY = "summary"  # the agent's tool: a message about the report
 DELIVER_REPLY = "reply"      # research mode in a chat: the report is the reply
+
+
+
+# Reserved for the server-derived identity at research admission. It is not a
+# permission, and must never be copied from request or model supplied options.
+RESEARCH_ACCOUNT_ID = "research_account_id"
+
+
+def _valid_account_id(value: object) -> bool:
+    try:
+        return isinstance(value, str) and str(UUID(value)) == value
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def research_identity_matches(owner: str, stored_id: object, account_id: str) -> bool:
+    """Match a stored research identity. This does not grant any authority.
+
+    The one preexisting-row exception is a read while ``auth_disabled()`` is
+    true, the caller id is empty, ``normalize_owner`` finds no owner, and the
+    UUID field is absent. ``stored_id is None`` means that field is missing.
+    A present value, including JSON null, must not be passed as None.
+    """
+    from src.owner_identity import auth_disabled, normalize_owner
+
+    if (
+        auth_disabled()
+        and account_id == ""
+        and normalize_owner(owner) is None
+        and stored_id is None
+    ):
+        return True
+    return (
+        _valid_account_id(account_id)
+        and _valid_account_id(stored_id)
+        and stored_id == account_id
+    )
 
 
 def endpoint_identity(url: str) -> str:

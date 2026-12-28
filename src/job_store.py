@@ -23,10 +23,10 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import logging
-from typing import Any, Callable, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 import uuid
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from core import database
@@ -57,6 +57,38 @@ DELIVERY_DISCARDED = "discarded"
 
 _FINISHED = tuple(phase.value for phase in TERMINAL_PHASES)
 _OPEN = (RunPhase.QUEUED.value, RunPhase.RUNNING.value)
+
+
+def _canonical_account_id(value: object) -> bool:
+    """Account ids only. signed_in_account_id returns str(uuid.uuid4()).
+
+    The check is AuthManager._is_account_id: str(uuid.UUID(value)) == value.
+    A canonical hyphenated UUID passes. A 32-hex string, an empty string, and
+    any other non-canonical value fail. The argument is not rewritten.
+    """
+    try:
+        return isinstance(value, str) and str(uuid.UUID(value)) == value
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def _named_job_ids(job_ids: object) -> tuple[str, ...]:
+    """Job ids only: uuid.uuid4().hex, 32 lowercase hex, with no duplicates.
+
+    The 32-hex rule does not apply to account_id. An empty sequence raises
+    before a transaction, through the caller.
+    """
+    if isinstance(job_ids, (str, bytes)) or not isinstance(job_ids, Sequence):
+        raise ExecutionError(ErrorCode.INVALID_REQUEST, "Research deletion requires named job ids.")
+    ids = tuple(job_ids)
+    duplicate_or_not_job_id = len(ids) != len(set(ids)) or any(
+        not isinstance(job_id, str) or len(job_id) != 32
+        or any(character not in "0123456789abcdef" for character in job_id)
+        for job_id in ids
+    )
+    if duplicate_or_not_job_id:
+        raise ExecutionError(ErrorCode.INVALID_REQUEST, "Research deletion requires named job ids.")
+    return ids
 
 
 def job_setting(key: str) -> int:
@@ -336,6 +368,60 @@ class JobStore:
                 ExecutionTask.owner == caller.user, ExecutionTask.kind == kind,
                 ExecutionTask.subject == subject))
             return jobs
+
+    def delete_named_finished_research(self, job_ids: Sequence[str], account_id: str) -> None:
+        """Delete every named finished research job, or delete none of them.
+
+        account_id is compared as given. A 32-hex value is not rewritten into
+        the hyphenated form. This method does not resolve a username and does
+        not write options.research_account_id.
+        """
+        if not _canonical_account_id(account_id):
+            raise ExecutionError(
+                ErrorCode.INVALID_REQUEST,
+                "Research deletion requires the hyphenated active account UUID.",
+            )
+        ids = _named_job_ids(job_ids)
+        if not ids:
+            raise ExecutionError(
+                ErrorCode.INVALID_REQUEST,
+                "Research deletion requires named job ids.",
+            )
+        predicate = and_(
+            ExecutionJob.id.in_(ids),
+            ExecutionJob.kind == "research",
+            ExecutionJob.phase.in_(_FINISHED),
+            func.json_extract(ExecutionJob.input, "$.options.research_account_id") == account_id,
+        )
+        with self._transaction() as db:
+            matched = {row[0] for row in db.query(ExecutionJob.id).filter(predicate).all()}
+            if matched != set(ids):
+                raise ExecutionError(
+                    ErrorCode.INVALID_REQUEST,
+                    "Research deletion did not match every named job.",
+                )
+            task_ids = {
+                row[0]
+                for row in db.query(ExecutionJob.task_id).filter(ExecutionJob.id.in_(ids)).all()
+            }
+            deleted = db.query(ExecutionJob).filter(predicate).delete(synchronize_session=False)
+            if deleted != len(ids):
+                raise ExecutionError(
+                    ErrorCode.INVALID_REQUEST,
+                    "Research deletion changed before it could commit.",
+                )
+            # At e7f4d0cd the only foreign keys to execution_tasks.id are
+            # execution_jobs.task_id and execution_artifacts.task_id. Remove
+            # only the task ids read above, and only when neither still points
+            # at the task. Do not call _drop_empty_tasks.
+            for task_id in task_ids:
+                if task_id is None:
+                    continue
+                if db.query(ExecutionJob.id).filter(ExecutionJob.task_id == task_id).first() is not None:
+                    continue
+                if db.query(ExecutionArtifact.id).filter(ExecutionArtifact.task_id == task_id).first() is not None:
+                    continue
+                db.query(ExecutionTask).filter(ExecutionTask.id == task_id).delete(synchronize_session=False)
 
     # --- For the code that runs jobs ---------------------------------------
 
