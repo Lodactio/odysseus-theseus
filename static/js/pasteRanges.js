@@ -39,10 +39,10 @@ function unchanged(before, after) {
 }
 
 /** Move ranges through one edit. Text written inside a paste counts as typed. */
-export function shiftRanges(ranges, before, after) {
-  if (before === after) return ranges;
-  const [head, tail] = unchanged(before, after);
-  const oldEnd = before.length - tail;
+export function shiftRanges(ranges, before, after, replaced = null) {
+  if (before === after && !replaced) return ranges;
+  const [commonHead, tail] = unchanged(before, after);
+  const [head, oldEnd] = replaced || [commonHead, before.length - tail];
   const delta = after.length - before.length;
   const out = [];
   for (const [start, end] of ranges) {
@@ -134,11 +134,11 @@ export function pasteRecorder(textarea) {
   // Earlier states, so undo and redo bring their marks back.
   const states = new Map();
 
-  const sync = () => {
+  const sync = (replaced = null) => {
     const next = textarea.value;
-    if (next === value) return;
-    ranges = shiftRanges(ranges, value, next);
-    blocked = shiftRanges(blocked, value, next);
+    if (next === value && !replaced) return;
+    ranges = shiftRanges(ranges, value, next, replaced);
+    blocked = shiftRanges(blocked, value, next, replaced);
     value = next;
   };
   const keep = () => {
@@ -170,7 +170,14 @@ export function pasteRecorder(textarea) {
     // A cancelled/no-op beforeinput may not produce an input. A later
     // scripted replacement must still recover the remembered paste ranges.
     if (event.isTrusted === false && !event.inputType) takeScripted();
-    else if (announced || PASTE_INPUTS.has(event.inputType)) sync();
+    else if (announced || PASTE_INPUTS.has(event.inputType)) {
+      // Paste selection disambiguates repeated text at the insertion point.
+      const replaced = PASTE_INPUTS.has(event.inputType) && selection
+        && value.slice(0, selection[0]) === textarea.value.slice(0, selection[0])
+        && value.slice(selection[1]) === textarea.value.slice(textarea.selectionStart)
+        ? selection : null;
+      sync(replaced);
+    }
     else takeScripted();
     announced = false;
     if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
