@@ -90,23 +90,25 @@ class _RunData:
     queries: dict[str, str] = field(default_factory=dict)
     original_history: Optional[list[dict]] = None
     offered_messages: Optional[list[dict]] = None
+    latest_offered_messages: Optional[list[dict]] = None
     prepared_messages: Optional[list[dict]] = None
     rendered_messages: Optional[list[dict]] = None
 
 
 def _without_inline_media(value: Any) -> Any:
-    """Remove embedded data URLs wherever they occur in an inspection copy."""
+    """Remove recognized inline media forms from an inspection copy."""
     from src.attachment_refs import strip_inline_data_urls
 
     if isinstance(value, str):
         return strip_inline_data_urls(value)
     if isinstance(value, Mapping):
-        if value.get('type') in {'audio', 'input_audio', 'file', 'input_file'}:
-            return {'type': value['type'], 'content': '[inline media removed]'}
-        if 'input_audio' in value:
-            return {str(k): ('[inline media removed]' if k == 'input_audio'
-                             else _without_inline_media(v)) for k, v in value.items()}
-        return {str(k): _without_inline_media(v) for k, v in value.items()}
+        kind = value.get('type')
+        if isinstance(kind, str) and kind in {'audio', 'input_audio', 'file', 'input_file', 'document', 'base64'}:
+            return {'type': kind, 'content': '[inline media removed]'}
+        return {str(k): ('[inline media removed]' if k in {
+                             'input_audio', 'file_data', 'fileData', 'b64_json', 'inline_data', 'inlineData'
+                         }
+                         else _without_inline_media(v)) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_without_inline_media(item) for item in value]
     return value
@@ -170,7 +172,9 @@ class ContextRun:
         def work() -> None:
             self._data.state.offer([view_of(m) for m in copies])
             if snapshot is not None:
-                self._data.offered_messages = snapshot
+                if self._data.offered_messages is None:
+                    self._data.offered_messages = snapshot
+                self._data.latest_offered_messages = snapshot
         self._later(work, size)
 
     @_quietly
@@ -285,6 +289,7 @@ class ContextRun:
         if self.save_text:
             text = recorder.redact(json.dumps(
                 {"original_history": data.original_history, "offered_messages": data.offered_messages,
+                 "latest_offered_messages": data.latest_offered_messages,
                  "prepared_messages": data.prepared_messages, "rendered_messages": data.rendered_messages,
                  "request": _without_inline_media(wire.without_images(payload)), "search_queries": data.queries},
                 ensure_ascii=False,

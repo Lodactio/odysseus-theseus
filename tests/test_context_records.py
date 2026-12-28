@@ -185,13 +185,20 @@ def test_opt_in_inspector_separates_history_selection_rendering_and_payload(stor
     context = untrusted_context_message('active editor document', 'Selected material')
     context['metadata']['association'] = 'following_user'
     offered = [context, *history]
-    run.original(history)
+    pdf = {'type': 'document', 'source': {'type': 'base64', 'media_type': 'application/pdf',
+                                          'data': 'U0VDUkVUX1BERg=='}}
+    run.original([*history, {'role': 'user', 'content': [pdf]}])
     run.offer(offered)
+    run.offer(history)
     run.begin('chat')
     run.prepared(offered)
     rendered = _sanitize_llm_messages(offered)
     run.rendered(rendered)
-    run.sent(SimpleNamespace(content=json.dumps({'model': 'm', 'messages': rendered}).encode()))
+    run.sent(SimpleNamespace(content=json.dumps({
+        'model': 'm', 'messages': rendered, 'document': pdf,
+        'other_media': {'file_data': 'U0VDUkVUX0ZJTEU=', 'b64_json': 'U0VDUkVUX0lNQUdF',
+                        'inlineData': {'mimeType': 'application/pdf', 'data': 'R0VNSU5J'}},
+    }).encode()))
     assert recorder.flush(10)
 
     record_id = _ids(store)[0]
@@ -200,9 +207,12 @@ def test_opt_in_inspector_separates_history_selection_rendering_and_payload(stor
     assert web.get(f'/api/context-records/{record_id}', headers={'x-user': 'grace'}).status_code == 404
     assert secret not in full_text and 'QUJDRA==' not in full_text and 'Vk9JQ0U=' not in full_text
     assert 'U0VDUkVUX0FVRElP' not in full_text
+    assert all(item not in full_text for item in ('U0VDUkVUX1BERg==', 'U0VDUkVUX0ZJTEU=',
+                                                   'U0VDUkVUX0lNQUdF', 'R0VNSU5J'))
     saved = json.loads(full_text)
     assert saved['original_history'][0]['role'] == 'user'
     assert saved['offered_messages'][0]['metadata']['association'] == 'following_user'
+    assert saved['latest_offered_messages'][0]['role'] == 'user'
     assert saved['prepared_messages'][0]['metadata']['source'] == 'active editor document'
     injected = next(item for item in inspected['manifest']['items'] if item['source'] == 'active editor document')
     assert injected['association'] == 'following_user' and injected['tokens'] > 0
