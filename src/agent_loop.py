@@ -26144,6 +26144,8 @@ async def stream_agent_loop(
         _round_compaction_state: Dict = {}
         if context_run is not None:
             context_run.begin("agent", round_num)
+            if round_num > 1:
+                context_run.offer(messages)
             if _refused_messages is not None:
                 context_run.stage("trim_after_refusal", _refused_messages, messages,
                                   why=LeftOutWhy.SPACE)

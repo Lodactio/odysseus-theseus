@@ -194,13 +194,18 @@ def test_recording_does_not_change_the_requests(path, server, recorder, monkeypa
 
 def test_every_round_of_an_agent_run_has_its_own_record(server, recorder):
     server.answers = _answers("agent")[1:]
-    asyncio.run(_native_agent(server, _history(1), _run_for(recorder)))
+    asyncio.run(_native_agent(server, _history(1), _run_for(recorder, save_text=True)))
 
-    manifests = [record["manifest"] for record in _records(recorder)]
+    records = _records(recorder)
+    manifests = [record["manifest"] for record in records]
     assert [(m["round"], m["sequence"]) for m in manifests] == [(1, 1), (2, 2)]
     assert len({m["run_id"] for m in manifests}) == 1
     second_round = json.loads(server.bodies[1])["messages"]
     assert any("notes.txt" in text for text in _strings(second_round))
+    first_offer = json.loads(records[0]["full_text"])["offered_messages"]
+    second_inspection = json.loads(records[1]["full_text"])
+    assert second_inspection["offered_messages"] == first_offer
+    assert any("notes.txt" in text for text in _strings(second_inspection["latest_offered_messages"]))
 
 
 def _anthropic(server, monkeypatch):
