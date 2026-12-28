@@ -210,13 +210,13 @@ async def test_manual_reply_reports_serialization_incompatibility(tmp_path, monk
 
     endpoint, _, _ = _setup_ai_reply_env(tmp_path, monkeypatch)
     async def fail(*args, **kwargs):
-        raise ProviderSerializationError('system message order cannot be preserved by this transport')
+        raise ProviderSerializationError('sensitive-provider-detail')
     monkeypatch.setattr(llm_core, 'llm_call_async_with_fallback', fail)
     result = await endpoint({'to': 'dana@example.test', 'subject': 'Hello',
                              'original_body': 'Please reply.', 'fast': True}, owner='alice')
     assert result['success'] is False
     assert 'Provider request incompatible' in result['error']
-    assert 'system message order' in result['error']
+    assert 'sensitive-provider-detail' not in result['error']
 
 
 @pytest.mark.asyncio

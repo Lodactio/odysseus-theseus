@@ -2077,31 +2077,28 @@ def test_visual_evidence_window_is_bounded_with_explicit_override(monkeypatch):
         "tool_name": "inspect_media",
         "result": {"images": [{"mimeType": "image/jpeg", "data": str(i)}]},
     } for i in range(6)]
-    _append_tool_results(
-        messages, "", [{"id": "call-1", "name": "inspect_media", "arguments": "{}"}], [{}], ["frames"], True, 1,
-        tool_result_records=records,
-    )
-    visual = next(message for message in messages if message.get("metadata", {}).get("source") == "tool visual evidence")
-    assert len(visual["content"]) - 1 == 1
+    calls = [{"id": f"call-{i}", "name": "inspect_media", "arguments": "{}"} for i in range(6)]
+
+    def append_and_images():
+        _append_tool_results(messages, "", calls, [{}] * len(calls), ["frames"] * len(calls),
+                             True, 1, tool_result_records=records)
+        visuals = [message for message in messages
+                   if message.get("metadata", {}).get("source") == "tool visual evidence"]
+        return [(message["metadata"]["tool_call_id"], block["image_url"]["url"])
+                for message in visuals for block in message["content"][1:]]
+
+    assert append_and_images() == [("call-0", "data:image/jpeg;base64,0")]
 
     messages.clear()
     monkeypatch.setenv("ODYSSEUS_MAX_VISUAL_EVIDENCE_IMAGES", "6")
-    _append_tool_results(
-        messages, "", [{"id": "call-1", "name": "inspect_media", "arguments": "{}"}], [{}], ["frames"], True, 1,
-        tool_result_records=records,
-    )
-    visual = next(message for message in messages if message.get("metadata", {}).get("source") == "tool visual evidence")
-    assert len(visual["content"]) - 1 == 3
+    assert append_and_images() == [
+        (f"call-{i}", f"data:image/jpeg;base64,{i}") for i in (0, 2, 5)
+    ]
 
     messages.clear()
     monkeypatch.setenv("ODYSSEUS_MAX_VISUAL_EVIDENCE_FRAMES", "6")
-    _append_tool_results(
-        messages, "", [{"id": "call-1", "name": "inspect_media", "arguments": "{}"}], [{}], ["frames"], True, 1,
-        tool_result_records=records,
-    )
-    visual = next(message for message in messages if message.get("metadata", {}).get("source") == "tool visual evidence")
-    assert [block["image_url"]["url"] for block in visual["content"][1:]] == [
-        f"data:image/jpeg;base64,{index}" for index in range(6)
+    assert append_and_images() == [
+        (f"call-{i}", f"data:image/jpeg;base64,{i}") for i in range(6)
     ]
 
 

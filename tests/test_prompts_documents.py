@@ -67,7 +67,9 @@ def test_editor_target_and_trust_boundary(monkeypatch, marker, form, pdf):
     assert "Trusted instruction" not in context["content"]
     if not form:
         assert "2\t  body-marker" in context["content"]
-        assert "style-marker" in context["content"]
+        style, = [m for m in messages if "style-marker" in m["content"]]
+        assert style["role"] == "server_context"
+        assert style["metadata"]["tool_gate_untrusted"] is True
 
 
 def test_minimal_editor_keeps_distinct_streaming_transport():

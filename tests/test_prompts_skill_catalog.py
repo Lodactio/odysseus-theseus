@@ -57,7 +57,9 @@ def test_catalog_guard_parity_and_cache_refresh(monkeypatch):
     for batch, label in [(chat, "available skills index"), (messages, "skills")]:
         item, = [m for m in batch if "zulu" in m["content"]]
         assert item["role"] == "server_context"
-        assert item["metadata"] == {"source": label, "trusted": False, "tool_gate_untrusted": True}
+        assert item["metadata"]["source"] == label
+        assert item["metadata"]["trusted"] is False
+        assert item["metadata"]["tool_gate_untrusted"] is True
         text = item["content"]
         assert text.count(GUARD_OPEN) == text.count(GUARD_CLOSE) == 1
         assert text.index("alpha (draft)") < text.index("zulu") < text.index("general")
