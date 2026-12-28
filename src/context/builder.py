@@ -36,7 +36,7 @@ _SOURCE_NAMES = frozenset({
     "active editor document", "active email reader", "agents.md",
     "available skills index", "backend runtime context", "background job output",
     "client runtime context", "completed background research",
-    "current chat uploaded files", "email writing style",
+    "current chat uploaded files", "document writing style", "email writing style",
     "injected research context", "integrations", "internal tool request",
     "mcp tools", "persona memory", "prefetched search context",
     "previous turn source references", "recent tool context",

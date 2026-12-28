@@ -14584,6 +14584,7 @@ def _build_system_prompt(
     # prompt) so the context trimmer doesn't destroy it when truncating the
     # massive tool-description system prompt.
     _doc_message = None
+    _document_style_message = None
     # Matched-skills block: same treatment (separate user-role message with
     # metadata.trusted=False) so user-editable skill content can't inject into
     # the trusted system role. Bound up front so the insert block below can
@@ -14638,7 +14639,11 @@ def _build_system_prompt(
                     f'```\n{numbered}\n```'
                 )
                 if _document_writing_style:
-                    doc_ctx += f"\n\nDOCUMENT WRITING STYLE\n{_document_writing_style}"
+                    from src.document_writing_style import writing_style_context
+                    _document_style_message = writing_style_context(
+                        "document writing style", f"DOCUMENT WRITING STYLE\n{_document_writing_style}"
+                    )
+                    _document_style_message["_protected"] = True
                 else:
                     agent_prompt += "\n\n" + render_prompt("documents.no_style")
         _doc_message = untrusted_context_message(
@@ -14726,9 +14731,8 @@ def _build_system_prompt(
             _style = email_style_for_owner(_settings, _style_account_id, owner)[:8000]
             _general_style = document_style_for_owner(owner, settings=_settings)[:8000]
             if _style or _general_style:
-                # User-editable style text is untrusted — wrap it so a malicious
-                # style value cannot inject system-role instructions.
-                _email_style_message = untrusted_context_message(
+                from src.document_writing_style import writing_style_context
+                _email_style_message = writing_style_context(
                     "email writing style",
                     "GENERAL WRITING STYLE — APPLY TO PROSE:\n"
                     + (_general_style or "(none configured)")
@@ -15001,6 +15005,7 @@ def _build_system_prompt(
             break
     for injected in (
         _doc_message,
+        _document_style_message,
         _email_message,
         _email_style_message,
         _recent_email_context_message,
@@ -15017,6 +15022,9 @@ def _build_system_prompt(
     if _doc_message:
         merged.insert(last_user_idx, _doc_message)
         last_user_idx += 1  # the document message is now at last_user_idx
+    if _document_style_message:
+        merged.insert(last_user_idx, _document_style_message)
+        last_user_idx += 1
     if _email_message:
         merged.insert(last_user_idx, _email_message)
         last_user_idx += 1
