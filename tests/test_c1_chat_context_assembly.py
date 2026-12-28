@@ -73,7 +73,7 @@ def test_native_document_only_turn_reproduces_unsupported_execution_claim():
 
 def test_follow_up_context_reproduces_synthetic_separators_and_trailing_injection():
     fixture = _load("follow_up_context_provider_payload.json")
-    assert UNTRUSTED_CONTEXT_POLICY in fixture["assembled_messages"][W@["content"]
+    assert UNTRUSTED_CONTEXT_POLICY in fixture["assembled_messages"][1]["content"]
 
     provider = _provider_messages(fixture["assembled_messages"])
     assert provider == fixture["provider_messages"]
