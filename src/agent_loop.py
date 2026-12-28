@@ -14427,6 +14427,11 @@ def _build_system_prompt(
 ) -> List[Dict]:
     """Build agent system prompt, inject MCP/document context, merge consecutive system msgs."""
     global _cached_base_prompt, _cached_base_prompt_key
+    if suppress_skills or suppress_local_context:
+        messages = [message for message in messages if not (
+            message.get("role") == "server_context"
+            and (message.get("metadata") or {}).get("source") == "available skills index"
+        )]
     if _is_qwen38_tool_router(model):
         latest = _extract_last_user_message(messages)
         _tui_workspace_prompt = bool(
@@ -14937,6 +14942,14 @@ def _build_system_prompt(
         "content": agent_prompt,
         "_agent_injected": "prompt",
     }
+    if _skills_message and _skill_index_block:
+        # The agent catalog reflects the current tool surface. Replace the
+        # earlier preface catalog on this disposable selection, retaining it
+        # on lookup failure.
+        messages = [message for message in messages if not (
+            message.get("role") == "server_context"
+            and (message.get("metadata") or {}).get("source") == "available skills index"
+        )]
     insert_idx = 0
     for i, msg in enumerate(messages):
         if msg.get("role") == "system":

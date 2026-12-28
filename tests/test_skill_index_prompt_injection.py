@@ -140,9 +140,8 @@ def test_skill_index_does_not_leak_to_system_role(tmp_path, monkeypatch):
         )
 
 
-def test_skill_index_lands_in_untrusted_user_message(tmp_path, monkeypatch):
-    """The skill INDEX, when non-empty, must produce an untrusted user-role
-    message with metadata.trusted=False."""
+def test_skill_index_lands_in_untrusted_server_context(tmp_path, monkeypatch):
+    """The skill index retains its untrusted boundary and server provenance."""
     data_dir = _seed_index_skill(tmp_path)
     _patch_prefs(monkeypatch, data_dir)
 
@@ -154,18 +153,18 @@ def test_skill_index_lands_in_untrusted_user_message(tmp_path, monkeypatch):
         active_document=None, mcp_mgr=None, owner=None,
     )
 
-    # Find the untrusted user message containing the index's name.
+    # Find the untrusted server context containing the index's name.
     untrusted = [
         m for m in out
         if (m.get("metadata") or {}).get("trusted") is False
         and "inbox-bomb" in (m.get("content") or "")
     ]
     assert untrusted, (
-        "Expected an untrusted user-role message carrying the skill INDEX; "
+        "Expected untrusted server context carrying the skill INDEX; "
         "got none. The fix must wrap _build_base_prompt's skill index block "
         "via untrusted_context_message before inserting."
     )
-    assert untrusted[0]["role"] == "user"
+    assert untrusted[0]["role"] == "server_context"
     assert "Source: skills" in untrusted[0]["content"]
 
 
