@@ -83,23 +83,28 @@ export function rangesWithin(ranges, value, sent) {
 export function joinMessages(items, separator = '\n\n') {
   const texts = [];
   const pasted = [];
+  const blocked = [];
   let at = 0;
   for (const item of items) {
     const text = lines(item.message).trim();
     if (!text) continue;
     for (const [start, end] of item.pasted || []) pasted.push([start + at, end + at]);
+    // A paste-only queued item remains evidence even beside a typed item.
+    const protectedRanges = nothingTyped(text, item.pasted || [])
+      ? item.pasted : (item.blocked || []);
+    for (const [start, end] of protectedRanges || []) blocked.push([start + at, end + at]);
     texts.push(text);
     at += text.length + separator.length;
   }
-  return { message: texts.join(separator), pasted };
+  return { message: texts.join(separator), pasted, blocked };
 }
 
 /** Ranges of `value` that a message remembered as `value` trimmed had. */
-function recalled(value) {
+function recalled(value, keyName = 'ranges') {
   const whole = lines(value);
   const key = whole.trim();
   const at = whole.indexOf(key);
-  return (remembered.get(key) || []).map(([start, end]) => [start + at, end + at]);
+  return (remembered.get(key)?.[keyName] || []).map(([start, end]) => [start + at, end + at]);
 }
 
 export function nothingTyped(text, ranges) {
@@ -108,12 +113,12 @@ export function nothingTyped(text, ranges) {
   return !rest.trim();
 }
 
-export function rememberPasted(text, ranges) {
+export function rememberPasted(text, ranges, blocked = []) {
   const key = lines(text).trim();
   const kept = rangesWithin(ranges, text, key);
   if (!kept.length) return;
   remembered.delete(key);
-  remembered.set(key, kept);
+  remembered.set(key, { ranges: kept, blocked: rangesWithin(blocked, text, key) });
   if (remembered.size > REMEMBERED) remembered.delete(remembered.keys().next().value);
 }
 
@@ -124,6 +129,7 @@ export function pasteRecorder(textarea) {
 
   let value = textarea.value;
   let ranges = [];
+  let blocked = [];
   let selection = null;
   // Earlier states, so undo and redo bring their marks back.
   const states = new Map();
@@ -132,11 +138,12 @@ export function pasteRecorder(textarea) {
     const next = textarea.value;
     if (next === value) return;
     ranges = shiftRanges(ranges, value, next);
+    blocked = shiftRanges(blocked, value, next);
     value = next;
   };
   const keep = () => {
     states.delete(value);
-    states.set(value, ranges);
+    states.set(value, { ranges, blocked });
     if (states.size > REMEMBERED) states.delete(states.keys().next().value);
   };
 
@@ -146,6 +153,7 @@ export function pasteRecorder(textarea) {
     if (textarea.value === value) return;
     sync();
     ranges = merge([...ranges, ...recalled(value)]);
+    blocked = merge([...blocked, ...recalled(value, 'blocked')]);
   };
   // Whether the next input event is something the person did.
   let announced = false;
@@ -166,7 +174,8 @@ export function pasteRecorder(textarea) {
     else takeScripted();
     announced = false;
     if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
-      ranges = states.get(value) || ranges;
+      const previous = states.get(value);
+      if (previous) ({ ranges, blocked } = previous);
     } else if (PASTE_INPUTS.has(event.inputType)) {
       // A paste put back by a script has no beforeinput: take what changed.
       const [head, tail] = unchanged(before, value);
@@ -183,13 +192,19 @@ export function pasteRecorder(textarea) {
       takeScripted();
       return rangesWithin(ranges, value, sent);
     },
+    blockedFor(sent) {
+      takeScripted();
+      return rangesWithin(blocked, value, sent);
+    },
     /** Mark, in the text the textarea holds now, what was pasted in `text`. */
-    restore(text, saved) {
+    restore(text, saved, savedBlocked = []) {
       value = textarea.value;
       const key = lines(text).trim();
       const at = lines(value).indexOf(key);
       ranges = at < 0 || !key ? []
         : rangesWithin(saved, text, key).map(([start, end]) => [start + at, end + at]);
+      blocked = at < 0 || !key ? []
+        : rangesWithin(savedBlocked, text, key).map(([start, end]) => [start + at, end + at]);
     },
   };
   recorders.set(textarea, recorder);

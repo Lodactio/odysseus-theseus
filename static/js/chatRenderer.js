@@ -3656,8 +3656,10 @@ export function addMessage(role, content, modelName, metadata) {
 	    if (role === 'user' && Array.isArray(metadata?.pasted_ranges)) {
       // Offsets count from the start of the stored message.
       const pasted = rangesWithin(metadata.pasted_ranges, textRaw, rawText);
+      const blocked = rangesWithin(metadata.pasted_block_ranges || [], textRaw, rawText);
       wrap.dataset.pasted = JSON.stringify(pasted);
-      rememberPasted(rawText, pasted);
+      wrap.dataset.pastedBlocked = JSON.stringify(blocked);
+      rememberPasted(rawText, pasted, blocked);
     }
 	    wrap.dataset.raw = rawText;
 	    if (metadata?._db_id) wrap.dataset.dbId = metadata._db_id;

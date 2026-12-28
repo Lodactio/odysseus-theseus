@@ -1818,7 +1818,7 @@ import { invalidateSettings } from './appConfig.js';
       if (sid === '__proto__' || sid === 'constructor' || sid === 'prototype') continue;
       const rows = _queuedAgentRequests
         .filter(item => item.sessionId === sid)
-        .map(({ id, message, createdAt, pasted }) => ({ id, message, createdAt, pasted }));
+        .map(({ id, message, createdAt, pasted, blocked }) => ({ id, message, createdAt, pasted, blocked }));
       if (rows.length) allMap.set(sid, rows);
       else allMap.delete(sid);
     }
@@ -1840,6 +1840,7 @@ import { invalidateSettings } from './appConfig.js';
         // An older queue held the pasted words, not offsets: count it all as pasted.
         pasted: !Array.isArray(raw?.pasted) ? []
           : raw.pasted.every(Array.isArray) ? raw.pasted : [[0, message.length]],
+        blocked: Array.isArray(raw?.blocked) ? raw.blocked : [],
         sessionId: sid,
         el: null,
       };
@@ -2015,8 +2016,8 @@ import { invalidateSettings } from './appConfig.js';
       _queuedBubbleHost = null;
     }
     _persistQueuedRequests();
-    const { message, pasted } = joinMessages(items);
-    rememberPasted(message, pasted);
+    const { message, pasted, blocked } = joinMessages(items);
+    rememberPasted(message, pasted, blocked);
     return {
       id: items.map(item => item.id).join(','),
       message,
@@ -2072,11 +2073,11 @@ import { invalidateSettings } from './appConfig.js';
     _sendQueuedWhenIdle(item);
   }
 
-  function _queueAgentRequest(message, pasted = []) {
+  function _queueAgentRequest(message, pasted = [], blocked = []) {
     const msg = String(message || '').trim();
     if (!msg) return false;
-    rememberPasted(msg, pasted);
-    const item = { id: `q${++_queuedRequestSeq}`, message: msg, pasted, createdAt: Date.now(), sessionId: _queuedSessionId(), el: null };
+    rememberPasted(msg, pasted, blocked);
+    const item = { id: `q${++_queuedRequestSeq}`, message: msg, pasted, blocked, createdAt: Date.now(), sessionId: _queuedSessionId(), el: null };
     item.el = _createQueuedBubble(item);
     _queuedAgentRequests.push(item);
     _persistQueuedRequests();
@@ -2093,7 +2094,8 @@ import { invalidateSettings } from './appConfig.js';
       try { uiModule.showError && uiModule.showError('Finish the current response before queueing messages with attachments.'); } catch (_) {}
       return true;
     }
-    if (_queueAgentRequest(queuedText, pasteRecorder(queuedInput)?.rangesFor(queuedText) || [])) {
+    if (_queueAgentRequest(queuedText, pasteRecorder(queuedInput)?.rangesFor(queuedText) || [],
+      pasteRecorder(queuedInput)?.blockedFor(queuedText) || [])) {
       queuedInput.value = '';
       queuedInput.dispatchEvent(new Event('input', { bubbles: true }));
       if (uiModule.autoResize) uiModule.autoResize(queuedInput);
@@ -2324,7 +2326,8 @@ import { invalidateSettings } from './appConfig.js';
     const msg = approvalForSend ? '' : el('message').value;
     // Read before the composer is cleared: which parts of the message were pasted.
     const pastedRanges = approvalForSend ? [] : (pasteRecorder(el('message'))?.rangesFor(msg) || []);
-    rememberPasted(msg, pastedRanges);
+    const blockedRanges = approvalForSend ? [] : (pasteRecorder(el('message'))?.blockedFor(msg) || []);
+    rememberPasted(msg, pastedRanges, blockedRanges);
     // Allow empty text when a regen carries over the original message's
     // attachment ids — a photo-only message still has something to send.
     if (!msg.trim() && !approvalForSend && !fileHandlerModule.getPendingCount() && !(_pendingRegenAttachments && _pendingRegenAttachments.length)) { _releaseSendFlag(); return; }
@@ -2668,6 +2671,7 @@ import { invalidateSettings } from './appConfig.js';
         const _bubbleMode = (_toggleStateForBubble.mode || 'chat') === 'agent' ? 'agent' : 'chat';
         const _bubbleMeta = _pendingAttachInfo ? { attachments: _pendingAttachInfo } : {};
         if (pastedRanges.length && !_displayOverride) _bubbleMeta.pasted_ranges = pastedRanges;
+        if (blockedRanges.length && !_displayOverride) _bubbleMeta.pasted_block_ranges = blockedRanges;
         _bubbleMeta.interaction_mode = _bubbleMode;
         // The notes this turn carries, as the server records them on the message.
         const _contextNotes = window.notesModule?.contextNotes?.() || [];
@@ -2878,6 +2882,9 @@ import { invalidateSettings } from './appConfig.js';
           ? [[0, _finalMsgWithInject.length]]
           : pastedRanges.map(([start, end]) => [start + offset, end + offset]);
         fd.append('pasted_ranges', JSON.stringify(marked));
+        if (blockedRanges.length) {
+          fd.append('pasted_block_ranges', JSON.stringify(blockedRanges.map(([start, end]) => [start + offset, end + offset])));
+        }
       }
       fd.append('session', streamSessionId);
 
@@ -7337,7 +7344,8 @@ import { invalidateSettings } from './appConfig.js';
     const editor = document.createElement('textarea');
     editor.className = 'edit-textarea';
     editor.value = currentText;
-    pasteRecorder(editor).restore(userMsgElement.dataset.raw, JSON.parse(userMsgElement.dataset.pasted || '[]'));
+    pasteRecorder(editor).restore(userMsgElement.dataset.raw, JSON.parse(userMsgElement.dataset.pasted || '[]'),
+      JSON.parse(userMsgElement.dataset.pastedBlocked || '[]'));
     editor.rows = Math.max(2, currentText.split('\n').length);
 
     const btnRow = document.createElement('div');
@@ -7371,7 +7379,7 @@ import { invalidateSettings } from './appConfig.js';
       e.stopPropagation();
       const newText = editor.value.trim();
       if (!newText) return;
-      rememberPasted(newText, pasteRecorder(editor).rangesFor(newText));
+      rememberPasted(newText, pasteRecorder(editor).rangesFor(newText), pasteRecorder(editor).blockedFor(newText));
       const editAttachmentIds = _userMessageAttachmentIds(userMsgElement);
 
       const sessionId = sessionModule.getCurrentSessionId();

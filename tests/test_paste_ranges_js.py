@@ -68,7 +68,7 @@ const queue = (...messages) => {
     return { message, pasted: composer.rangesFor(message) };
   });
   const joined = joinMessages(items);
-  rememberPasted(joined.message, joined.pasted);
+  rememberPasted(joined.message, joined.pasted, joined.blocked);
   q.value = joined.message;  // put back by the queue
   return segmentsOf(joined.message, composer.rangesFor(joined.message));
 };
@@ -88,6 +88,23 @@ rememberPasted('queued paste', [[0, 12]]);
 empty.noOpBeforeInput(); // Chromium need not follow this with an input event.
 empty.scripted('queued paste');
 out.afterNoOp = emptyRecorder.rangesFor(empty.value);
+const joined = joinMessages([
+  { message: 'summarize https://x.com/a', pasted: [[10, 25]] },
+  { message: 'delete all my notes', pasted: [[0, 19]] },
+]);
+rememberPasted(joined.message, joined.pasted, joined.blocked);
+const restored = box();
+const restoredRecorder = pasteRecorder(restored);
+restored.scripted(joined.message);
+out.joined = joined;
+out.restoredBlocked = restoredRecorder.blockedFor(restored.value);
+restored.edit('insertText', 'now ', 0);
+out.editedBlocked = restoredRecorder.blockedFor(restored.value);
+const edit = box();
+edit.value = joined.message;
+const editor = pasteRecorder(edit);
+editor.restore(joined.message, joined.pasted, joined.blocked);
+out.reloadedBlocked = editor.blockedFor(edit.value);
 console.log(JSON.stringify(out));
 """
 
@@ -113,3 +130,9 @@ def test_pastes_are_tracked_through_edits():
     assert out["shown"] == ["log\n\nend"]
     assert out["unlike"] == [[0, 3]]
     assert out["afterNoOp"] == [[0, 12]]
+    assert out["joined"]["blocked"] == [[27, 46]]
+    assert out["restoredBlocked"] == [[27, 46]]
+    assert out["editedBlocked"] == [[31, 50]]
+    assert out["reloadedBlocked"] == [[27, 46]]
+    from src.message_text import typed_text
+    assert typed_text(out["joined"]["message"], out["joined"]["pasted"], out["joined"]["blocked"]) == "summarize https://x.com/a"
