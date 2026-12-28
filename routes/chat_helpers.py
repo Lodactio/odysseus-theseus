@@ -1588,6 +1588,7 @@ async def build_chat_context(
     context_run = None if incognito or getattr(sess, "is_incognito", False) else _start_context_run(
         request, user, session_id, history_messages, memory_use, agent_mode=agent_mode)
     if context_run is not None:
+        context_run.original(history_messages)
         context_run.offer(messages)
 
     route_messages = list(messages)

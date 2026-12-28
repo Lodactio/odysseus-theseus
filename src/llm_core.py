@@ -3354,6 +3354,7 @@ async def llm_call_async(
 
     if context_run is not None:
         context_run.prepared(messages, provider=provider)
+        context_run.rendered(messages_copy)
     call_timeout = _call_timeout(timeout)
     # max_retries is the total number of attempts; None means the setting.
     retry_policy = _llm_retry.RetryPolicy.from_settings(max_retries)
@@ -3703,6 +3704,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     degenerate_guard = _DegenerateStreamGuard(model)
     if context_run is not None:
         context_run.prepared(messages, provider=provider)
+        context_run.rendered(messages_copy)
 
     # ── ChatGPT Subscription / Codex Responses streaming ──
     if provider == "chatgpt-subscription":

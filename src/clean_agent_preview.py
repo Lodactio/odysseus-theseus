@@ -5830,6 +5830,7 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
         recorded = {}
         if context_run is not None:
             context_run.prepared(request['messages'], provider='openai')
+            context_run.rendered(provider_request['messages'])
             recorded = {'extensions': context_run.extensions()}
         try:
             async with client.stream(

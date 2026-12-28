@@ -149,6 +149,8 @@ class IncludedItem:
     images_left_out: int = 0
     original_bytes: Optional[int] = None  # set when less than all of it was sent
     trusted: Optional[bool] = None
+    instructional_authority: str = ""  # only when explicitly classified
+    association: str = ""             # explicit turn/execution association
 
 
 @dataclass(frozen=True)

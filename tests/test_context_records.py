@@ -168,6 +168,58 @@ def test_saved_text_has_its_secrets_removed(store):
     assert "My key is" in text and secret not in text
 
 
+def test_opt_in_inspector_separates_history_selection_rendering_and_payload(store, web):
+    from src.llm_core import _sanitize_llm_messages
+    from src.prompt_security import untrusted_context_message
+
+    recorder = Recorder(store, redact=context_records.recorder.redact)
+    request = ContextRequest(purpose=Purpose.CHAT_REPLY,
+                             caller=Caller(user='ada', kind=CallerKind.APP, chat_id='chat-1'))
+    run = recorder.run(request, save_text=True)
+    secret = 'sk-' + 'a1B2' * 12
+    history = [{'role': 'user', 'content': [
+        {'type': 'text', 'text': f'Explain {secret} data:audio/wav;base64,Vk9JQ0U='},
+        {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,QUJDRA=='}},
+        {'type': 'input_audio', 'input_audio': {'data': 'U0VDUkVUX0FVRElP', 'format': 'wav'}},
+    ]}]
+    context = untrusted_context_message('active editor document', 'Selected material')
+    context['metadata']['association'] = 'following_user'
+    offered = [context, *history]
+    run.original(history)
+    run.offer(offered)
+    run.begin('chat')
+    run.prepared(offered)
+    rendered = _sanitize_llm_messages(offered)
+    run.rendered(rendered)
+    run.sent(SimpleNamespace(content=json.dumps({'model': 'm', 'messages': rendered}).encode()))
+    assert recorder.flush(10)
+
+    record_id = _ids(store)[0]
+    inspected = web.get(f'/api/context-records/{record_id}', headers={'x-user': 'ada'}).json()
+    full_text = inspected['full_text']
+    assert web.get(f'/api/context-records/{record_id}', headers={'x-user': 'grace'}).status_code == 404
+    assert secret not in full_text and 'QUJDRA==' not in full_text and 'Vk9JQ0U=' not in full_text
+    assert 'U0VDUkVUX0FVRElP' not in full_text
+    saved = json.loads(full_text)
+    assert saved['original_history'][0]['role'] == 'user'
+    assert saved['offered_messages'][0]['metadata']['association'] == 'following_user'
+    assert saved['prepared_messages'][0]['metadata']['source'] == 'active editor document'
+    injected = next(item for item in inspected['manifest']['items'] if item['source'] == 'active editor document')
+    assert injected['association'] == 'following_user' and injected['tokens'] > 0
+    assert 'Server Injected' in saved['rendered_messages'][0]['content'][-1]['text']
+    assert saved['request']['messages'][0]['role'] == 'user'
+
+    without_text = recorder.run(request, save_text=False)
+    without_text.original(history)
+    without_text.offer(offered)
+    without_text.begin('chat')
+    without_text.prepared(offered)
+    without_text.rendered(rendered)
+    without_text.sent(SimpleNamespace(content=json.dumps({'model': 'm', 'messages': rendered}).encode()))
+    assert recorder.flush(10)
+    assert store.load('ada', _ids(store)[0])['full_text'] is None
+
+
 # ── What a record says ──
 
 def _send(recorder, messages, *, prepare=lambda run: None, save_text=False):

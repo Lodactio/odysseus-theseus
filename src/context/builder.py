@@ -49,6 +49,8 @@ _FOUND_BY_SEARCH = frozenset({
     "retrieved documents", "saved memory: retrieved context", "web search results",
 })
 _CHOSEN_BY_USER = frozenset({"selected notes and todos", "current chat uploaded files"})
+_KNOWN_AUTHORITIES = frozenset({"scoped_skill_procedure", "scoped_writing_style", "task"})
+_KNOWN_ASSOCIATIONS = frozenset({"following_user", "previous_tool_result", "auxiliary_task_input"})
 
 
 def _source_name(label: str) -> str:
@@ -68,6 +70,8 @@ class View:
     row_id: str
     label: str                     # metadata.source, lower case
     trusted: Optional[bool]
+    instructional_authority: str
+    association: str
     injected: bool                 # added by the harness for one round
     is_summary: bool
     digest: str
@@ -100,6 +104,11 @@ def view_of(message: Mapping[str, Any]) -> View:
         row_id=str(metadata.get("_db_id") or ""),
         label=str(metadata.get("source") or "").strip().lower(),
         trusted=metadata.get("trusted") if isinstance(metadata.get("trusted"), bool) else None,
+        instructional_authority=(metadata.get("instructional_authority")
+                                 if isinstance(metadata.get("instructional_authority"), str)
+                                 and metadata["instructional_authority"] in _KNOWN_AUTHORITIES else ""),
+        association=(metadata.get("association") if isinstance(metadata.get("association"), str)
+                     and metadata["association"] in _KNOWN_ASSOCIATIONS else ""),
         injected=bool(message.get("_agent_injected") or message.get("_harness_control")),
         is_summary=metadata.get("compacted") is True or text.lstrip().startswith(_SUMMARY_STARTS),
         digest=wire.digest(text if text else f"images:{part.images}:{part.image_bytes}"),
@@ -269,6 +278,8 @@ class RunState:
                 images_left_out=max(0, full.images - view.images),
                 original_bytes=None if whole else len(wire.text_bytes(full.text)),
                 trusted=view.trusted,
+                instructional_authority=view.instructional_authority,
+                association=view.association,
             ))
             carriers.append((len(included) - 1, view))
 
@@ -286,6 +297,7 @@ class RunState:
                     reason=self._reason(view, newest=False),
                     bytes=len(wire.text_bytes(view.text)), tokens=wire.text_tokens(view.text),
                     parts=(where,), source=_source_name(view.label), trusted=view.trusted,
+                    instructional_authority=view.instructional_authority, association=view.association,
                 ))
                 carriers.append((len(included) - 1, view))
                 continue

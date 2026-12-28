@@ -434,7 +434,7 @@ Settings live in **Settings > Agent Tools > Runtime behaviour** (`data/settings.
 | `tool_output_store_max_mb` | 256 | Disk space for full text of truncated tool results readable via `read_tool_output` (0 to 8192; 0 = off). Oldest removed first. |
 | `tool_output_store_ttl_minutes` | 1440 | Minutes full text of a truncated tool result is kept after it was last read (5 to 10080). |
 | `context_record_enabled` | true | Keep a record of what each chat and agent request held and what was left out: references, sizes, hashes and the provider's token counts, not the text. Temporary chats are never recorded. |
-| `context_record_full_text` | false | Also save the text of each recorded request and its web search query, with secrets and images removed. |
+| `context_record_full_text` | false | Also save the available history, offered, prepared and rendered messages, provider request and web search query for owner-scoped inspection, with common secrets and inline media removed. These records can still contain private conversation text and follow the context-record retention limits. |
 | `context_record_days` | 30 | Days a request record is kept (1 to 3650). Deleting a chat or an account removes its records at once. Deleting one message of a chat does not. |
 | `context_record_trace_days` | 7 | Days the step-by-step part of a record is kept: searches, trimming and timings (1 to 3650). |
 | `context_record_max_mb` | 256 | Disk space for request records in `data/context_records.db` (1 to 102400). Oldest removed first. |

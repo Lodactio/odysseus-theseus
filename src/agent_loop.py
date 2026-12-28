@@ -21304,6 +21304,7 @@ async def stream_agent_loop(
             kind=CallerKind.TASK if workload == "background" else CallerKind.AGENT,
         )
     if context_run is not None:
+        context_run.original([message for message in messages if message.get('role') in ('user', 'assistant', 'tool')])
         context_run.offer(messages)
 
     if is_compact_preview_contract(turn_contract):
@@ -24568,6 +24569,9 @@ async def stream_agent_loop(
                 client_runtime_context=client_runtime_context,
                 endpoint_url=candidate_url,
             )
+            if context_run is not None:
+                context_run.stage("agent_context_selection", clean_source, route_messages,
+                                  why=LeftOutWhy.NOT_CARRIED)
         _require_current_authored_request(route_messages, _direct_turn, baseline=compacted_source)
         if textual_tools and normalized_external_tool_schemas:
             contract_lines = [
