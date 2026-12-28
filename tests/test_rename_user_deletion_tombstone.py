@@ -103,7 +103,7 @@ def env(tmp_path, monkeypatch):
             )
 
         def call_rename(old, new):
-            return asyncio.run(rename(old, ar.RenameUserRequest(username=new), request()))
+            return rename(old, ar.RenameUserRequest(username=new), request())
 
         def call_delete(name):
             return asyncio.run(delete(ar.DeleteUserRequest(username=name), request()))
