@@ -280,13 +280,17 @@ class JobStore:
             ).order_by(ExecutionJob.created_at).all()
             return [_job(row) for row in rows]
 
-    def events_after(self, job_id: str, number: int, caller: Caller) -> list[tuple[int, dict]]:
-        """Progress events above ``number``, oldest first."""
+    def events_after(self, job_id: str, number: int, caller: Caller, *,
+                     through: int | None = None) -> list[tuple[int, dict]]:
+        """Progress events above ``number``, optionally bounded by a captured head."""
         with self._transaction() as db:
-            rows = db.query(ExecutionEvent).join(ExecutionJob).filter(
+            query = db.query(ExecutionEvent).join(ExecutionJob).filter(
                 ExecutionEvent.job_id == job_id, ExecutionEvent.number > number,
                 ExecutionJob.owner == caller.user,
-            ).order_by(ExecutionEvent.number).all()
+            )
+            if through is not None:
+                query = query.filter(ExecutionEvent.number <= through)
+            rows = query.order_by(ExecutionEvent.number).all()
             return [(row.number, dict(row.data)) for row in rows]
 
     def cancel(self, job_id: str, caller: Caller) -> bool:

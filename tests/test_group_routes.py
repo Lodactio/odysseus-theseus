@@ -290,7 +290,9 @@ async def exercise_route_cancel_and_reuse() -> None:
 
         # A retry cannot reissue external effects. A fresh group turn can run.
         phase["second"] = True
-        assert (await ac.post("/api/group/turns", json=payload)).status_code == 409
+        replay = await ac.post("/api/group/turns", json=payload)
+        assert replay.status_code == 200
+        assert "round_cancelled" in replay.text
         r_reuse = await ac.post("/api/group/turns", json={**payload, "turn_id": "fresh-turn"})
         assert r_reuse.status_code == 200, r_reuse.text
         assert "round_completed" in r_reuse.text

@@ -281,6 +281,10 @@ def setup_group_routes(
         async with execution.write_lock:
             claim = execution.claim
             try:
+                # Once a fence or heartbeat fails, a later successful renewal
+                # must not revive this physical attempt.
+                if execution.cancel_event.is_set():
+                    raise ClaimLost(claim.job_id)
                 if not await asyncio.to_thread(account_generation_is_current, execution.owner, execution.generation):
                     raise ClaimLost(claim.job_id)
                 if event and event["event"] in ("round_completed", "round_cancelled"):
@@ -331,7 +335,8 @@ def setup_group_routes(
         view = _GroupTurnExecution(owner, turn_id)
         start = max(0, job.event_number - _MAX_TURN_EVENTS)
         view.events = await asyncio.to_thread(
-            store.events_after, job.id, start, Caller(owner, CallerKind.APP)
+            store.events_after, job.id, start, Caller(owner, CallerKind.APP),
+            through=job.event_number,
         )
         view.next_seq = job.event_number
         view.dropped_before_seq = start
@@ -529,10 +534,6 @@ def setup_group_routes(
         raw_turn_id = (req.turn_id or "").strip()
         turn_id = _validate_safe_id(raw_turn_id, "turn_id") if raw_turn_id else f"grp-{uuid.uuid4().hex[:12]}"
         turn_key = (owner, turn_id)
-        existing = turns.get(turn_key)
-        if existing is not None and not existing.finished:
-            raise HTTPException(409, "Turn ID is already active")
-
         workspace = str(req.workspace or "").strip()
         if "\x00" in workspace or len(workspace) > 1024:
             raise HTTPException(400, "Invalid workspace")
@@ -584,7 +585,9 @@ def setup_group_routes(
                 raise HTTPException(404, "Group turn not found") from exc
             raise HTTPException(409, "Turn ID has already been used") from exc
         if not claim:
-            raise HTTPException(409, "Turn ID has already been used")
+            # The store has verified the same owner, key and input. Reattach to
+            # the existing durable attempt; never issue tickets or rerun it.
+            return await stream_group_turn(request, turn_id, last_event_id=0)
         execution = _GroupTurnExecution(owner, turn_id, claim=claim, generation=generation)
         turns[turn_key] = execution
         try:

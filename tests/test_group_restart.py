@@ -1,4 +1,5 @@
 """Group jobs survive process loss as history, never as instructions to run again."""
+import asyncio
 from datetime import timedelta
 import os
 import subprocess
@@ -96,6 +97,161 @@ def test_remote_stop_and_stale_approval_never_restore_authority(job_database, mo
             store.renew(claim)
 
 
+def test_resume_snapshot_does_not_skip_event_written_after_head_read(job_database, monkeypatch):
+    store = JobStore()
+    claim = start_turn(store, "alice", None, "snapshot-race", "once")
+    store.renew(claim, events=[{"event": "participant_started"}])
+    original = JobStore.events_after
+    injected = False
+
+    def concurrent_write(self, job_id, number, caller, **kwargs):
+        nonlocal injected
+        if not injected:
+            injected = True
+            store.renew(claim, events=[{"event": "participant_completed"}])
+        return original(self, job_id, number, caller, **kwargs)
+
+    monkeypatch.setattr(JobStore, "events_after", concurrent_write)
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def attach(request, call_next):
+        request.state.current_user = "alice"
+        request.state.owner_created = None
+        return await call_next(request)
+
+    app.include_router(setup_group_routes())
+    with TestClient(app) as client:
+        first = client.get(f"{BASE}/snapshot-race/resume").json()
+        assert first["last_event_id"] == 1
+        assert [item["id"] for item in first["events"]] == [1]
+        second = client.get(f"{BASE}/snapshot-race/resume?last_event_id=1").json()
+        assert second["last_event_id"] == 2
+        assert [item["id"] for item in second["events"]] == [2]
+
+
+def test_active_duplicate_reattaches_without_dispatching_twice(job_database, monkeypatch):
+    import routes.group_routes as routes
+
+    started = threading.Event()
+    release = threading.Event()
+    attached = threading.Event()
+    calls = []
+
+    def start(*args):
+        result = start_turn(*args)
+        if result is None:
+            attached.set()
+        return result
+
+    monkeypatch.setattr(routes, "start_turn", start)
+
+    def factory(owner):
+        async def generate(participant, message):
+            calls.append(participant.participant_id)
+            started.set()
+            await asyncio.to_thread(release.wait, 10)
+            return "answer"
+        return generate
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def attach(request, call_next):
+        request.state.current_user = request.headers.get("user", "alice")
+        request.state.owner_created = None
+        return await call_next(request)
+
+    app.include_router(setup_group_routes(generate_reply_factory=factory))
+    payload = {"turn_id": "same-active", "message": "hello",
+               "participants": [{"participant_id": "p", "session_id": "s"}]}
+    results = {}
+    with TestClient(app) as client:
+        threads = [threading.Thread(target=lambda key=key: results.setdefault(key, client.post(BASE, json=payload)))
+                   for key in ("first", "retry")]
+        threads[0].start()
+        try:
+            assert started.wait(5)
+            threads[1].start()
+            assert attached.wait(5)
+            conflict = client.post(BASE, json={**payload, "message": "different"})
+            assert conflict.status_code == 409
+            assert client.get(f"{BASE}/same-active/resume", headers={"user": "bob"}).status_code == 404
+        finally:
+            release.set()
+            for thread in threads:
+                if thread.ident:
+                    thread.join(10)
+        assert all(not thread.is_alive() for thread in threads)
+        assert calls == ["p"]
+        assert results["first"].status_code == results["retry"].status_code == 200
+        assert "round_completed" in results["retry"].text
+
+
+def test_failed_renewal_cannot_revive_running_attempt(job_database, monkeypatch):
+    import routes.group_routes as routes
+
+    started = threading.Event()
+    release = threading.Event()
+    fail_renewal = threading.Event()
+    failed = threading.Event()
+    stopped = threading.Event()
+    original = JobStore.renew
+    original_stop = routes._GroupTurnExecution.stop
+    calls = []
+
+    def renew(self, claim, **kwargs):
+        if fail_renewal.is_set() and not failed.is_set():
+            failed.set()
+            raise OSError("injected renewal failure")
+        return original(self, claim, **kwargs)
+
+    def factory(owner):
+        async def generate(participant, message):
+            calls.append(participant.participant_id)
+            started.set()
+            await asyncio.to_thread(release.wait, 10)
+            return "late output"
+        return generate
+
+    monkeypatch.setattr(JobStore, "renew", renew)
+    monkeypatch.setattr(routes, "renew_seconds", lambda: 0.05)
+
+    def stop(execution):
+        original_stop(execution)
+        stopped.set()
+
+    monkeypatch.setattr(routes._GroupTurnExecution, "stop", stop)
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def attach(request, call_next):
+        request.state.current_user = "alice"
+        request.state.owner_created = None
+        return await call_next(request)
+
+    app.include_router(setup_group_routes(generate_reply_factory=factory))
+    payload = {"turn_id": "renew-failure", "message": "hello",
+               "participants": [{"participant_id": "p", "session_id": "s"}]}
+    result = {}
+    with TestClient(app) as client:
+        thread = threading.Thread(target=lambda: result.setdefault("response", client.post(BASE, json=payload)))
+        thread.start()
+        try:
+            assert started.wait(5)
+            fail_renewal.set()
+            assert failed.wait(5)
+            assert stopped.wait(5)
+        finally:
+            release.set()
+            thread.join(10)
+        assert not thread.is_alive()
+        assert calls == ["p"]
+        snap = client.get(f"{BASE}/renew-failure/resume").json()
+        assert snap["status"] == "interrupted"
+        assert all(item["data"]["event"] != "round_completed" for item in snap["events"])
+
+
 def test_real_app_kill_replays_completion_and_never_reissues_interrupted_request():
     from tests.helpers.live_app import HeldProvider, LiveApp, _answer
 
@@ -140,7 +296,9 @@ def test_real_app_kill_replays_completion_and_never_reissues_interrupted_request
             with app.client() as client:
                 assert client.get(f"{BASE}/completed-once/resume").json() == before
                 assert client.get(f"{BASE}/completed-once/stream").text == completed.text
-                assert client.post(BASE, json=done).status_code == 409
+                duplicate = client.post(BASE, json=done)
+                assert duplicate.status_code == 200
+                assert duplicate.text == completed.text
                 deadline = time.monotonic() + 30
                 while True:
                     snap = client.get(f"{BASE}/hold-once/resume").json()
@@ -152,7 +310,9 @@ def test_real_app_kill_replays_completion_and_never_reissues_interrupted_request
                 assert snap["status"] == "interrupted"
                 assert snap["error"]["code"] == "outcome_unknown"
                 assert snap["events"][-1]["data"]["event"] == "round_interrupted"
-                assert client.post(BASE, json=pending).status_code == 409
+                duplicate = client.post(BASE, json=pending)
+                assert duplicate.status_code == 200
+                assert "round_interrupted" in duplicate.text
                 assert len(calls) == 1
         finally:
             release.set()
