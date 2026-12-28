@@ -2403,7 +2403,8 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
         ):
             raise ProviderSerializationError("reserved Server Injected delimiter in authored or tool content")
     result = [dict(message) for message in messages]
-    for message in result:
+    auxiliary_tasks = set()
+    for index, message in enumerate(result):
         if message.get("role") != "server_task":
             continue
         metadata = message.get("metadata") or {}
@@ -2412,6 +2413,7 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
         content = message.get("content")
         if not isinstance(content, str):
             raise ProviderSerializationError("auxiliary task requires a textual objective")
+        auxiliary_tasks.add(index)
         message["role"] = "user"  # disposable provider input, not a conversation artifact
         message["content"] = "<Server Task Input>\n" + escape(content, quote=False) + "\n</Server Task Input>"
     contexts = [i for i, message in enumerate(result) if message.get("role") == "server_context"]
@@ -2439,9 +2441,13 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
         if association not in (None, "following_user", "previous_tool_result", "auxiliary_task_input"):
             raise ProviderSerializationError("unsupported server context association")
         if association == "following_user":
-            if following is None or result[following].get("role") != "user":
+            if following is None or following in auxiliary_tasks or result[following].get("role") != "user":
                 raise ProviderSerializationError("server context following-user association cannot be preserved")
             anchor = following
+        elif association == "auxiliary_task_input":
+            if previous not in auxiliary_tasks:
+                raise ProviderSerializationError("auxiliary task input has no uninterrupted task anchor")
+            anchor = previous
         elif association == "previous_tool_result":
             if (previous is None or result[previous].get("role") != "tool"
                     or not metadata.get("tool_call_id")

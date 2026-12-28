@@ -59,7 +59,11 @@ def render_messages(
                                    auxiliary_task_slots=auxiliary_task_slots,
                                    auxiliary_task_origins=auxiliary_task_origins,
                                    include_untrusted_policy=include_untrusted_policy)
-        return [message for message in rendered if message.get("role") != "server_task"]
+        return [
+            {**message, "metadata": {**message.get("metadata", {}), "association": "following_user"}}
+            if message.get("role") == "server_context" else message
+            for message in rendered if message.get("role") != "server_task"
+        ]
 
     messages = []
     if include_untrusted_policy and any(slot.trust_boundary == "untrusted_wrapper" for slot in slots):

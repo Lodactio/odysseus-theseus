@@ -29,6 +29,54 @@ def test_memory_auxiliary_retains_source_provenance_without_inventing_a_user():
     assert "I like tea" in wire[1]["content"]
 
 
+@pytest.mark.parametrize("prefix", [
+    [{"role": "user", "content": "A genuine user turn"}],
+    [{"role": "server_task", "content": "Summarize", "metadata": {"request_kind": "auxiliary"}},
+     {"role": "user", "content": "A later genuine user turn"}],
+])
+def test_auxiliary_context_requires_its_own_uninterrupted_task_anchor(prefix):
+    from src.context.errors import ProviderSerializationError
+    from src.prompt_security import untrusted_context_message
+
+    context = untrusted_context_message("source", "Evidence")
+    context["metadata"]["association"] = "auxiliary_task_input"
+    messages = [*prefix, context]
+    original = deepcopy(messages)
+    with pytest.raises(ProviderSerializationError, match="auxiliary task"):
+        _sanitize_llm_messages(messages)
+    assert messages == original
+
+
+def test_auxiliary_context_attaches_to_task_not_adjacent_genuine_turns():
+    from src.prompt_security import untrusted_context_message
+
+    context = untrusted_context_message("source", "Evidence")
+    context["metadata"]["association"] = "auxiliary_task_input"
+    messages = [
+        {"role": "user", "content": "Before"},
+        {"role": "server_task", "content": "Summarize", "metadata": {"request_kind": "auxiliary"}},
+        context,
+        {"role": "user", "content": "After"},
+    ]
+    original = deepcopy(messages)
+    wire = _sanitize_llm_messages(messages)
+    assert messages == original
+    assert [message["role"] for message in wire] == ["user", "user", "user"]
+    assert wire[0]["content"] == "Before" and wire[2]["content"] == "After"
+    assert wire[1]["content"].startswith("<Server Task Input>")
+    assert "Evidence" in wire[1]["content"] and "Server Injected" in wire[1]["content"]
+
+
+def test_following_user_association_cannot_bind_a_provider_task_role():
+    from src.context.errors import ProviderSerializationError
+    from src.prompt_security import context_for_following_user, untrusted_context_message
+
+    context = context_for_following_user(untrusted_context_message("source", "Evidence"))
+    task = {"role": "server_task", "content": "Summarize", "metadata": {"request_kind": "auxiliary"}}
+    with pytest.raises(ProviderSerializationError, match="following-user association"):
+        _sanitize_llm_messages([context, task])
+
+
 def test_auxiliary_mode_preserves_order_and_rejects_ambiguous_user_context():
     assembler = PromptAssembler()
     task = assembler.slot("email.style")
@@ -117,6 +165,8 @@ def test_reply_preserves_real_user_hint_and_separates_generated_guidance():
     assert "marked attachment excerpts" in task["content"]
     assert "Retry with a complete reply" in task["content"]
     assert task["metadata"]["instructional_authority"] == "task"
+    assert all(message["metadata"]["association"] == "following_user"
+               for message in messages if message.get("role") == "server_context")
     wire = _sanitize_llm_messages(messages)
     assert wire[-1]["content"].startswith(hint + "\n")
     assert "Incoming email" in wire[-1]["content"]
