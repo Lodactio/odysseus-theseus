@@ -35,10 +35,13 @@ def accounts(monkeypatch):
     return manager
 
 
-def _job(url=URL, chat_id=None):
+def _job(url=URL, chat_id=None, account_id=None):
+    options = {"endpoint": endpoint_identity(url), "model": "m"}
+    if account_id is not None:
+        options[RESEARCH_ACCOUNT_ID] = account_id
     return JobStore().start(
         RESEARCH_KIND, Caller("ada", CallerKind.APP, chat_id=chat_id),
-        JobInput("q", options={"endpoint": endpoint_identity(url), "model": "m"}), subject="rp-1")[0]
+        JobInput("q", options=options), subject="rp-1")[0]
 
 
 def _endpoint(job_database, **values):
@@ -165,9 +168,10 @@ def test_research_reads_are_fenced_against_account_deletion(job_database, tmp_pa
     assert manager.setup("admin", "AdminPass12345!")
     assert manager.create_user("ada", "AdaPass12345!")
     generation = manager.get_user_created_stamp("ada")
+    account_id = manager.signed_in_account_id("ada", generation)
     monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
     store = JobStore()
-    claim = store.claim(_job(), "r")
+    claim = store.claim(_job(account_id=account_id), "r")
     store.renew(claim, events=[{"phase": "planning", "query": "private"}])
     handler = rh.ResearchHandler.__new__(rh.ResearchHandler)
     entry = handler._entry_for(store.get(claim.job_id, Caller("ada", CallerKind.APP)))
@@ -238,9 +242,10 @@ def test_research_stream_terminates_when_account_is_deleted(job_database, tmp_pa
     assert manager.setup("admin", "AdminPass12345!")
     assert manager.create_user("ada", "AdaPass12345!")
     generation = manager.get_user_created_stamp("ada")
+    account_id = manager.signed_in_account_id("ada", generation)
     monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
     store = JobStore()
-    claim = store.claim(_job(), "r")
+    claim = store.claim(_job(account_id=account_id), "r")
     store.renew(claim, events=[{"phase": "planning", "query": "private"}])
     handler = rh.ResearchHandler.__new__(rh.ResearchHandler)
     entry = handler._entry_for(store.get(claim.job_id, Caller("ada", CallerKind.APP)))
@@ -779,6 +784,74 @@ def test_delete_refuses_a_report_whose_account_does_not_match(job_database, tmp_
     assert (tmp_path / "rp-1.json").exists()
     with job_database() as db:
         assert db.query(database.ExecutionJob).count() == 1
+
+
+def test_active_and_status_hide_stale_same_name_cache(tmp_path, monkeypatch):
+    manager, generation, _account_id = _ada_account(tmp_path, monkeypatch)
+    client, handler = _delete_app(tmp_path, monkeypatch, generation, manager)
+    handler._active_tasks["rp-stale"] = {
+        "owner": "ada",
+        RESEARCH_ACCOUNT_ID: BOB_REPORT_ID,
+        "status": rh.RESEARCH_STATUS_RUNNING,
+        "query": "another account's private query",
+        "progress": {"phase": "private"},
+        "started_at": 1,
+    }
+
+    active = client.get("/api/research/active")
+    status = client.get("/api/research/status/rp-stale")
+    assert active.status_code == 200
+    assert active.json() == {"active": []}
+    assert status.status_code == 200
+    assert status.json() == {"status": "none"}
+
+
+def test_status_holds_account_lifecycle_guard_for_its_snapshot(tmp_path, monkeypatch):
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
+    client, handler = _delete_app(tmp_path, monkeypatch, generation, manager)
+    handler._active_tasks["rp-current"] = {
+        "owner": "ada", RESEARCH_ACCOUNT_ID: account_id,
+        "status": rh.RESEARCH_STATUS_RUNNING, "query": "q", "progress": {},
+    }
+    entered, release, deleting, deleted = (threading.Event() for _ in range(4))
+
+    def paused_status(_session_id):
+        entered.set()
+        assert release.wait(10)
+        return {"status": rh.RESEARCH_STATUS_RUNNING, "progress": {}}
+
+    handler.get_status = paused_status
+    handler.get_source_state = lambda _sid: None
+    handler.get_source_coverage = lambda _sid: None
+    handler.get_navigation_trace = lambda _sid: None
+    handler.get_action_trace = lambda _sid: None
+    result = {}
+
+    def read_status():
+        result["response"] = client.get("/api/research/status/rp-current")
+
+    def delete_account():
+        deleting.set()
+        result["deleted"] = manager.delete_user("ada", "admin")
+        deleted.set()
+
+    reader = threading.Thread(target=read_status)
+    deleter = threading.Thread(target=delete_account)
+    reader.start()
+    try:
+        assert entered.wait(5)
+        deleter.start()
+        assert deleting.wait(5)
+        assert not deleted.wait(0.3)
+    finally:
+        release.set()
+        reader.join(10)
+        if deleter.ident:
+            deleter.join(10)
+    assert not reader.is_alive() and not deleter.is_alive()
+    assert result["response"].status_code == 200
+    assert result["response"].json()["status"] == rh.RESEARCH_STATUS_RUNNING
+    assert result["deleted"] is True
 
 
 def test_start_research_stamps_only_a_canonical_account_id(job_database, monkeypatch, tmp_path):

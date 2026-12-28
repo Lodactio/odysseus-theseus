@@ -515,9 +515,8 @@ class ResearchHandler:
             "owner": job.owner,
         }
         options = job.input.options if isinstance(job.input.options, dict) else {}
-        stored = options.get(RESEARCH_ACCOUNT_ID)
-        if RESEARCH_ACCOUNT_ID in options and _valid_account_id(stored):
-            entry[RESEARCH_ACCOUNT_ID] = stored
+        if RESEARCH_ACCOUNT_ID in options:
+            entry[RESEARCH_ACCOUNT_ID] = options[RESEARCH_ACCOUNT_ID]
         return entry
 
     def _prior_artifact(self, session_id: str, owner: str) -> Optional[ArtifactRef]:
@@ -1411,7 +1410,7 @@ class ResearchHandler:
             "owner": entry.get("owner", ""),
         }
         stored = entry.get(RESEARCH_ACCOUNT_ID)
-        if RESEARCH_ACCOUNT_ID in entry and _valid_account_id(stored):
+        if RESEARCH_ACCOUNT_ID in entry:
             report[RESEARCH_ACCOUNT_ID] = stored
         return report
 

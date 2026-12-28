@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -9,6 +10,9 @@ import pytest
 from fastapi import HTTPException
 
 from routes.research_routes import setup_research_routes
+
+_ALICE_ID = "0ce7b7d8-285e-4e51-a1b0-8f1e2c21db1c"
+_BOB_ID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
 
 
 @pytest.fixture(autouse=True)
@@ -21,8 +25,21 @@ def _redirect_research_dir(tmp_path, monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _request_identity(monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr("routes.research_routes.account_lifecycle", lambda *_args: nullcontext())
+    monkeypatch.setattr(
+        "routes.research_routes.admitted_research_account_id",
+        lambda user, generation: (
+            {"alice": _ALICE_ID, "bob": _BOB_ID}.get(user)
+            if generation == 7.0 else None
+        ),
+    )
+
+
 def _request(user: str):
-    return SimpleNamespace(state=SimpleNamespace(current_user=user))
+    return SimpleNamespace(state=SimpleNamespace(current_user=user, owner_created=7.0))
 
 
 def _route(router, path: str, method: str):
@@ -35,6 +52,10 @@ def _route(router, path: str, method: str):
 
 
 def _write_research(data_dir, session_id: str, **data):
+    if data.get("owner") == "alice":
+        data.setdefault("research_account_id", _ALICE_ID)
+    elif data.get("owner") == "bob":
+        data.setdefault("research_account_id", _BOB_ID)
     data_dir.mkdir(parents=True, exist_ok=True)
     path = data_dir / f"{session_id}.json"
     path.write_text(json.dumps(data), encoding="utf-8")

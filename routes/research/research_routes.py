@@ -30,6 +30,7 @@ from src.execution.errors import ErrorCode, ExecutionError
 from src.research_jobs import (
     DELIVER_SUMMARY, RESEARCH_ACCOUNT_ID, RESEARCH_OWNER_CREATED_HEADER,
     _valid_account_id, admitted_research_account_id, finished_research_ids_for_account,
+    research_identity_matches,
     research_start_account, research_subject_has_jobs,
 )
 from src.deep_research import (
@@ -124,15 +125,28 @@ def _internal_owner_generation(request: Request):
     return value
 
 
-def _find_owned_research_path(session_id: str, user: str) -> Path | None:
+def _research_identity_visible(data: object, account_id: str) -> bool:
+    """Match report or in-memory job identity without a username fallback."""
+    if not isinstance(data, dict):
+        return False
+    if RESEARCH_ACCOUNT_ID in data:
+        stored_id = data[RESEARCH_ACCOUNT_ID]
+        if not _valid_account_id(stored_id):
+            return False
+    else:
+        stored_id = None
+    return research_identity_matches(data.get("owner"), stored_id, account_id)
+
+
+def _find_owned_research_path(session_id: str, account_id: str) -> Path | None:
     path = _find_research_path(session_id)
     if path is None:
         return None
     try:
-        owner = json.loads(path.read_text(encoding="utf-8")).get("owner")
+        data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
-    if owner != user:
+    if not _research_identity_visible(data, account_id):
         return None
     return path
 
@@ -292,15 +306,30 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             raise HTTPException(401, "Not authenticated")
         return user
 
-    def _owns_in_memory(session_id: str, user: str) -> bool:
-        """Ownership check for an in-flight (in-memory) research task.
-        Falls back to the on-disk JSON if the task has already finished."""
+    def _account_id_for_request(user, generation):
+        if _auth_disabled():
+            return ""
+        return admitted_research_account_id(user, generation)
+
+    def _guarded_research(user, generation, operation):
+        """Run a research read or mutation for the current account generation."""
+        try:
+            with account_lifecycle(user, generation):
+                account_id = _account_id_for_request(user, generation)
+                if account_id is None:
+                    raise HTTPException(404, "No research found for this session")
+                return operation(account_id)
+        except AccountBusy as exc:
+            raise HTTPException(404, "No research found for this session") from exc
+
+    def _owns_in_memory(session_id: str, account_id: str) -> bool:
+        """Check the UUID-bound active job, then its persisted report."""
         entry = research_handler._active_tasks.get(session_id)
         if entry is not None:
-            return entry.get("owner", "") == user
+            return _research_identity_visible(entry, account_id)
         # Task no longer in memory — check the persisted JSON.
         try:
-            return _find_owned_research_path(session_id, user) is not None
+            return _find_owned_research_path(session_id, account_id) is not None
         except HTTPException:
             return False
 
@@ -311,7 +340,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         except AccountBusy as exc:
             raise HTTPException(404, "No research found for this session") from exc
 
-    def _require_owned_or_active_research_path(session_id: str, user: str) -> Path | None:
+    def _require_owned_or_active_research_path(session_id: str, account_id: str) -> Path | None:
         """Validate ownership once and return the completed on-disk path.
 
         Active running research has no completed disk path yet. Completed
@@ -321,15 +350,15 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         """
         entry = research_handler._active_tasks.get(session_id)
         if entry is not None:
-            if entry.get("owner", "") != user:
+            if not _research_identity_visible(entry, account_id):
                 raise HTTPException(404, "No research found for this session")
             if entry.get("status") != RESEARCH_STATUS_RUNNING:
-                path = _find_owned_research_path(session_id, user)
+                path = _find_owned_research_path(session_id, account_id)
                 if path is not None:
                     return path
             return None
 
-        path = _find_owned_research_path(session_id, user)
+        path = _find_owned_research_path(session_id, account_id)
         if path is None:
             raise HTTPException(404, "No research found for this session")
         return path
@@ -338,114 +367,123 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
     async def research_active(request: Request):
         """List all currently active (running) research tasks."""
         user = _require_user(request)
-        active = []
-        for sid, entry in research_handler._active_tasks.items():
-            # SECURITY: only show this user's running tasks.
-            if entry.get("owner", "") != user:
-                continue
-            if entry.get("status") == RESEARCH_STATUS_RUNNING:
-                active.append({
-                    "session_id": sid,
-                    "query": entry.get("query", ""),
-                    "status": RESEARCH_STATUS_RUNNING,
-                    "progress": entry.get("progress", {}),
-                    "source_state": research_handler.get_source_state(sid),
-                    "source_coverage": research_handler.get_source_coverage(sid),
-                    "navigation_trace": research_handler.get_navigation_trace(sid),
-                    "action_trace": research_handler.get_action_trace(sid),
-                    "started_at": entry.get("started_at", 0),
-                    "category": research_handler.get_category(sid),
-                    "mode": research_handler.get_mode(sid),
-                })
-        return {"active": active}
+        generation = getattr(request.state, "owner_created", None)
+
+        def read_active(account_id):
+            active = []
+            for sid, entry in list(research_handler._active_tasks.items()):
+                if not _research_identity_visible(entry, account_id):
+                    continue
+                if entry.get("status") == RESEARCH_STATUS_RUNNING:
+                    active.append({
+                        "session_id": sid,
+                        "query": entry.get("query", ""),
+                        "status": RESEARCH_STATUS_RUNNING,
+                        "progress": entry.get("progress", {}),
+                        "source_state": research_handler.get_source_state(sid),
+                        "source_coverage": research_handler.get_source_coverage(sid),
+                        "navigation_trace": research_handler.get_navigation_trace(sid),
+                        "action_trace": research_handler.get_action_trace(sid),
+                        "started_at": entry.get("started_at", 0),
+                        "category": research_handler.get_category(sid),
+                        "mode": research_handler.get_mode(sid),
+                    })
+            return {"active": active}
+
+        return await asyncio.to_thread(_guarded_research, user, generation, read_active)
 
     @router.get("/api/research/status/{session_id}")
     async def research_status(session_id: str, request: Request):
         user = _require_user(request)
         _validate_session_id(session_id)
+        generation = getattr(request.state, "owner_created", None)
         # No in-flight or persisted research for this session is a normal state
         # (most sessions have none), not an error. Return HTTP 200 with an
         # explicit empty status so loading a session does not log a spurious
         # 404; every client treats a non-"running" status as idle anyway.
         # Research owned by ANOTHER user answers identically, so the response
         # does not reveal whether that research exists.
-        if not _owns_in_memory(session_id, user):
-            return {"status": "none"}
-        status = research_handler.get_status(session_id)
-        if status is None:
-            return {"status": "none"}
-        try:
-            source_state = research_handler.get_source_state(session_id)
-            if isinstance(source_state, str) and source_state:
-                status["source_state"] = source_state
-            source_coverage = research_handler.get_source_coverage(session_id)
-            if isinstance(source_coverage, dict) and source_coverage:
-                status["source_coverage"] = source_coverage
-        except Exception:
-            pass
-        try:
-            navigation_trace = research_handler.get_navigation_trace(session_id)
-            if isinstance(navigation_trace, list) and navigation_trace:
-                status["navigation_trace"] = navigation_trace
-            action_trace = research_handler.get_action_trace(session_id)
-            if isinstance(action_trace, list) and action_trace:
-                status["action_trace"] = action_trace
-        except Exception:
-            pass
-        return status
+
+        def read_status(account_id):
+            if not _owns_in_memory(session_id, account_id):
+                return {"status": "none"}
+            status = research_handler.get_status(session_id)
+            if status is None:
+                return {"status": "none"}
+            try:
+                source_state = research_handler.get_source_state(session_id)
+                if isinstance(source_state, str) and source_state:
+                    status["source_state"] = source_state
+                source_coverage = research_handler.get_source_coverage(session_id)
+                if isinstance(source_coverage, dict) and source_coverage:
+                    status["source_coverage"] = source_coverage
+            except Exception:
+                pass
+            try:
+                navigation_trace = research_handler.get_navigation_trace(session_id)
+                if isinstance(navigation_trace, list) and navigation_trace:
+                    status["navigation_trace"] = navigation_trace
+                action_trace = research_handler.get_action_trace(session_id)
+                if isinstance(action_trace, list) and action_trace:
+                    status["action_trace"] = action_trace
+            except Exception:
+                pass
+            return status
+
+        return await asyncio.to_thread(_guarded_research, user, generation, read_status)
 
     @router.post("/api/research/cancel/{session_id}")
     async def research_cancel(session_id: str, request: Request):
         user = _require_user(request)
         _validate_session_id(session_id)
-        if not _owns_in_memory(session_id, user):
-            raise HTTPException(404, "No research found for this session")
-        cancelled = research_handler.cancel_research(session_id)
-        return {"cancelled": cancelled}
+        generation = getattr(request.state, "owner_created", None)
+
+        def cancel(account_id):
+            if not _owns_in_memory(session_id, account_id):
+                raise HTTPException(404, "No research found for this session")
+            return {"cancelled": research_handler.cancel_research(session_id)}
+
+        return await asyncio.to_thread(_guarded_research, user, generation, cancel)
 
     @router.post("/api/research/result/{session_id}")
     async def research_result(session_id: str, request: Request):
         user = _require_user(request)
         _validate_session_id(session_id)
-        if not _owns_in_memory(session_id, user):
-            raise HTTPException(404, "No research result available")
-        result = research_handler.get_result(session_id)
-        if result is None:
-            raise HTTPException(404, "No research result available")
-        sources = research_handler.get_sources(session_id) or []
-        raw_findings = research_handler.get_raw_findings(session_id) or []
-        analyzed_urls = research_handler.get_analyzed_urls(session_id) or []
-        source_state = research_handler.get_source_state(session_id)
-        source_coverage = research_handler.get_source_coverage(session_id)
-        navigation_trace = research_handler.get_navigation_trace(session_id)
-        action_trace = research_handler.get_action_trace(session_id)
-        unavailable_sources = research_handler.get_unavailable_sources(session_id)
-        category = research_handler.get_category(session_id)
-        mode = research_handler.get_mode(session_id)
-        research_handler.clear_result(session_id)
-        return {
-            "result": result,
-            "sources": sources,
-            "raw_findings": raw_findings,
-            "analyzed_urls": analyzed_urls,
-            "source_state": source_state,
-            "source_coverage": source_coverage,
-            "navigation_trace": navigation_trace,
-            "action_trace": action_trace,
-            "unavailable_sources": unavailable_sources,
-            "category": category,
-            "mode": mode,
-        }
+        generation = getattr(request.state, "owner_created", None)
 
-    def _assert_owns_research(session_id: str, user: str) -> None:
+        def read_result(account_id):
+            if not _owns_in_memory(session_id, account_id):
+                raise HTTPException(404, "No research result available")
+            result = research_handler.get_result(session_id)
+            if result is None:
+                raise HTTPException(404, "No research result available")
+            response = {
+                "result": result,
+                "sources": research_handler.get_sources(session_id) or [],
+                "raw_findings": research_handler.get_raw_findings(session_id) or [],
+                "analyzed_urls": research_handler.get_analyzed_urls(session_id) or [],
+                "source_state": research_handler.get_source_state(session_id),
+                "source_coverage": research_handler.get_source_coverage(session_id),
+                "navigation_trace": research_handler.get_navigation_trace(session_id),
+                "action_trace": research_handler.get_action_trace(session_id),
+                "unavailable_sources": research_handler.get_unavailable_sources(session_id),
+                "category": research_handler.get_category(session_id),
+                "mode": research_handler.get_mode(session_id),
+            }
+            research_handler.clear_result(session_id)
+            return response
+
+        return await asyncio.to_thread(_guarded_research, user, generation, read_result)
+
+    def _assert_owns_research(session_id: str, account_id: str) -> None:
         """404-not-403 ownership gate for a research session's on-disk JSON.
         Use BEFORE returning any data or mutating the file."""
         path = _require_research_path(session_id)
         try:
-            owner = json.loads(path.read_text(encoding="utf-8")).get("owner")
+            data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             raise HTTPException(404, "Research not found")
-        if owner != user:
+        if not _research_identity_visible(data, account_id):
             raise HTTPException(404, "Research not found")
 
     @router.get("/api/research/report/{session_id}")
@@ -453,17 +491,22 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         """Serve the visual HTML report for a completed research session."""
         user = _require_user(request)
         _validate_session_id(session_id)
-        _assert_owns_research(session_id, user)
-        logger.info(f"Visual report requested for session {session_id}")
-        try:
-            html_content = research_handler.get_report_html(session_id)
-        except Exception as e:
-            logger.error(f"Visual report generation error: {e}", exc_info=True)
-            raise HTTPException(500, f"Report generation failed: {e}")
-        if html_content is None:
-            logger.warning(f"No report data found for session {session_id}")
-            raise HTTPException(404, "No visual report available for this session")
-        return HTMLResponse(content=html_content)
+        generation = getattr(request.state, "owner_created", None)
+
+        def read_report(account_id):
+            _assert_owns_research(session_id, account_id)
+            logger.info(f"Visual report requested for session {session_id}")
+            try:
+                html_content = research_handler.get_report_html(session_id)
+            except Exception as e:
+                logger.error(f"Visual report generation error: {e}", exc_info=True)
+                raise HTTPException(500, f"Report generation failed: {e}")
+            if html_content is None:
+                logger.warning(f"No report data found for session {session_id}")
+                raise HTTPException(404, "No visual report available for this session")
+            return HTMLResponse(content=html_content)
+
+        return await asyncio.to_thread(_guarded_research, user, generation, read_report)
 
     class HideImageRequest(BaseModel):
         url: str
@@ -474,22 +517,30 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         Persisted to the research JSON so subsequent /report renders skip it."""
         user = _require_user(request)
         _validate_session_id(session_id)
-        _assert_owns_research(session_id, user)
-        ok = research_handler.hide_image(session_id, body.url)
-        if not ok:
-            raise HTTPException(404, "Research not found")
-        return {"ok": True}
+        generation = getattr(request.state, "owner_created", None)
+
+        def hide(account_id):
+            _assert_owns_research(session_id, account_id)
+            if not research_handler.hide_image(session_id, body.url):
+                raise HTTPException(404, "Research not found")
+            return {"ok": True}
+
+        return await asyncio.to_thread(_guarded_research, user, generation, hide)
 
     @router.post("/api/research/{session_id}/unhide-images")
     async def research_unhide_images(session_id: str, request: Request):
         """Clear the hidden-images list for a research session."""
         user = _require_user(request)
         _validate_session_id(session_id)
-        _assert_owns_research(session_id, user)
-        ok = research_handler.unhide_all_images(session_id)
-        if not ok:
-            raise HTTPException(404, "Research not found")
-        return {"ok": True}
+        generation = getattr(request.state, "owner_created", None)
+
+        def unhide(account_id):
+            _assert_owns_research(session_id, account_id)
+            if not research_handler.unhide_all_images(session_id):
+                raise HTTPException(404, "Research not found")
+            return {"ok": True}
+
+        return await asyncio.to_thread(_guarded_research, user, generation, unhide)
 
     @router.get("/api/research/library")
     async def research_library(
@@ -501,52 +552,50 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
     ):
         user = _require_user(request)
         """List all completed research for the Library panel."""
-        data_dir = Path(DEEP_RESEARCH_DIR)
-        items = []
-        for p in data_dir.glob("*.json"):
-            try:
-                d = json.loads(p.read_text(encoding="utf-8"))
-                # SECURITY: only show research belonging to this user. Legacy
-                # JSONs without an `owner` field are hidden — auth was the only
-                # gate before, so every user saw every other user's reports.
-                if d.get("owner") != user:
-                    continue
-                # Archived view shows ONLY archived reports; default hides them.
-                if bool(d.get("archived")) != archived:
-                    continue
-                query = d.get("query", "")
-                if search and search.lower() not in query.lower():
-                    continue
-                sources = d.get("sources", [])
-                items.append({
-                    "id": p.stem,
-                    "query": query,
-                    "category": d.get("category") or "",
-                    "mode": d.get("mode") or "research",
-                    "mode": d.get("mode") or "research",
-                    "source_count": len(sources),
-                    "status": d.get("status", RESEARCH_STATUS_DONE),
-                    "duration": d.get("stats", {}).get("Duration", ""),
-                    "rounds": d.get("stats", {}).get("Rounds", ""),
-                    "started_at": d.get("started_at", 0),
-                    "completed_at": d.get("completed_at", 0),
-                    "archived": bool(d.get("archived")),
-                    "thumbnail": _research_thumbnail(d),
-                })
-            except Exception:
-                continue
+        generation = getattr(request.state, "owner_created", None)
 
-        # Sort
-        if sort == "recent":
-            items.sort(key=lambda x: x["completed_at"] or 0, reverse=True)
-        elif sort == "oldest":
-            items.sort(key=lambda x: x["completed_at"] or 0)
-        elif sort == "most-messages":
-            items.sort(key=lambda x: x["source_count"], reverse=True)
-        elif sort == "alpha":
-            items.sort(key=lambda x: x["query"].lower())
+        def list_reports(account_id):
+            data_dir = Path(DEEP_RESEARCH_DIR)
+            items = []
+            for p in data_dir.glob("*.json"):
+                try:
+                    d = json.loads(p.read_text(encoding="utf-8"))
+                    if not _research_identity_visible(d, account_id):
+                        continue
+                    if bool(d.get("archived")) != archived:
+                        continue
+                    query = d.get("query", "")
+                    if search and search.lower() not in query.lower():
+                        continue
+                    sources = d.get("sources", [])
+                    items.append({
+                        "id": p.stem,
+                        "query": query,
+                        "category": d.get("category") or "",
+                        "mode": d.get("mode") or "research",
+                        "source_count": len(sources),
+                        "status": d.get("status", RESEARCH_STATUS_DONE),
+                        "duration": d.get("stats", {}).get("Duration", ""),
+                        "rounds": d.get("stats", {}).get("Rounds", ""),
+                        "started_at": d.get("started_at", 0),
+                        "completed_at": d.get("completed_at", 0),
+                        "archived": bool(d.get("archived")),
+                        "thumbnail": _research_thumbnail(d),
+                    })
+                except Exception:
+                    continue
 
-        return {"research": items[:limit], "total": len(items)}
+            if sort == "recent":
+                items.sort(key=lambda x: x["completed_at"] or 0, reverse=True)
+            elif sort == "oldest":
+                items.sort(key=lambda x: x["completed_at"] or 0)
+            elif sort == "most-messages":
+                items.sort(key=lambda x: x["source_count"], reverse=True)
+            elif sort == "alpha":
+                items.sort(key=lambda x: x["query"].lower())
+            return {"research": items[:limit], "total": len(items)}
+
+        return await asyncio.to_thread(_guarded_research, user, generation, list_reports)
 
     @router.get("/api/research/detail/{session_id}")
     async def research_detail(session_id: str, request: Request):
@@ -554,33 +603,42 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         summary, stats — used by the Library preview panel."""
         user = _require_user(request)
         _validate_session_id(session_id)
-        path = _require_research_path(session_id)
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except Exception as e:
-            raise HTTPException(500, f"Failed to read research: {e}")
-        # SECURITY: 404 (not 403) so we don't leak that the report exists.
-        if data.get("owner") != user:
-            raise HTTPException(404, "Research not found")
-        return data
+        generation = getattr(request.state, "owner_created", None)
+
+        def read_detail(account_id):
+            path = _require_research_path(session_id)
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception as e:
+                raise HTTPException(500, f"Failed to read research: {e}")
+            if not _research_identity_visible(data, account_id):
+                raise HTTPException(404, "Research not found")
+            return data
+
+        return await asyncio.to_thread(_guarded_research, user, generation, read_detail)
 
     @router.post("/api/research/{session_id}/archive")
     async def research_archive(session_id: str, request: Request, archived: bool = Query(True)):
         """Soft-archive / restore a research report (sets `archived` in its JSON)."""
         user = _require_user(request)
         _validate_session_id(session_id)
-        path = _require_research_path(session_id)
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if data.get("owner") != user:
-                raise HTTPException(404, "Research not found")
-            data["archived"] = bool(archived)
-            path.write_text(json.dumps(data), encoding="utf-8")
-        except HTTPException:
-            raise
-        except Exception as e:
-            raise HTTPException(500, f"Failed to update research: {e}")
-        return {"ok": True, "id": session_id, "archived": bool(archived)}
+        generation = getattr(request.state, "owner_created", None)
+
+        def update_archive(account_id):
+            path = _require_research_path(session_id)
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if not _research_identity_visible(data, account_id):
+                    raise HTTPException(404, "Research not found")
+                data["archived"] = bool(archived)
+                path.write_text(json.dumps(data), encoding="utf-8")
+            except HTTPException:
+                raise
+            except Exception as e:
+                raise HTTPException(500, f"Failed to update research: {e}")
+            return {"ok": True, "id": session_id, "archived": bool(archived)}
+
+        return await asyncio.to_thread(_guarded_research, user, generation, update_archive)
 
     @router.delete("/api/research/{session_id}")
     async def research_delete(session_id: str, request: Request):
@@ -824,8 +882,8 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         generation = getattr(request.state, "owner_created", None)
         _validate_session_id(session_id)
         def read_payload():
-            def read_owned():
-                if not _owns_in_memory(session_id, user):
+            def read_owned(account_id):
+                if not _owns_in_memory(session_id, account_id):
                     raise HTTPException(404, "No research found for this session")
                 status = research_handler.get_status(session_id)
                 if status is None:
@@ -860,7 +918,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                     if st == RESEARCH_STATUS_ERROR and task.get("result"):
                         final['error'] = str(task["result"])[:500]
                 return json.dumps(payload), json.dumps(final) if final is not None else None
-            return _guarded_read(user, generation, read_owned)
+            return _guarded_research(user, generation, read_owned)
 
         initial = await asyncio.to_thread(read_payload)
 
@@ -893,7 +951,11 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         """Get research result without clearing it (for panel use)."""
         user = _require_user(request)
         _validate_session_id(session_id)
-        owned_disk_path = _require_owned_or_active_research_path(session_id, user)
+        generation = getattr(request.state, "owner_created", None)
+        owned_disk_path = await asyncio.to_thread(
+            _guarded_research, user, generation,
+            lambda account_id: _require_owned_or_active_research_path(session_id, account_id),
+        )
         result = research_handler.get_result(session_id)
         if result is None:
             p = owned_disk_path
@@ -948,7 +1010,11 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         # otherwise any authenticated user could spin off (and thereby read)
         # another user's report by guessing its session ID. Mirrors every other
         # endpoint in this file (see result_peek above).
-        owned_disk_path = _require_owned_or_active_research_path(session_id, user)
+        generation = getattr(request.state, "owner_created", None)
+        owned_disk_path = await asyncio.to_thread(
+            _guarded_research, user, generation,
+            lambda account_id: _require_owned_or_active_research_path(session_id, account_id),
+        )
         if session_manager is None:
             raise HTTPException(500, "session_manager not configured")
 

@@ -13,6 +13,7 @@ routes/research/research_routes.py:
 
 import asyncio
 import json
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -26,6 +27,9 @@ from routes.research.research_routes import (
     _require_research_path,
 )
 
+_ALICE_ID = "0ce7b7d8-285e-4e51-a1b0-8f1e2c21db1c"
+_BOB_ID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+
 
 @pytest.fixture(autouse=True)
 def _redirect_research_dir(tmp_path, monkeypatch):
@@ -35,8 +39,21 @@ def _redirect_research_dir(tmp_path, monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _request_identity(monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr("routes.research_routes.account_lifecycle", lambda *_args: nullcontext())
+    monkeypatch.setattr(
+        "routes.research_routes.admitted_research_account_id",
+        lambda user, generation: (
+            {"alice": _ALICE_ID, "bob": _BOB_ID}.get(user)
+            if generation == 7.0 else None
+        ),
+    )
+
+
 def _request(user: str):
-    return SimpleNamespace(state=SimpleNamespace(current_user=user))
+    return SimpleNamespace(state=SimpleNamespace(current_user=user, owner_created=7.0))
 
 
 def _route(router, path: str, method: str):
@@ -49,6 +66,10 @@ def _route(router, path: str, method: str):
 
 
 def _write_research(data_dir, session_id: str, **data):
+    if data.get("owner") == "alice":
+        data.setdefault("research_account_id", _ALICE_ID)
+    elif data.get("owner") == "bob":
+        data.setdefault("research_account_id", _BOB_ID)
     data_dir.mkdir(parents=True, exist_ok=True)
     path = data_dir / f"{session_id}.json"
     path.write_text(json.dumps(data), encoding="utf-8")
@@ -158,7 +179,7 @@ def test_find_owned_returns_path_for_matching_owner(tmp_path, monkeypatch):
     expected = _write_research(data_dir, "rp-ownedalice1", owner="alice")
     monkeypatch.setattr("routes.research_routes.DEEP_RESEARCH_DIR", str(data_dir))
 
-    assert _find_owned_research_path("rp-ownedalice1", "alice") == expected.resolve()
+    assert _find_owned_research_path("rp-ownedalice1", _ALICE_ID) == expected.resolve()
 
 
 def test_find_owned_returns_none_for_other_owner(tmp_path, monkeypatch):
@@ -166,7 +187,7 @@ def test_find_owned_returns_none_for_other_owner(tmp_path, monkeypatch):
     _write_research(data_dir, "rp-ownedbybob12", owner="bob")
     monkeypatch.setattr("routes.research_routes.DEEP_RESEARCH_DIR", str(data_dir))
 
-    assert _find_owned_research_path("rp-ownedbybob12", "alice") is None
+    assert _find_owned_research_path("rp-ownedbybob12", _ALICE_ID) is None
 
 
 # ---------------------------------------------------------------------------
@@ -415,8 +436,8 @@ def test_result_peek_uses_single_disk_lookup_for_completed_result(tmp_path, monk
 
     calls = []
 
-    def fake_find_owned(session_id, user):
-        calls.append((session_id, user))
+    def fake_find_owned(session_id, account_id):
+        calls.append((session_id, account_id))
         return path
 
     monkeypatch.setattr(
@@ -435,7 +456,7 @@ def test_result_peek_uses_single_disk_lookup_for_completed_result(tmp_path, monk
     assert out["sources"] == ["s1"]
     assert out["raw_findings"] == ["f1"]
     assert out["category"] == "security"
-    assert calls == [("rp-peeksingle1", "alice")]
+    assert calls == [("rp-peeksingle1", _ALICE_ID)]
 
 
 def test_spinoff_uses_single_disk_lookup_for_completed_result(tmp_path, monkeypatch):
@@ -451,8 +472,8 @@ def test_spinoff_uses_single_disk_lookup_for_completed_result(tmp_path, monkeypa
 
     calls = []
 
-    def fake_find_owned(session_id, user):
-        calls.append((session_id, user))
+    def fake_find_owned(session_id, account_id):
+        calls.append((session_id, account_id))
         return path
 
     class FakeSession:
@@ -500,7 +521,7 @@ def test_spinoff_uses_single_disk_lookup_for_completed_result(tmp_path, monkeypa
 
     assert out["name"] == "Follow-up: original query"
     assert out["source_count"] == 2
-    assert calls == [("rp-spinsingle1", "alice")]
+    assert calls == [("rp-spinsingle1", _ALICE_ID)]
     assert session_manager.created is not None
     assert session_manager.created.messages
 
@@ -547,7 +568,8 @@ def test_spinoff_reads_saved_query_for_done_active_task(tmp_path, monkeypatch):
     )
 
     handler = _research_handler()
-    handler._active_tasks[session_id] = {"owner": "alice", "status": "done"}
+    handler._active_tasks[session_id] = {
+        "owner": "alice", "research_account_id": _ALICE_ID, "status": "done"}
     handler.get_result.return_value = None
     handler.get_sources.return_value = []
 
