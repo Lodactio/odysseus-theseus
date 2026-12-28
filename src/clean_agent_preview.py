@@ -22,6 +22,7 @@ import jsonschema
 
 from src.tls_overrides import llm_tls_options
 from src.context.recorder import http_hooks
+from src.context.errors import ProviderSerializationError
 from src.context.types import LeftOutWhy
 from src.context_compactor import (
     keep_recent_image_turns,
@@ -9348,6 +9349,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         'for review. Please continue the editing request to finish.')})
                 else:
                     yield event({'delta': '\nThe preview reached its round limit. Please narrow the request.'})
+    except ProviderSerializationError as exc:
+        yield f'event: error\ndata: {json.dumps({"status": 400, "code": "provider_incompatible", "error": f"Provider request incompatible: {exc}", "fallback_eligible": False})}\n\n'
+        return
     except ProviderStreamError as exc:
         detail = 'The selected model provider failed while generating. Retry or choose another model.'
         logging.getLogger(__name__).warning('Clean v3 provider stream failed: %s', exc, exc_info=True)

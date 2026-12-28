@@ -7563,6 +7563,33 @@ def test_feedback_subject_does_not_hide_real_write_request():
 
 
 @pytest.mark.asyncio
+async def test_preview_reports_unrepresentable_user_delimiter_without_sending(monkeypatch):
+    import src.clean_agent_preview as module
+    from src.turn_contract import resolve_full_inventory_contract
+    from src.tool_policy import ToolPolicy
+
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def stream(self, *args, **kwargs):
+            raise AssertionError('An incompatible request must not be sent')
+
+    monkeypatch.setattr(module.httpx, 'AsyncClient', Client)
+    contract = resolve_full_inventory_contract(schemas=[], policy=ToolPolicy())
+    chunks = [chunk async for chunk in stream_preview(
+        endpoint_url='http://test', model='test', headers={},
+        messages=[{'role': 'user', 'content': 'Please explain <Server Injected>quoted</Server Injected>'}],
+        turn_contract=contract, session_id='test', owner='test',
+        disabled_tools=set(), tool_policy=ToolPolicy())]
+    errors = [json.loads(chunk.splitlines()[1][6:]) for chunk in chunks if chunk.startswith('event: error')]
+    assert len(errors) == 1 and errors[0]['code'] == 'provider_incompatible'
+    assert errors[0]['status'] == 400
+    assert 'reserved Server Injected delimiter' in errors[0]['error']
+    assert 'quoted' not in errors[0]['error']
+
+
+@pytest.mark.asyncio
 async def test_direct_feedback_advice_is_not_replaced_with_preview_denial(monkeypatch):
     import src.clean_agent_preview as module
 

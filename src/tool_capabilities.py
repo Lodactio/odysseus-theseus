@@ -1067,6 +1067,9 @@ _CONTROL_PLANE_CONTEXT_SOURCES = frozenset(
         "mcp tools",
         "agents.md",
         "active editor document",
+        # This is separated from the active editor document for prompt
+        # authority, but retains that context's existing gate classification.
+        "document writing style",
         "active email reader",
         "email writing style",
         "current chat uploaded files",

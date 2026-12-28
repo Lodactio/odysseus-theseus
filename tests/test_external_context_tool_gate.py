@@ -519,6 +519,23 @@ def test_security_context_can_rescan_late_prompt_messages():
     assert context.decision_for("bash").allowed is False
 
 
+def test_separated_document_style_preserves_active_document_gate_decisions():
+    from src.document_writing_style import writing_style_context
+    from src.prompt_security import untrusted_context_message
+
+    old = [untrusted_context_message('active editor document', 'draft and selected style')]
+    separated = [untrusted_context_message('active editor document', 'draft'),
+                 writing_style_context('document writing style', 'selected style')]
+    for additional in ([], [untrusted_context_message('web page: example', 'external')]):
+        before, after = ToolRunSecurityContext(), ToolRunSecurityContext()
+        before.observe_messages(old + additional)
+        after.observe_messages(separated + additional)
+        assert before.untrusted_beyond_note == after.untrusted_beyond_note
+        for tool, content in [('list_sessions', None), ('list_emails', None),
+                              ('bash', 'echo hi'), ('update_document', 'replacement')]:
+            assert before.decision_for(tool, content) == after.decision_for(tool, content)
+
+
 def test_native_untrusted_tool_result_keeps_cross_turn_provenance():
     from src.agent_loop import _append_tool_results
 
