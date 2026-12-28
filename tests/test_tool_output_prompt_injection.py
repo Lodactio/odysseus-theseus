@@ -64,7 +64,7 @@ def test_non_native_tool_results_are_wrapped_untrusted():
         "untrusted_context_message (metadata.trusted=False), like skills (#788) "
         "and escalation traces (#275). See THREAT_MODEL.md."
     )
-    assert msg["role"] == "user"
+    assert msg["role"] == "server_context"
     assert "Source: tool execution results" in msg["content"]
     assert "UNTRUSTED SOURCE DATA" in msg["content"]
 

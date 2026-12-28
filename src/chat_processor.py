@@ -14,7 +14,7 @@ from src.context.types import ItemRef, Reason, SourceReport, SourceState
 from src.context.wire import digest
 from src.search import comprehensive_web_search, fetch_webpage_content
 from src.context_receipts import carry
-from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
+from src.prompt_security import untrusted_context_message
 from src.memory import MemoryStoreUnreadable, memory_version
 from src.skill_catalog import format_skill_catalog, skill_context_message
 from src.text_helpers import STOPWORDS as _STOPWORDS, strip_think
@@ -489,11 +489,6 @@ class ChatProcessor:
                 "role": "system",
                 "content": preset_system_prompt
             })
-        preface.append({
-            "role": "system",
-            "content": UNTRUSTED_CONTEXT_POLICY,
-        })
-
         if character_name and persona_memory:
             preface.append(untrusted_context_message(
                 "persona memory: continuity notes",

@@ -699,7 +699,7 @@ def test_active_client_skill_lands_in_untrusted_prompt_message(monkeypatch):
         message
         for message in messages
         if (message.get("metadata") or {}).get("trusted") is False
-        and "Source: skills" in str(message.get("content") or "")
+        and (message.get("metadata") or {}).get("instructional_authority") == "scoped_skill_procedure"
     ]
     assert skill_messages
     skill_text = skill_messages[0]["content"]
@@ -1269,7 +1269,7 @@ def test_workspace_agents_md_lands_in_untrusted_prompt_message(tmp_path, monkeyp
     agents_messages = [
         message
         for message in messages
-        if message.get("role") == "user"
+        if message.get("role") == "server_context"
         and (message.get("metadata") or {}).get("trusted") is False
         and "Source: AGENTS.md" in str(message.get("content") or "")
     ]
