@@ -71,6 +71,23 @@ def test_semantic_ranking_recovers_paraphrase_with_no_lexical_overlap(tmp_path, 
     assert [skill["name"] for skill in results] == ["meeting-coordination"]
 
 
+def test_match_provenance_is_opt_in_and_does_not_mutate_skills(tmp_path, semantic_lane):
+    manager = SkillsManager(str(tmp_path))
+    skills = [_skill("meeting-coordination", "coordinate calendars and confirm a viable time")]
+    ranked = manager.get_relevant_skills(
+        "orchestrate attendees without double booking anyone", skills=skills, include_match_source=True,
+    )
+    assert ranked[0]["_match_source"] == "semantic"
+    assert "_match_source" not in skills[0]
+    assert "_match_source" not in manager.get_relevant_skills(
+        "orchestrate attendees without double booking anyone", skills=skills,
+    )[0]
+    lexical = manager.get_relevant_skills(
+        "coordinate calendars and confirm a viable time", skills=skills, include_match_source=True,
+    )
+    assert lexical[0]["_match_source"] == "lexical"
+
+
 def test_semantic_corpus_vectors_are_cached(tmp_path, semantic_lane):
     manager = SkillsManager(str(tmp_path))
     skills = [

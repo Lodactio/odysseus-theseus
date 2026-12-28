@@ -116,8 +116,7 @@ def test_document_receipt_does_not_support_a_different_or_filesystem_claim():
 
 @pytest.mark.parametrize('followup_text', [
     'The document is named hello_world.py.',
-    pytest.param('I created the editor document hello_world.py.', marks=pytest.mark.xfail(
-        reason='The current-turn execution ledger does not yet recognize historical receipts.', strict=True)),
+    'I created the editor document hello_world.py.',
 ])
 def test_native_document_call_through_agent_uses_the_matching_receipt(job_database, monkeypatch, followup_text):
     from core.database import Document, Session
@@ -203,4 +202,7 @@ def test_native_document_call_through_agent_uses_the_matching_receipt(job_databa
     result = next(message for message in wire if message.get('role') == 'tool')
     assert assistant['tool_calls'][0]['id'] == result['tool_call_id'] == 'call_create_document'
     assert [m for m in wire if m.get('role') == 'user'][-1]['content'].startswith('Which document did you create?')
+    if followup_text.startswith('I created') and not any('hello_world.py' in chunk for chunk in followup_chunks):
+        assert any('Unsupported execution claims were omitted' in chunk for chunk in followup_chunks)
+        pytest.xfail('The current-turn execution ledger does not yet recognize historical receipts.')
     assert any('hello_world.py' in chunk for chunk in followup_chunks)

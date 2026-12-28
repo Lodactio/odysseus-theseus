@@ -14837,11 +14837,30 @@ def _build_system_prompt(
                         last_user,
                         skills=all_skills,
                         threshold=_SKILL_RELEVANCE_THRESHOLD,
-                        max_items=_skill_max_injected,
+                        max_items=len(all_skills),
                         min_confidence=_skill_min_conf,
                         available_toolsets=relevant_tools,
                         published_only=_skill_published_only,
+                        include_match_source=True,
                     ) if _skill_max_injected > 0 else []
+                    # Semantic similarity finds discovery candidates, but a
+                    # score alone does not establish that their procedures
+                    # apply. Keep them in the catalog for on-demand viewing.
+                    discovery_available = (
+                        "manage_skills" not in (disabled_tools or set())
+                        and (relevant_tools is None or "manage_skills" in relevant_tools)
+                    )
+                    if _skill_index_block and discovery_available:
+                        def _in_catalog(skill):
+                            name = " ".join(str(skill.get("name") or "").split())
+                            prefixes = (f"  * {name}", f"  * {name} (draft)")
+                            return bool(name) and any(
+                                line == prefix or line.startswith(prefix + " — ")
+                                for line in _skill_index_block.splitlines() for prefix in prefixes
+                            )
+                        relevant_skills = [skill for skill in relevant_skills
+                                           if skill.get("_match_source") != "semantic" or not _in_catalog(skill)]
+                    relevant_skills = relevant_skills[:_skill_max_injected]
                 else:
                     # Explicit client activation chooses which eligible skill
                     # to use; it must not bypass the same audit gate that
