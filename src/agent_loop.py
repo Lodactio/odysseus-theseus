@@ -8647,6 +8647,27 @@ def _mark_current_authored_request(messages: List[Dict]) -> tuple[List[Dict], Di
     return copied, dict(copied[index])
 
 
+def _same_tool_evidence(original, retained) -> bool:
+    """Same calls and results, allowing only an explicit trim of result text.
+
+    Visual evidence and tool-call payloads stay exact. A shortened result must
+    be the compactor's own omission or head-and-tail cut of that same text.
+    """
+    if len(original) != len(retained):
+        return False
+    from src.context_compactor import tool_text_keeps_identity
+
+    for old, new in zip(original, retained):
+        if old[0] != new[0]:
+            return False
+        if old[0] == "tool":
+            if old[1] != new[1] or not tool_text_keeps_identity(old[2], new[2]):
+                return False
+        elif old != new:
+            return False
+    return True
+
+
 def _require_current_authored_request(
     messages: List[Dict], expected: Dict, *, baseline: Optional[List[Dict]] = None,
 ) -> None:
@@ -8681,8 +8702,11 @@ def _require_current_authored_request(
 
     original = _evidence(baseline[source_index + 1:])
     retained = _evidence(messages[index + 1:])
-    if original != retained:
-        if [item for item in original if item[0] != "visual"] != [item for item in retained if item[0] != "visual"]:
+    if not _same_tool_evidence(original, retained):
+        if not _same_tool_evidence(
+            [item for item in original if item[0] != "visual"],
+            [item for item in retained if item[0] != "visual"],
+        ):
             raise AuthoredRequestUnavailable("native tool history changed during context shaping")
         raise AuthoredRequestUnavailable("tool visual evidence changed during context shaping")
 

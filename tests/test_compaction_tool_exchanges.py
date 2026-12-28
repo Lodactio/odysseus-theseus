@@ -61,6 +61,26 @@ def test_every_tool_exchange_is_summarized_or_sent(monkeypatch, rounds, calls):
                 f"OUT-{call}" in summarizer_input and f"CMD-{call}" in summarizer_input)
 
 
+def test_prior_turns_are_summarized_without_consuming_current_tool_results(monkeypatch):
+    messages = [
+        {"role": "user", "content": "PRIOR chatter " * 80},
+        {"role": "assistant", "content": "FINALANSWER"},
+        *_native(4)[1:],
+    ]
+    out, compacted, summarizer_input = _compact(monkeypatch, messages)
+    assert compacted
+    assert "PRIOR chatter" in summarizer_input
+    assert REQUEST not in summarizer_input
+    wire = json.dumps(_sanitize_llm_messages(out))
+    for round_index in range(4):
+        assert f"OUT-c{round_index}-0" in wire
+    assert any(
+        isinstance(message.get("content"), str)
+        and message["content"].startswith("[Conversation summary")
+        for message in out
+    )
+
+
 def test_request_stays_so_the_trimmer_keeps_the_tool_exchanges(monkeypatch):
     out, _, _ = _compact(monkeypatch, _native(6))
     assert [m["content"] for m in out if m["role"] == "user"] == [REQUEST]

@@ -34,6 +34,10 @@ _MIN_TRUNCATION_TOKEN_BUDGET = 32
 _MIN_TURN_MESSAGE_TOKENS = 128
 _OMITTED_TOOL_RESULT = "[Tool result left out to fit the context window]"
 _TRUNCATED_SYSTEM_NOTICE = "\n[System prompt truncated for context limits]"
+_TRUNCATED_TURN_NOTICE = (
+    "\n\n[Notice: the pasted message was too large for this model's context "
+    "window, so Odysseus kept the beginning and end.]"
+)
 # Conversation compaction (summary) call. Its timeout is a background-class
 # LLM call (background_llm_timeout_seconds); 30 s is only the floor.
 _MIN_MESSAGES_TO_COMPACT = 4
@@ -418,10 +422,7 @@ def _truncate_text_to_token_budget(text: str, token_budget: int) -> str:
     if estimate_text_tokens(text) <= token_budget - 16:
         return text
 
-    notice = (
-        "\n\n[Notice: the pasted message was too large for this model's context "
-        "window, so Odysseus kept the beginning and end.]"
-    )
+    notice = _TRUNCATED_TURN_NOTICE
     # Binary replacement characters and dense scripts can approach one token
     # per character, while ASCII prose is closer to the historical 0.3 ratio.
     # Find the largest head/tail sample that fits the shared estimator instead
@@ -445,6 +446,31 @@ def _truncate_text_to_token_budget(text: str, token_budget: int) -> str:
     tail_len = max(0, best - head_len)
     tail = text[-tail_len:].lstrip() if tail_len else ""
     return text[:head_len].rstrip() + notice + ("\n\n" + tail if tail else "")
+
+
+def tool_text_keeps_identity(original, retained) -> bool:
+    """Exact tool text, or an explicit omission or head-and-tail cut of it.
+
+    Sharing a prefix without the truncation notice is a different result.
+    """
+    if original == retained:
+        return True
+    if not isinstance(original, str) or not isinstance(retained, str):
+        return False
+    if retained == _OMITTED_TOOL_RESULT:
+        return True
+    if _TRUNCATED_TURN_NOTICE not in retained:
+        return False
+    head, _, rest = retained.partition(_TRUNCATED_TURN_NOTICE)
+    # The truncator strips the cut ends, so compare the unpadded source.
+    head = head.rstrip()
+    tail = rest.strip()
+    source = original.rstrip()
+    if not head or not source.startswith(head):
+        return False
+    if not tail:
+        return True
+    return source.endswith(tail) and len(head) + len(tail) <= len(source)
 
 
 def _truncate_tool_call_args(msg: Dict[str, Any], token_budget: int) -> Dict[str, Any]:
@@ -979,8 +1005,19 @@ async def maybe_compact(
     if len(history) < _MIN_MESSAGES_TO_COMPACT:
         return messages, context_length, False
 
-    # Split conversation: summarize older half, keep recent half
+    # Split conversation: summarize older half, keep recent half.
+    # When earlier turns exist, stop at the current request. Summarizing
+    # into its tool results would drop evidence the next round still needs.
+    # A run that is only that request plus its tool work still uses the
+    # half-split, which keeps the request and summarizes the older calls.
     split_point = _compaction_split(history)
+    request_index = next(
+        (index for index in range(len(history) - 1, -1, -1)
+         if _is_direct_request(history[index])),
+        None,
+    )
+    if request_index not in (None, 0) and request_index < split_point:
+        split_point = request_index
     older = history[:split_point]
     if split_point >= len(history):
         # One batch of calls is most of the conversation. Summarizing all of it

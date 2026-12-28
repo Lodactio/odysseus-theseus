@@ -238,6 +238,28 @@ def test_after_tool_trimming_keeps_request_identity_and_evidence_order():
     assert all("_current_authored_request" not in message for message in original)
 
 
+def test_explicit_tool_result_truncation_keeps_the_association():
+    from src.context_compactor import _truncate_message_to_token_budget
+
+    original = [
+        {"role": "user", "content": "Now read"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "MARK " + ("word " * 800)},
+    ]
+    marked, request = agent_loop._mark_current_authored_request(original)
+    truncated = deepcopy(marked)
+    truncated[-1] = _truncate_message_to_token_budget(truncated[-1], 80)
+    assert truncated[-1]["content"] != marked[-1]["content"]
+    assert "MARK" in truncated[-1]["content"]
+    agent_loop._require_current_authored_request(truncated, request, baseline=marked)
+    replaced = deepcopy(marked)
+    replaced[-1] = {**replaced[-1], "content": "MARK different result"}
+    with pytest.raises(agent_loop.AuthoredRequestUnavailable, match="tool history"):
+        agent_loop._require_current_authored_request(replaced, request, baseline=marked)
+
+
 def test_real_compactor_keeps_current_request_and_tool_evidence_in_order():
     from src.context_compactor import trim_for_context
 
