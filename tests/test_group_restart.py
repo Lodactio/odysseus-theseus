@@ -284,6 +284,52 @@ def test_delete_tombstone_before_snapshot_refuses_events(job_database, tmp_path,
         assert result["finished"] is True
 
 
+def test_idle_initial_subscription_ends_after_account_deletion(job_database, tmp_path, monkeypatch):
+    from core import auth
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    manager = auth.AuthManager(str(tmp_path / "auth.json"))
+    assert manager.setup("admin", "AdminPass12345!")
+    assert manager.create_user("alice", "AlicePass12345!")
+    generation = manager.get_user_created_stamp("alice")
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    started = threading.Event()
+    release = threading.Event()
+    results = {}
+
+    def factory(owner):
+        async def generate(participant, message):
+            started.set()
+            await asyncio.to_thread(release.wait, 10)
+            return "late"
+        return generate
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def attach(request, call_next):
+        request.state.current_user = "alice"
+        request.state.owner_created = generation
+        return await call_next(request)
+
+    app.include_router(setup_group_routes(generate_reply_factory=factory))
+    payload = {"turn_id": "idle-revoked", "message": "hello",
+               "participants": [{"participant_id": "p", "session_id": "s"}]}
+    with TestClient(app) as client:
+        worker = threading.Thread(target=lambda: results.setdefault("response", client.post(BASE, json=payload)))
+        worker.start()
+        try:
+            assert started.wait(5)
+            assert manager.delete_user("alice", "admin")
+            worker.join(5)
+            assert not worker.is_alive(), "idle stream remained open after revocation"
+            assert results["response"].status_code == 200
+            assert "late" not in results["response"].text
+        finally:
+            release.set()
+            worker.join(10)
+
+
 def test_active_duplicate_reattaches_without_dispatching_twice(job_database, monkeypatch):
     import routes.group_routes as routes
 

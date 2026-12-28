@@ -509,7 +509,17 @@ def setup_group_routes(
                 cursor = max(cursor, seq)
                 yield f"id: {seq}\ndata: {json.dumps(ev)}\n\n"
             while sub_queue is not None:
-                item = await sub_queue.get()
+                try:
+                    item = await asyncio.wait_for(
+                        sub_queue.get(), timeout=DEFAULT_FALLBACK_POLL_MS / 1000
+                    )
+                except asyncio.TimeoutError:
+                    # A quiet producer must not keep a revoked subscriber alive.
+                    if not await asyncio.to_thread(
+                        account_generation_is_current, execution.owner, execution.generation
+                    ):
+                        return
+                    continue
                 if item is None:
                     break
                 seq, ev = item
