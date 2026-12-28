@@ -272,7 +272,21 @@ def _build_email_reply_messages(
     slots.append(assembler.slot("email.reply_request", guidance=guidance))
     mode = "conversation" if user_hint else "auxiliary"
     messages = render_messages(assembler.assemble(slots), mode=mode, merge_system=True,
-                               auxiliary_task_slots=["email.reply_request"])
+                               auxiliary_task_slots=["email.reply_request"],
+                               include_untrusted_policy=False)
+    # These two values come from the caller's selected writing preferences.
+    # Keep their existing taint for software tool gates, while rendering them
+    # as scoped style guidance instead of instructions to ignore themselves.
+    selected_styles = {
+        "general_style": ("General writing style", general_style),
+        "email_style": (email_style_heading, email_style),
+    }
+    for message in messages:
+        metadata = message.get("metadata") or {}
+        choice = selected_styles.get(metadata.get("slot_id"))
+        if choice and choice[1]:
+            message["content"] = f"{choice[0]}: {choice[1]}"
+            message["metadata"] = {**metadata, "instructional_authority": "scoped_writing_style"}
     if user_hint:
         messages.append({"role": "user", "content": user_hint})
     return messages

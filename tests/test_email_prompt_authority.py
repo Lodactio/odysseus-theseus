@@ -67,7 +67,10 @@ def _assert_untrusted_boundary(
     expected_in_trusted_user: list[str] | None = None,
 ) -> None:
     sys_text = _system_text(messages)
-    assert UNTRUSTED_CONTEXT_POLICY in sys_text
+    if "<<<REPLY>>>" in sys_text:
+        assert UNTRUSTED_CONTEXT_POLICY not in sys_text
+    else:
+        assert UNTRUSTED_CONTEXT_POLICY in sys_text
     for marker in untrusted_markers + (expected_in_trusted_user or []):
         assert marker not in sys_text, f"Non-system text leaked into system role: {marker!r}"
 
@@ -76,8 +79,12 @@ def _assert_untrusted_boundary(
     untrusted_blob = "\n".join(str(m.get("content") or "") for m in untrusted)
     for m in untrusted:
         content = str(m.get("content") or "")
-        assert content.startswith(UNTRUSTED_CONTEXT_HEADER)
-        assert GUARD_OPEN in content and GUARD_CLOSE in content
+        if m.get("metadata", {}).get("instructional_authority") == "scoped_writing_style":
+            assert m["metadata"].get("tool_gate_untrusted") is True
+            assert UNTRUSTED_CONTEXT_HEADER not in content
+        else:
+            assert content.startswith(UNTRUSTED_CONTEXT_HEADER)
+            assert GUARD_OPEN in content and GUARD_CLOSE in content
         assert m.get("metadata", {}).get("trusted") is False
     for marker in expected_in_untrusted:
         assert marker in untrusted_blob, f"Expected untrusted data missing from framed blocks: {marker!r}"

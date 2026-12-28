@@ -47,3 +47,13 @@ Chat assembly should not add the blanket policy that explicitly overrides the se
 This is an implementation-in-progress description, not a claim that #278's independent shared-contract review or C4/C5 is complete. Existing controls and adversarial cases must be checked on the resulting commit; no changes to the security campaign's branch or policy are in scope.
 
 Local evidence so far: the targeted skill, scheduler and authority run passed 337 tests. An expanded prompt/context run exited 1 with 520 passes and two tests that still looked for the previous role and combined skill wrapper; the affected agent cases passed after their assertions were adapted to the typed source and separate scoped procedure. A malicious procedure test checks delimiter escaping and the same denied tool decision as before. `check_rules.py` passed. These are local tests on Python 3.14, not independent acceptance or a live-model evaluation.
+
+The same conflict was independently found in interactive and background email
+reply drafting. The candidate treats the caller-selected writing styles as
+scoped style guidance, while preserving the prior untrusted tool-gate metadata.
+Incoming mail, contacts, correspondence and mailbox data remain guarded source
+material. The reply builder no longer adds the blanket preset-overriding
+policy; other prompt builders keep their existing default. The email tests
+compare the software gate with the earlier guarded-style representation and
+exercise hostile source and style content. This does not establish #278
+shared-contract acceptance, and email sending permissions are unchanged.

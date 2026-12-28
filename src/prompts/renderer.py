@@ -35,6 +35,7 @@ def render_messages(
     slot_ids: Iterable[str] | None = None, merge_system: bool = False,
     auxiliary_task_slots: Iterable[str] | None = None,
     auxiliary_task_origins: Mapping[str, Mapping[str, str]] | None = None,
+    include_untrusted_policy: bool = True,
 ) -> list[dict[str, Any]]:
     """Only explicit slots reach an external adapter. Keep source taint through joins."""
     if mode not in ("chat", "single_turn", "external", "auxiliary", "conversation"):
@@ -56,11 +57,12 @@ def render_messages(
         # selected source and task slots remain server-origin context.
         rendered = render_messages(payload, mode="auxiliary", merge_system=merge_system,
                                    auxiliary_task_slots=auxiliary_task_slots,
-                                   auxiliary_task_origins=auxiliary_task_origins)
+                                   auxiliary_task_origins=auxiliary_task_origins,
+                                   include_untrusted_policy=include_untrusted_policy)
         return [message for message in rendered if message.get("role") != "server_task"]
 
     messages = []
-    if any(slot.trust_boundary == "untrusted_wrapper" for slot in slots):
+    if include_untrusted_policy and any(slot.trust_boundary == "untrusted_wrapper" for slot in slots):
         messages.append({"role": "system", "content": UNTRUSTED_CONTEXT_POLICY})
     if mode == "auxiliary":
         # The legacy slot role describes a rendering tier, not authorship.

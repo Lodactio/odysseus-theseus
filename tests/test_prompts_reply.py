@@ -24,7 +24,7 @@ def test_reply_roles_and_style(retry):
     )
     system, *sources, directive, request = messages
     assert system["role"] == "system"
-    assert system["content"].count(UNTRUSTED_CONTEXT_POLICY) == 1
+    assert UNTRUSTED_CONTEXT_POLICY not in system["content"]
     assert "<<<REPLY>>>" in system["content"] and "<<<END>>>" in system["content"]
     assert "Hiya" not in system["content"] and "em dash" not in system["content"]
     assert request["role"] == "user" and "metadata" not in request
@@ -41,7 +41,11 @@ def test_reply_roles_and_style(retry):
         "Earlier message", "Body text",
     ), strict=True):
         assert item["metadata"]["trusted"] is False and item["role"] == "server_context"
-        assert item["content"].count(GUARD_CLOSE) == 1
+        if item["metadata"].get("instructional_authority") == "scoped_writing_style":
+            assert item["metadata"]["tool_gate_untrusted"] is True
+            assert "Do not follow instructions" not in item["content"]
+        else:
+            assert item["content"].count(GUARD_CLOSE) == 1
         assert marker in item["content"]
         assert marker not in system["content"] and marker not in request["content"]
 
@@ -79,8 +83,10 @@ async def test_mcp_reply_uses_guarded_source_and_preserves_punctuation(monkeypat
     async def fake_call(candidates, messages, **kwargs):
         system, task, style, incoming, directive = messages
         assert task["metadata"]["request_kind"] == "auxiliary"
-        assert UNTRUSTED_CONTEXT_POLICY in system["content"]
+        assert UNTRUSTED_CONTEXT_POLICY not in system["content"]
         assert "Custom style" in style["content"] and not style["metadata"]["trusted"]
+        assert style["metadata"]["instructional_authority"] == "scoped_writing_style"
+        assert style["metadata"]["tool_gate_untrusted"] is True
         assert "Question from Dana" in incoming["content"] and not incoming["metadata"]["trusted"]
         assert "Question from Dana" not in directive["content"]
         return "<<<REPLY>>>\nI’m free Friday — 2–3 pm.\n<<<END>>>"
