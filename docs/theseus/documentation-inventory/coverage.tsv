@@ -217,8 +217,10 @@ docs/theseus/documentation-inventory/documents.tsv	inventoried_document	Has a ro
 docs/theseus/documentation-inventory/exclusions.tsv	inventoried_document	Has a row in documents.tsv
 docs/theseus/documentation-inventory/runtime-generated-licenses.tsv	inventoried_document	Has a row in documents.tsv
 docs/theseus/kase/ACCEPTANCE-TESTS.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/kase/CAMPAIGN-MEASURES.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/kase/EVALUATION.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/kase/README.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/kase/RUBRIC.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/research/2026-12-16-cindy-engineering-practices.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/research/2026-12-16-cindy-harness-switching-and-handoff.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/research/2026-12-16-cindy-memory-prompts-and-sessions.md	inventoried_document	Has a row in documents.tsv
