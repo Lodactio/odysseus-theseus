@@ -30,3 +30,21 @@ configuration fidelity, provider-wide compatibility, cache behavior, security, o
 other models follow from this probe. The candidate fixture still retains the
 historical policy text for C1 characterization; this is not an evaluation of
 the later preset-policy change or a Gen 4 experiment.
+
+## Additional runs at `caa7b1609da874750cd03fa9ca23d9e2c6c526e0`
+
+The same command ran three times on 2026-12-28 (each invocation exited 0).
+The baseline stopped and mentioned the expected keyword twice and reached the
+output limit once; the candidate stopped and mentioned it in all three runs.
+Baseline elapsed seconds were 12.92, 4.07 and 4.08 (median 4.08, range
+4.07–12.92); candidate seconds were 6.15, 6.18 and 6.14 (median 6.15, range
+6.14–6.18). Input counts were 957 and 1120 tokens respectively. These are three
+observations of the same synthetic fixture, not a reliable latency benchmark.
+
+An isolated running app was also exercised with two synthetic chat requests
+against this local model. Both returned HTTP 200, and the second response
+stream contained `amber`. This keyword check does not establish answer quality,
+tool execution, or all provider paths. Reproduce with
+`PYTHONPATH=/tmp/pydeps:$PWD /tmp/theseus-slice2-venv/bin/python scripts/evaluate_c1_chat_app.py`
+or use the project's configured Python environment; no production user data was
+used. The script prints the checked-out revision and whether the tree is dirty.
