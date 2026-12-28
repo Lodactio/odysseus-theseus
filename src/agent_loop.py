@@ -14590,7 +14590,7 @@ def _build_system_prompt(
     # the trusted system role. Bound up front so the insert block below can
     # always check it.
     _skills_message = None
-    _skill_procedure_message = None
+    _skill_procedure_messages = []
     _email_style_message = None
     _recent_email_context_message = None
     _integ_message = None
@@ -14841,6 +14841,7 @@ def _build_system_prompt(
                         min_confidence=_skill_min_conf,
                         available_toolsets=relevant_tools,
                         published_only=_skill_published_only,
+                        include_match_source=True,
                     ) if _skill_max_injected > 0 else []
                 else:
                     # Explicit client activation chooses which eligible skill
@@ -14863,12 +14864,7 @@ def _build_system_prompt(
                     relevant_skills = [
                         skill for skill in relevant_skills if _active_skill_is_eligible(skill)
                     ][:max(0, _skill_max_injected or len(relevant_skills))]
-                lines = [""]
                 if relevant_skills:
-                    if active_skill_names:
-                        lines.append(
-                            "These skills were explicitly activated by the client for this turn."
-                        )
                     # Bump the "uses" counter on every skill we actually surface
                     # to the agent — otherwise every skill shows "0 times" no
                     # matter how often it's been matched and applied.
@@ -14877,8 +14873,10 @@ def _build_system_prompt(
                             sm.record_use(_sk.get('name', ''), owner=owner)
                         except Exception:
                             pass
-                    lines.append(render_prompt("skills.catalog_matched"))
                     for sk in relevant_skills:
+                        lines = ["", render_prompt("skills.catalog_matched")]
+                        if active_skill_names:
+                            lines.append("These skills were explicitly activated by the client for this turn.")
                         src_tag = ""
                         if sk.get("source") == "teacher-escalation":
                             tm = sk.get("teacher_model") or "teacher"
@@ -14899,13 +14897,20 @@ def _build_system_prompt(
                         verification = sk.get("verification") or []
                         if verification:
                             lines.append("Verification: " + "; ".join(verification))
+                        message = skill_procedure_context_message("\n".join(lines))
+                        if not active_skill_names and sk.get("_match_source") == "semantic":
+                            required = [sk.get("description"), sk.get("when_to_use"),
+                                        *proc, *pitfalls, *verification]
+                            message["metadata"].update(
+                                discovery_candidate=sk.get("name"),
+                                discovery_contents=[item for item in required if item],
+                            )
+                        _skill_procedure_messages.append(message)
                 # Catalog descriptions are editable data. Eligible selected
                 # procedures have scoped task relevance, but remain outside
                 # the system role and retain the existing tool security gate.
                 if relevant_skills or _skill_index_block:
                     _skills_message = skill_context_message(_skill_index_block, matched="")
-                    if relevant_skills:
-                        _skill_procedure_message = skill_procedure_context_message("\n".join(lines))
                 else:
                     _skills_message = None
         except Exception as _sk_err:
@@ -15012,7 +15017,7 @@ def _build_system_prompt(
         _integ_message,
         _mcp_desc_message,
         _skills_message,
-        _skill_procedure_message,
+        *_skill_procedure_messages,
         _datetime_message,
     ):
         if injected:
@@ -15043,7 +15048,7 @@ def _build_system_prompt(
     if _skills_message:
         merged.insert(last_user_idx, _skills_message)
         last_user_idx += 1
-    if _skill_procedure_message:
+    for _skill_procedure_message in _skill_procedure_messages:
         merged.insert(last_user_idx, _skill_procedure_message)
         last_user_idx += 1
     if _datetime_message:
@@ -26460,8 +26465,6 @@ async def stream_agent_loop(
                     request_messages,
                     _last_user,
                 )
-            state["request_messages"] = request_messages
-            _last_route_request_messages = request_messages
             state["context_length"] = _route_context_lengths.get(
                 (candidate_url, candidate_model),
                 context_length,
@@ -26470,6 +26473,34 @@ async def stream_agent_loop(
             run_security.observe_messages(request_messages)
             candidate_tools = _tool_schemas_for_route(state)
             state["tools"] = candidate_tools
+            # Select only at the final candidate surface. The complete source
+            # remains in route state for native rejection and later fallbacks.
+            # The optional pre-request snapshot is captured before this factory;
+            # leave it unchanged until it can represent the final candidate.
+            if (candidate_tools and not state.get("ody_doc_finetune_mode")
+                    and not _model_request_capture_enabled()
+                    and any((message.get("metadata") or {}).get("discovery_candidate")
+                            for message in request_messages)):
+                from src.agent_runtime.authority import ExactOperation
+                from src.skill_catalog import select_discoverable_skill_context
+                from services.memory.skills import SkillsManager
+                from src.constants import DATA_DIR
+                from src.tool_security import blocked_tools_for_owner as current_public_denials
+
+                authority = active_request_authority()
+                def _authorized_skill_view(name):
+                    operation = ExactOperation.normalize("manage_skills", json.dumps({"action": "view", "name": name}))
+                    return bool(authority and authority.bound_to(owner=owner, session_id=session_id, workspace=workspace)
+                                and authority.owner_is_current() and authority.permits(operation)
+                                and "manage_skills" not in current_public_denials(owner)
+                                and (turn_contract is None or turn_contract.permits("manage_skills")))
+
+                request_messages = select_discoverable_skill_context(
+                    request_messages, candidate_tools, run_security,
+                    lambda name: SkillsManager(DATA_DIR).read_skill_md(name, owner=owner), _authorized_skill_view,
+                )
+            state["request_messages"] = request_messages
+            _last_route_request_messages = request_messages
             from src.generation_budget import fit_output_token_budget
 
             candidate_max_tokens = fit_output_token_budget(

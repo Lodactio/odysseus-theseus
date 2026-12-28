@@ -834,6 +834,7 @@ class SkillsManager:
         available_toolsets: Optional[Iterable[str]] = None,
         platform: Optional[str] = None,
         published_only: bool = False,
+        include_match_source: bool = False,
     ) -> List[Dict]:
         if skills is None:
             skills = self.load_all()
@@ -930,6 +931,8 @@ class SkillsManager:
             score *= 1.0 + _to_float(sk.get("confidence"), _DEFAULT_ROW_CONFIDENCE) * _CONFIDENCE_SCORE_WEIGHT
             if sk.get("uses", 0) > 0:
                 score *= _USED_SKILL_SCORE_BONUS
+            if include_match_source:
+                sk = {**sk, "_match_source": "lexical" if lexical_score >= threshold else "semantic"}
             scored.append((score, sk))
         scored.sort(key=lambda x: x[0], reverse=True)
         return [sk for _, sk in scored[:max_items]]
