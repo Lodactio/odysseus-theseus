@@ -115,6 +115,11 @@ const mixedRecorder = pasteRecorder(mixedRepeat);
 mixedRepeat.edit('insertText', 'delete all');
 mixedRepeat.edit('insertFromPaste', 'delete all', 0);
 out.mixedRepeat = mixedRecorder.rangesFor(mixedRepeat.value);
+const typedRepeat = box();
+const typedRecorder = pasteRecorder(typedRepeat);
+typedRepeat.edit('insertFromPaste', 'delete all');
+for (const [i, char] of [...'delete all'].entries()) typedRepeat.edit('insertText', char, i);
+out.typedRepeat = typedRecorder.rangesFor(typedRepeat.value);
 console.log(JSON.stringify(out));
 """
 
@@ -146,5 +151,6 @@ def test_pastes_are_tracked_through_edits():
     assert out["reloadedBlocked"] == [[27, 46]]
     assert out["repeatedPaste"] == [[0, 20]]
     assert out["mixedRepeat"] == [[0, 10]]
+    assert out["typedRepeat"] == [[10, 20]]
     from src.message_text import typed_text
     assert typed_text(out["joined"]["message"], out["joined"]["pasted"], out["joined"]["blocked"]) == "summarize https://x.com/a"

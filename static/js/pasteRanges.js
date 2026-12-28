@@ -162,7 +162,7 @@ export function pasteRecorder(textarea) {
     takeScripted();
     announced = true;
     keep();
-    selection = PASTE_INPUTS.has(event.inputType)
+    selection = event.inputType?.startsWith('insert')
       ? [textarea.selectionStart, textarea.selectionEnd] : null;
   });
   textarea.addEventListener('input', (event) => {
@@ -171,8 +171,8 @@ export function pasteRecorder(textarea) {
     // scripted replacement must still recover the remembered paste ranges.
     if (event.isTrusted === false && !event.inputType) takeScripted();
     else if (announced || PASTE_INPUTS.has(event.inputType)) {
-      // Paste selection disambiguates repeated text at the insertion point.
-      const replaced = PASTE_INPUTS.has(event.inputType) && selection
+      // The selection disambiguates repeated text at the insertion point.
+      const replaced = selection
         && value.slice(0, selection[0]) === textarea.value.slice(0, selection[0])
         && value.slice(selection[1]) === textarea.value.slice(textarea.selectionStart)
         ? selection : null;
