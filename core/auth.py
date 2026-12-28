@@ -341,9 +341,11 @@ class AuthManager:
         if not norm:
             yield
             return
-        lock = self._get_user_lifecycle_lock(norm)
-        with lock.write_lock():
-            yield
+        from core.account_lifecycle import owner_lifecycle
+        with owner_lifecycle(self.auth_path, norm):
+            lock = self._get_user_lifecycle_lock(norm)
+            with lock.write_lock():
+                yield
 
     @contextlib.contextmanager
     def account_rename_guard(self, old_username: str, new_username: str):
@@ -356,10 +358,12 @@ class AuthManager:
         names = sorted(set(filter(None, [
             (u or "").strip().lower() for u in (old_username, new_username)
         ])))
-        with contextlib.ExitStack() as stack:
-            for name in names:
-                stack.enter_context(self._get_user_lifecycle_lock(name).write_lock())
-            yield
+        from core.account_lifecycle import owner_lifecycle
+        with owner_lifecycle(self.auth_path, *names):
+            with contextlib.ExitStack() as stack:
+                for name in names:
+                    stack.enter_context(self._get_user_lifecycle_lock(name).write_lock())
+                yield
 
     @contextlib.contextmanager
     def account_mutation_guard(
@@ -998,7 +1002,7 @@ class AuthManager:
 
     def setup(self, username: str, password: str) -> bool:
         """First-run admin setup. Only works if no users exist."""
-        with self._setup_lock, self._cross_process_lock():
+        with self.account_deletion_guard(username), self._setup_lock, self._cross_process_lock():
             if self.is_configured:
                 return False
             return self.create_user(username, password, is_admin=True, clean_orphaned=True)
@@ -1017,7 +1021,7 @@ class AuthManager:
         if username in RESERVED_USERNAMES:
             logger.warning("Refused to create reserved username '%s'", username)
             return False
-        with self._get_user_lifecycle_lock(username).write_lock():
+        with self.account_deletion_guard(username):
             with self._cross_process_lock():
                 if username in self.users or username in self._config.get("deleting", {}):
                     # Active or pending-deletion account: duplicate creation attempt never touches or deletes active data
@@ -1091,7 +1095,7 @@ class AuthManager:
         requesting_user = (requesting_user or "").strip().lower()
         if not username or username in RESERVED_USERNAMES:
             return False
-        with self._cross_process_lock():
+        with self.account_deletion_guard(username), self._cross_process_lock():
             if username not in self.users:
                 return False
             if username == requesting_user:
@@ -1150,7 +1154,7 @@ class AuthManager:
     def finish_delete_user(self, username: str) -> bool:
         """Mark account deletion completely finished and free the username."""
         username = username.strip().lower()
-        with self._cross_process_lock():
+        with self.account_deletion_guard(username), self._cross_process_lock():
             deleting = self._config.get("deleting")
             if not isinstance(deleting, dict) or username not in deleting:
                 return True
@@ -1167,7 +1171,7 @@ class AuthManager:
     def restore_user(self, username: str, user_data: Optional[dict] = None) -> bool:
         """Restore a user record after a downstream failure during deletion."""
         username = username.strip().lower()
-        with self._cross_process_lock():
+        with self.account_deletion_guard(username), self._cross_process_lock():
             if "users" not in self._config:
                 self._config["users"] = {}
             if username in self._config["users"]:

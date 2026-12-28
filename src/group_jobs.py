@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import logging
 import uuid
 
-from core.account_operations import account_generation_is_current
+from core.account_operations import AccountBusy, account_lifecycle
 from src.execution.caller import Caller, CallerKind
 from src.execution.errors import ErrorCode, ExecutionError
 from src.execution.job import Claim, JobInput, JobKind, Placement, WorkloadClass
@@ -26,21 +26,23 @@ def start_turn(store: JobStore, owner: str, generation: float | None, turn_id: s
                digest: str) -> Claim | None:
     """A duplicate POST cannot start another attempt, even on a different server."""
     caller = Caller(owner, CallerKind.APP)
-    if not account_generation_is_current(owner, generation):
-        raise ExecutionError(ErrorCode.NOT_ALLOWED, "Group turn not found")
     # Cancellation fences local writes. It cannot prove that a request
     # already sent to an external provider did not take effect.
-    job, created = store.start(
-        GROUP_TURN, caller,
-        JobInput("Group turn", options={
-            "request_digest": digest, "owner_created": generation,
-            "cancel_event": {"event": "round_cancelled", "turn_id": turn_id},
-        }),
-        subject=turn_id, repeat_key=turn_id,
-    )
-    if created:
-        return store.claim(job, uuid.uuid4().hex, harness="group")
-    return None
+    try:
+        with account_lifecycle(owner, generation):
+            job, created = store.start(
+                GROUP_TURN, caller,
+                JobInput("Group turn", options={
+                    "request_digest": digest, "owner_created": generation,
+                    "cancel_event": {"event": "round_cancelled", "turn_id": turn_id},
+                }),
+                subject=turn_id, repeat_key=turn_id,
+            )
+            if created:
+                return store.claim(job, uuid.uuid4().hex, harness="group")
+            return None
+    except AccountBusy as exc:
+        raise ExecutionError(ErrorCode.NOT_ALLOWED, "Group turn not found") from exc
 
 
 def interrupt(store: JobStore, claim: Claim, turn_id: str) -> dict:
@@ -57,12 +59,16 @@ def recover_if_expired(store: JobStore, job: Job) -> None:
     # admission has no runnable payload or authority to reconstruct.
     if job.phase == RunPhase.QUEUED and job.created_at + timedelta(seconds=claim_seconds()) > now:
         return
-    claim = store.claim(job, uuid.uuid4().hex, harness="group-recovery")
-    if claim:
-        try:
-            interrupt(store, claim, job.subject)
-        except ClaimLost:
-            pass  # Concurrent stop or recovery already fenced this attempt.
+    try:
+        with account_lifecycle(job.owner, job.input.options.get("owner_created")):
+            claim = store.claim(job, uuid.uuid4().hex, harness="group-recovery")
+            if claim:
+                try:
+                    interrupt(store, claim, job.subject)
+                except ClaimLost:
+                    pass  # Concurrent stop or recovery already fenced this attempt.
+    except AccountBusy:
+        return
 
 
 def recover_turns(store: JobStore) -> None:

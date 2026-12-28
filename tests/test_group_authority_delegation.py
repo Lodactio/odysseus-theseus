@@ -327,7 +327,7 @@ def test_group_turn_streams_tool_events_isolated_per_participant_and_revokes_tic
         )
     assert r.status_code == 200
     events = _parse_sse(r.text)
-    tool_events = [e for e in events if e["event"] in ("tool_start", "tool_output", "approval_required")]
+    tool_events = [e for e in events if e["event"] in ("tool_start", "tool_output", "approval_required", "approval_expired")]
     assert len(tool_events) == 6
     p0_events = [e for e in tool_events if e["participant_id"] == "p0"]
     p1_events = [e for e in tool_events if e["participant_id"] == "p1"]

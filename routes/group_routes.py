@@ -33,7 +33,7 @@ from src.execution.resume import DEFAULT_FALLBACK_POLL_MS
 from src.group_jobs import GROUP_TURN, interrupt, recover_if_expired, start_turn
 from src.job_store import ClaimLost, JobStore, renew_seconds
 from src.run_status import RunPhase
-from core.account_operations import account_generation_is_current
+from core.account_operations import AccountBusy, account_generation_is_current, account_lifecycle
 from core.constants import internal_api_base
 from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
 from services.group.orchestrator import GroupParticipant, run_group_round
@@ -76,7 +76,7 @@ class _GroupTurnExecution:
     next_seq: int = 0
     dropped_before_seq: int = 0
     pending_approvals: dict[str, dict[str, Any]] = field(default_factory=dict)
-    subscribers: set[asyncio.Queue[Optional[tuple[int, dict[str, Any]]]]] = field(
+    subscribers: set[asyncio.Queue[Optional[int]]] = field(
         default_factory=set
     )
     tickets: dict[str, str] = field(default_factory=dict)
@@ -109,7 +109,9 @@ class _GroupTurnExecution:
             self.pending_approvals[str(item["approval_id"])] = item
         for q in list(self.subscribers):
             try:
-                q.put_nowait((seq, item))
+                # The queue signals a durable change; it carries no protected
+                # event data across an account lifecycle boundary.
+                q.put_nowait(seq)
             except asyncio.QueueFull:
                 # Drop slow subscriber without ever blocking server-owned execution.
                 self.subscribers.discard(q)
@@ -285,14 +287,20 @@ def setup_group_routes(
                 # must not revive this physical attempt.
                 if execution.cancel_event.is_set():
                     raise ClaimLost(claim.job_id)
-                if not await asyncio.to_thread(account_generation_is_current, execution.owner, execution.generation):
-                    raise ClaimLost(claim.job_id)
+                def persist():
+                    try:
+                        with account_lifecycle(execution.owner, execution.generation):
+                            if event and event["event"] in ("round_completed", "round_cancelled"):
+                                phase = RunPhase.SUCCEEDED if event["event"] == "round_completed" else RunPhase.CANCELLED
+                                store.finish(claim, phase, final_event=event)
+                                return phase
+                            store.renew(claim, events=[event] if event else ())
+                    except AccountBusy as exc:
+                        raise ClaimLost(claim.job_id) from exc
+
+                phase = await asyncio.to_thread(persist)
                 if event and event["event"] in ("round_completed", "round_cancelled"):
-                    phase = RunPhase.SUCCEEDED if event["event"] == "round_completed" else RunPhase.CANCELLED
-                    await asyncio.to_thread(store.finish, claim, phase, final_event=event)
                     execution.status = "completed" if phase == RunPhase.SUCCEEDED else "cancelled"
-                else:
-                    await asyncio.to_thread(store.renew, claim, events=[event] if event else ())
                 if event:
                     execution.publish(event)
             except Exception:
@@ -307,6 +315,13 @@ def setup_group_routes(
                     await _write(execution)
                 except Exception:
                     return  # _write already signalled the physical runner to stop.
+
+    def _interrupt_guarded(execution):
+        try:
+            with account_lifecycle(execution.owner, execution.generation):
+                return interrupt(store, execution.claim, execution.turn_id)
+        except AccountBusy as exc:
+            raise ClaimLost(execution.claim.job_id) from exc
 
     def _lookup(owner, turn_id, generation):
         caller = Caller(owner, CallerKind.APP)
@@ -350,13 +365,21 @@ def setup_group_routes(
         for item in snap["events"]:
             ev = item["data"]
             if ev.get("event") == "approval_required" and ev.get("approval_id") not in view.pending_approvals:
-                item["data"] = {"event": "approval_expired", "turn_id": turn_id}
+                item["data"] = {"event": "approval_expired", "turn_id": turn_id,
+                                "participant_id": ev.get("participant_id"), "session_id": ev.get("session_id")}
         snap.update(status=status, finished=job.finished, job_id=job.id,
                     error=job.error.to_dict() if job.error else None)
         return snap
 
     async def _snapshot(owner, turn_id, generation, cursor, expected_id=None):
-        return await asyncio.to_thread(_snapshot_sync, owner, turn_id, generation, cursor, expected_id)
+        def guarded():
+            try:
+                with account_lifecycle(owner, generation):
+                    return _snapshot_sync(owner, turn_id, generation, cursor, expected_id)
+            except AccountBusy:
+                raise HTTPException(404, "Group turn not found") from None
+
+        return await asyncio.to_thread(guarded)
 
     def _default_generate_reply(
         owner: str,
@@ -497,38 +520,28 @@ def setup_group_routes(
         tickets remain alive until completion or explicit cancellation.
         """
         cursor = max(0, int(after_seq or 0))
-        sub_queue: Optional[asyncio.Queue[Optional[tuple[int, dict[str, Any]]]]] = None
+        sub_queue: Optional[asyncio.Queue[Optional[int]]] = None
         if not execution.finished:
             sub_queue = asyncio.Queue(maxsize=_EVENT_QUEUE_MAXSIZE)
             execution.subscribers.add(sub_queue)
-        replay = [(seq, ev) for seq, ev in list(execution.events) if seq > cursor]
         try:
-            for seq, ev in replay:
-                if not await asyncio.to_thread(account_generation_is_current, execution.owner, execution.generation):
-                    return
-                cursor = max(cursor, seq)
-                yield f"id: {seq}\ndata: {json.dumps(ev)}\n\n"
-            while sub_queue is not None:
+            while True:
                 try:
-                    item = await asyncio.wait_for(
-                        sub_queue.get(), timeout=DEFAULT_FALLBACK_POLL_MS / 1000
+                    snapshot = await _snapshot(
+                        execution.owner, execution.turn_id, execution.generation,
+                        cursor, execution.claim.job_id,
                     )
-                except asyncio.TimeoutError:
-                    # A quiet producer must not keep a revoked subscriber alive.
-                    if not await asyncio.to_thread(
-                        account_generation_is_current, execution.owner, execution.generation
-                    ):
-                        return
-                    continue
-                if item is None:
-                    break
-                seq, ev = item
-                if seq <= cursor:
-                    continue
-                if not await asyncio.to_thread(account_generation_is_current, execution.owner, execution.generation):
+                except HTTPException:
                     return
-                cursor = seq
-                yield f"id: {seq}\ndata: {json.dumps(ev)}\n\n"
+                for item in snapshot["events"]:
+                    cursor = item["id"]
+                    yield f"id: {cursor}\ndata: {json.dumps(item['data'])}\n\n"
+                if snapshot["finished"] or sub_queue is None:
+                    return
+                try:
+                    await asyncio.wait_for(sub_queue.get(), timeout=DEFAULT_FALLBACK_POLL_MS / 1000)
+                except asyncio.TimeoutError:
+                    pass  # Check revocation even when the producer is idle.
         finally:
             if sub_queue is not None:
                 execution.subscribers.discard(sub_queue)
@@ -635,7 +648,7 @@ def setup_group_routes(
                 revoke_delegated_authority_ticket(ticket)
             execution.tickets.clear()
             turns.pop(turn_key, None)
-            await asyncio.to_thread(interrupt, store, claim, turn_id)
+            await asyncio.to_thread(_interrupt_guarded, execution)
             raise
 
         async def _generate(participant, message):
@@ -671,16 +684,21 @@ def setup_group_routes(
                     if not execution.finished:
                         execution.stop()
                         try:
-                            execution.publish(await asyncio.to_thread(interrupt, store, claim, turn_id))
+                            execution.publish(await asyncio.to_thread(_interrupt_guarded, execution))
                         except ClaimLost:
-                            job = await asyncio.to_thread(store.get, claim.job_id, Caller(owner, CallerKind.APP))
-                            if job and job.finished:
-                                # Forward a remote stop or recovery to local subscribers.
-                                events = await asyncio.to_thread(
-                                    store.events_after, job.id, execution.next_seq, job.caller
-                                )
-                                for _, event in events:
-                                    execution.publish(event)
+                            def terminal_events():
+                                try:
+                                    with account_lifecycle(owner, generation):
+                                        job = store.get(claim.job_id, Caller(owner, CallerKind.APP))
+                                        if job and job.finished:
+                                            return store.events_after(job.id, execution.next_seq, job.caller,
+                                                                      through=job.event_number)
+                                except AccountBusy:
+                                    pass
+                                return []
+
+                            for _, event in await asyncio.to_thread(terminal_events):
+                                execution.publish(event)
                 finally:
                     execution.close_subscribers()
                     turns.pop(turn_key, None)
@@ -758,9 +776,19 @@ def setup_group_routes(
         """Explicitly cancel an active server-owned group turn owned by the caller."""
         owner = _require_owner(request)
         safe_turn_id = _validate_safe_id(turn_id, "turn_id")
-        job = await asyncio.to_thread(_lookup, owner, safe_turn_id, getattr(request.state, "owner_created", None))
-        if not await asyncio.to_thread(store.cancel, job.id, Caller(owner, CallerKind.APP)):
-            raise HTTPException(404, "Active group turn not found")
+        generation = getattr(request.state, "owner_created", None)
+
+        def guarded_cancel():
+            try:
+                with account_lifecycle(owner, generation):
+                    job = _lookup(owner, safe_turn_id, generation)
+                    if not store.cancel(job.id, Caller(owner, CallerKind.APP)):
+                        raise HTTPException(404, "Active group turn not found")
+                    return job
+            except AccountBusy:
+                raise HTTPException(404, "Active group turn not found") from None
+
+        job = await asyncio.to_thread(guarded_cancel)
         execution = turns.get((owner, safe_turn_id))
         if execution and execution.claim.job_id == job.id:
             execution.stop()

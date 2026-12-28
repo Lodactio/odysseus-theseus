@@ -53,11 +53,12 @@ assert start_turn(store, "alice", None, "lost", "a") is None
         store.finish(lost, RunPhase.SUCCEEDED, final_event={"event": "round_completed"})
 
 
-def test_remote_stop_and_stale_approval_never_restore_authority(job_database, monkeypatch):
+def test_remote_stop_and_stale_approval_never_restore_authority(job_database, tmp_path, monkeypatch):
     from core import auth
 
     class Manager:
         generation = 1.0
+        auth_path = str(tmp_path / "auth.json")
 
         def get_user_created_stamp(self, owner):
             return self.generation
@@ -322,6 +323,48 @@ def test_delete_tombstone_before_snapshot_refuses_events(job_database, tmp_path,
             worker.join(10)
         assert not worker.is_alive()
         assert result["finished"] is True
+
+
+@pytest.mark.asyncio
+async def test_cancelled_snapshot_waiter_does_not_release_worker_lifecycle(job_database, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from core import auth
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    manager = auth.AuthManager(str(tmp_path / "auth.json"))
+    assert manager.setup("admin", "AdminPass12345!")
+    assert manager.create_user("alice", "AlicePass12345!")
+    generation = manager.get_user_created_stamp("alice")
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    store = JobStore()
+    claim = start_turn(store, "alice", generation, "cancelled-waiter", "once")
+    store.renew(claim, events=[{"event": "participant_completed"}])
+    entered, release = threading.Event(), threading.Event()
+    original = JobStore.events_after
+
+    def paused_read(self, job_id, number, caller, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return original(self, job_id, number, caller, **kwargs)
+
+    monkeypatch.setattr(JobStore, "events_after", paused_read)
+    router = setup_group_routes()
+    endpoint = next(route.endpoint for route in router.routes if route.path == f"{BASE}/{{turn_id}}/resume")
+    request = SimpleNamespace(state=SimpleNamespace(current_user="alice", owner_created=generation))
+    waiting = asyncio.create_task(endpoint(request=request, turn_id="cancelled-waiter", last_event_id=0))
+    deletion = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        deletion = asyncio.create_task(asyncio.to_thread(manager.delete_user, "alice", "admin"))
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(asyncio.shield(deletion), timeout=0.5)
+    finally:
+        release.set()
+        if deletion:
+            assert await asyncio.wait_for(deletion, timeout=10)
 
 
 def test_idle_initial_subscription_ends_after_account_deletion(job_database, tmp_path, monkeypatch):
