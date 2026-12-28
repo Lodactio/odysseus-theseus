@@ -2378,15 +2378,16 @@ def _parse_anthropic_response(data: dict) -> str:
 
 
 _SERVER_INJECTED_DELIMITER = re.compile(r"<\s*/?\s*server\s+injected(?=[\s/>])", re.IGNORECASE)
+_SERVER_TASK_DELIMITER = re.compile(r"<\s*/?\s*server\s+task\s+input(?=[\s/>])", re.IGNORECASE)
 
 
-def _has_server_injected_delimiter(value) -> bool:
+def _has_reserved_delimiter(value, pattern) -> bool:
     if isinstance(value, str):
-        return bool(_SERVER_INJECTED_DELIMITER.search(value))
+        return bool(pattern.search(value))
     if isinstance(value, dict):
-        return any(_has_server_injected_delimiter(item) for item in value.values())
+        return any(_has_reserved_delimiter(item, pattern) for item in value.values())
     if isinstance(value, (list, tuple)):
-        return any(_has_server_injected_delimiter(item) for item in value)
+        return any(_has_reserved_delimiter(item, pattern) for item in value)
     return False
 
 
@@ -2397,11 +2398,12 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
     if any(not isinstance(message, dict) for message in messages):
         raise ProviderSerializationError("invalid message: expected a mapping")
     for message in messages:
-        if message.get("role") in ("user", "assistant", "tool") and any(
-            _has_server_injected_delimiter(message.get(key))
-            for key in ("content", "tool_calls", "function_call")
-        ):
-            raise ProviderSerializationError("reserved Server Injected delimiter in authored or tool content")
+        if message.get("role") in ("user", "assistant", "tool"):
+            for pattern, label in ((_SERVER_INJECTED_DELIMITER, "Server Injected"),
+                                   (_SERVER_TASK_DELIMITER, "Server Task Input")):
+                if any(_has_reserved_delimiter(message.get(key), pattern)
+                       for key in ("content", "tool_calls", "function_call")):
+                    raise ProviderSerializationError(f"reserved {label} delimiter in authored or tool content")
     result = [dict(message) for message in messages]
     auxiliary_tasks = set()
     for index, message in enumerate(result):
@@ -2469,6 +2471,9 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
             anchor = previous
         else:
             raise ProviderSerializationError("server context has no conversational anchor")
+        start, end = sorted((index, anchor))
+        if any(result[i].get("role") in ("system", "developer") for i in range(start + 1, end)):
+            raise ProviderSerializationError("server context crosses control message order")
         source = escape(metadata["source"], quote=True)
         content = context.get("content")
         opening = f'<Server Injected source="{source}">\n'
