@@ -130,6 +130,45 @@ def test_resume_snapshot_does_not_skip_event_written_after_head_read(job_databas
         assert [item["id"] for item in second["events"]] == [2]
 
 
+def test_deleted_and_recreated_account_cannot_read_old_group_events(job_database, tmp_path, monkeypatch):
+    """Exercise real account deletion and recreation, not just a fake stamp."""
+    from core import auth
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    manager = auth.AuthManager(str(tmp_path / "auth.json"))
+    assert manager.setup("admin", "AdminPass12345!")
+    assert manager.create_user("alice", "AlicePass12345!")
+    generation = manager.get_user_created_stamp("alice")
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    store = JobStore()
+    claim = start_turn(store, "alice", generation, "old-account", "once")
+    store.renew(claim, events=[{"event": "participant_completed", "message": "private"}])
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def attach(request, call_next):
+        request.state.current_user = "alice"
+        request.state.owner_created = float(request.headers["generation"])
+        return await call_next(request)
+
+    app.include_router(setup_group_routes())
+    with TestClient(app) as client:
+        old = {"generation": str(generation)}
+        assert client.get(f"{BASE}/old-account/resume", headers=old).status_code == 200
+        assert manager.delete_user("alice", "admin")
+        assert client.get(f"{BASE}/old-account/resume", headers=old).status_code == 404
+        assert manager.finish_delete_user("alice")
+        assert manager.create_user("alice", "NewAlicePass12345!")
+        replacement = manager.get_user_created_stamp("alice")
+        assert replacement != generation
+        for stamp in (generation, replacement):
+            headers = {"generation": str(stamp)}
+            for suffix in ("resume", "stream"):
+                response = client.get(f"{BASE}/old-account/{suffix}", headers=headers)
+                assert response.status_code == 404
+                assert "private" not in response.text
+
+
 def test_active_duplicate_reattaches_without_dispatching_twice(job_database, monkeypatch):
     import routes.group_routes as routes
 
