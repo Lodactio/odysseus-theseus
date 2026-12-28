@@ -936,16 +936,24 @@ def to_http_exception(exc: Exception) -> HTTPException:
 def build_responses_input(messages: list[dict]) -> list[dict]:
     input_items: list[dict] = []
     for msg in messages or []:
-        role = msg.get("role") or "user"
+        role = msg.get("role")
         if role in {"tool", "server_context"} or msg.get("tool_calls"):
             raise ValueError("Responses transport cannot faithfully serialize native tool history or unattached server context")
+        if role not in {"system", "developer", "user", "assistant"}:
+            raise ValueError("Responses transport requires a supported explicit role")
         content = msg.get("content")
-        if isinstance(content, list):
-            if any(isinstance(part, dict) and part.get("type") != "text" for part in content):
-                raise ValueError("Responses transport cannot faithfully serialize multimodal content")
-            text = "\n".join(str(part.get("text") or part.get("content") or "") for part in content if isinstance(part, dict))
-        else:
-            text = "" if content is None else str(content)
         input_type = "output_text" if role == "assistant" else "input_text"
-        input_items.append({"role": role, "content": [{"type": input_type, "text": text}]})
+        if isinstance(content, list):
+            if any(not isinstance(part, dict) for part in content):
+                raise ValueError("Responses transport cannot faithfully serialize this content block")
+            if any(part.get("type") != "text" for part in content):
+                raise ValueError("Responses transport cannot faithfully serialize multimodal content")
+            if any(not isinstance(part.get("text"), str) for part in content):
+                raise ValueError("Responses transport requires text content blocks")
+            blocks = [{"type": input_type, "text": part["text"]} for part in content]
+        elif isinstance(content, str):
+            blocks = [{"type": input_type, "text": content}]
+        else:
+            raise ValueError("Responses transport requires textual content")
+        input_items.append({"role": role, "content": blocks})
     return input_items

@@ -5762,22 +5762,18 @@ def provider_request_messages(messages):
 
 
 def provider_wire_messages(messages):
-    """Drop invalid placeholders only at the provider serialization boundary."""
-    from src.llm_core import _attach_server_context
+    """Serialize a disposable request while retaining real history."""
+    from src.llm_core import _sanitize_llm_messages
 
-    # Drop placeholders before choosing an anchor: a contentless assistant
-    # cannot carry a recovery instruction and is not sent on the wire.
+    # A locally marked empty generation is not a conversation artifact.
+    # An unmarked empty historical turn must not be silently discarded.
     prepared = [item for item in provider_request_messages(messages) if not (
-        item.get('role') == 'assistant'
+        item.get('_transient_empty_model_output') is True
+        and item.get('role') == 'assistant'
         and not item.get('content')
         and not item.get('tool_calls')
     )]
-    cleaned = []
-    for item in _attach_server_context(prepared):
-        item.pop('_harness_control', None)
-        item.pop('metadata', None)
-        cleaned.append(item)
-    return cleaned
+    return _sanitize_llm_messages(prepared)
 
 
 def record_tool_execution(executions, tool_event):
@@ -7303,6 +7299,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     message['reasoning_content'] = round_reasoning
                 if proposed:
                     message['tool_calls'] = protocol_safe_tool_calls(proposed)
+                if not content and not proposed:
+                    message['_transient_empty_model_output'] = True
                 history.append(message)
                 if not proposed:
                     empty_artifact_target = (

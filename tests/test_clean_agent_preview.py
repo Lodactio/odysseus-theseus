@@ -90,7 +90,7 @@ def test_provider_wire_messages_drops_empty_assistant_placeholder():
     from src.clean_agent_preview import provider_wire_messages
 
     history = [
-        {'role': 'assistant', 'content': None},
+        {'role': 'assistant', 'content': None, '_transient_empty_model_output': True},
         {'role': 'user', 'content': 'Completion check: create the artifact.'},
     ]
 
@@ -826,6 +826,7 @@ def test_provider_wire_drops_deepseek_reasoning_only_turn_rejected_by_provider()
         'role': 'assistant',
         'content': None,
         'reasoning_content': 'private provider reasoning token stream',
+        '_transient_empty_model_output': True,
     }]
 
     assert module.provider_wire_messages(messages) == []

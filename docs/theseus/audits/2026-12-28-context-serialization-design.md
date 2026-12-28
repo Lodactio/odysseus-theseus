@@ -23,6 +23,19 @@ Provider post-processing needs an explicit, versionable capability profile selec
 
 ## Current evidence and remaining work
 
+Independent review of `98b68527` found that an authored or tool message
+could imitate the exact server-injection delimiter; context between a native
+call and its result was moved after the result; an empty assistant message
+and some Responses content blocks could be silently dropped; and system
+consolidation could move an in-conversation system message to the front.
+The candidate now reports these shapes as incompatible rather than changing
+their order or content. This includes legitimate quotations of the reserved
+delimiter, which are currently rejected: a future provider profile must
+support an unambiguous representation before those requests can be accepted.
+Delimiter rejection does not prevent semantically similar instructions, and
+authorization remains enforced by software. A subsequent independent review
+of the revised commit is still required.
+
 The implementation under review uses typed source messages and an explicit auxiliary task input, renders tagged context on disposable messages, and rejects unsupported tool or image shapes. The provider, authority and context regression run passed 939 tests; a separate group, continuation and live-context run passed 154 tests. The broader changed-file run had 859 passes and two fallback-routing test failures caused by an internal route marker; both cases passed after the test checked the sanitized provider input. Targeted security, search and verifier tests passed 160 cases. These results use a temporary Python 3.14 environment and do not substitute for independent validation on the final commit or a live Gemma/KoboldCpp comparison. Browser tests requiring Playwright were not run successfully.
 
 Configuration authority and removal of the blanket preamble remain Slice 3; execution receipt and continuation diagnosis remain Slice 4. Relevance and discovery, the owner-scoped inspector, cross-model evaluation, and combined independent validation remain later campaign work. The source audit's native tool-only failure characterization remains a characterization until Slice 4 changes it. No promotion to `dev` is implied.

@@ -1868,6 +1868,17 @@ CHATGPT_FORBIDDEN_PAYLOAD_KEYS = frozenset({
 })
 
 
+def _require_prefix_system_messages(messages):
+    """Reject a system update that consolidation would move across a turn."""
+    seen_conversation = False
+    for message in messages or []:
+        if message.get("role") == "system":
+            if seen_conversation:
+                raise ValueError("system message order cannot be preserved by this transport")
+        else:
+            seen_conversation = True
+
+
 def _build_chatgpt_responses_payload(
     model: str,
     messages: List[Dict],
@@ -1887,6 +1898,7 @@ def _build_chatgpt_responses_payload(
     """
     from src.chatgpt_subscription import build_responses_input
 
+    _require_prefix_system_messages(messages)
     del tools, _ignored
     conversation = [msg for msg in (messages or []) if (msg.get("role") or "") != "system"]
     payload: Dict = {
@@ -2162,6 +2174,7 @@ def _convert_openai_content_to_anthropic(content):
 
 def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=False, tools=None):
     """Convert OpenAI-style messages to Anthropic format."""
+    _require_prefix_system_messages(messages)
     system_parts = []
     chat_messages = []
     for m in messages:
@@ -2350,12 +2363,31 @@ def _parse_anthropic_response(data: dict) -> str:
     )
 
 
+_SERVER_INJECTED_DELIMITER = re.compile(r"<\s*/?\s*server\s+injected(?=[\s/>])", re.IGNORECASE)
+
+
+def _has_server_injected_delimiter(value) -> bool:
+    if isinstance(value, str):
+        return bool(_SERVER_INJECTED_DELIMITER.search(value))
+    if isinstance(value, dict):
+        return any(_has_server_injected_delimiter(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_server_injected_delimiter(item) for item in value)
+    return False
+
+
 def _attach_server_context(messages: List[Dict]) -> List[Dict]:
     """Serialize typed context at its causal anchor without changing inputs."""
     from html import escape
 
     if any(not isinstance(message, dict) for message in messages):
         raise ValueError("invalid message: expected a mapping")
+    for message in messages:
+        if message.get("role") in ("user", "assistant", "tool") and any(
+            _has_server_injected_delimiter(message.get(key))
+            for key in ("content", "tool_calls", "function_call")
+        ):
+            raise ValueError("reserved Server Injected delimiter in authored or tool content")
     result = [dict(message) for message in messages]
     for message in result:
         if message.get("role") != "server_task":
@@ -2389,7 +2421,7 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
             anchor = previous
         elif (previous is not None and result[previous].get("tool_calls")
               and following is not None and result[following].get("role") == "tool"):
-            anchor = following
+            raise ValueError("server context between tool call and result cannot preserve causal order")
         elif previous is not None and following is not None and result[following].get("role") == "user":
             anchor = following
         elif previous is not None and result[previous].get("role") in ("user", "assistant"):
@@ -2450,7 +2482,9 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
     """
     allowed = {"role", "content", "name", "tool_call_id", "tool_calls", "function_call", "reasoning_content"}
     cleaned = []
-    for msg in _attach_server_context(messages or []):
+    serialized = _attach_server_context(messages or [])
+    _require_prefix_system_messages(serialized)
+    for msg in serialized:
         if not isinstance(msg, dict):
             continue
         item = {k: v for k, v in msg.items() if k in allowed and v is not None}
@@ -2465,6 +2499,8 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
                 item["content"] = None
             if "content" in item or item.get("tool_calls"):
                 cleaned.append(item)
+            else:
+                raise ValueError("empty assistant message cannot be serialized faithfully")
         elif role == "tool":
             if "content" in item and "tool_call_id" in item:
                 cleaned.append(item)

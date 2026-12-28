@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 
+import pytest
+
 from src.clean_agent_preview import provider_request_messages, provider_wire_messages
 from src.prompt_security import untrusted_context_message
 
@@ -29,6 +31,12 @@ def test_recovery_instruction_stays_server_owned_until_wire_serialization():
 def test_unflagged_user_turn_remains_genuine():
     history = [{"role": "user", "content": "What should I do?"}]
     assert provider_wire_messages(provider_request_messages(history)) == history
+
+
+def test_preview_does_not_discard_unmarked_empty_assistant_history():
+    history = [{"role": "user", "content": "Hello"}, {"role": "assistant", "content": None}]
+    with pytest.raises(ValueError, match="empty assistant"):
+        provider_wire_messages(history)
 
 
 def test_preview_retains_context_provenance_before_serializing():
