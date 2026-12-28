@@ -232,6 +232,80 @@ print('done', flush=True)
         reader.join(timeout=5)
 
 
+def test_multiprocess_http_delete_waits_for_protected_snapshot_and_purges(job_database, tmp_path, monkeypatch):
+    """The routed SQL purge and protected read share a process-wide fence."""
+    from core import auth
+    from core.account_lifecycle import owner_lifecycle
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    path = str(tmp_path / "auth.json")
+    manager = auth.AuthManager(path)
+    assert manager.setup("admin", "AdminPass12345!")
+    assert manager.create_user("alice", "AlicePass12345!")
+    token = manager.create_session_trusted("admin")
+    generation = manager.get_user_created_stamp("alice")
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    store = JobStore()
+    claim = start_turn(store, "alice", generation, "process-http-delete", "once")
+    store.renew(claim, events=[{"event": "participant_completed", "message": "private"}])
+    code = """
+import sys
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from core import auth
+import core.notes_sharing
+import routes.auth_routes as routes
+manager = auth.AuthManager(sys.argv[1])
+auth.get_auth_manager = lambda: manager
+routes._purge_owned_user_data_non_sql = lambda *args, **kwargs: []
+core.notes_sharing.purge_notes_owned_by = lambda *args, **kwargs: {}
+app = FastAPI()
+app.state.auth_manager = manager
+app.include_router(routes.setup_auth_routes(manager))
+with TestClient(app) as client:
+    client.cookies.set(routes.SESSION_COOKIE, sys.stdin.readline().strip())
+    print('ready', flush=True)
+    sys.stdin.readline()
+    print('deleting', flush=True)
+    response = client.request('DELETE', '/api/auth/users', json={'username': 'alice'})
+    assert response.status_code == 200, (response.status_code, response.text)
+    print('done', flush=True)
+"""
+    proc = subprocess.Popen(
+        [sys.executable, "-u", "-c", code, path], stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, "DATABASE_URL": f"sqlite:///{tmp_path / 'jobs.db'}"},
+    )
+    lines = queue.Queue()
+    reader = threading.Thread(target=lambda: [lines.put(line.strip()) for line in proc.stdout], daemon=True)
+    reader.start()
+    try:
+        proc.stdin.write(token + "\n")
+        proc.stdin.flush()
+        assert lines.get(timeout=15) == "ready"
+        with owner_lifecycle(path, "alice"):
+            proc.stdin.write("go\n")
+            proc.stdin.flush()
+            assert lines.get(timeout=5) == "deleting"
+            with pytest.raises(queue.Empty):
+                lines.get(timeout=0.3)
+            assert store.events_after(claim.job_id, 0, ALICE)[0][1]["message"] == "private"
+        assert lines.get(timeout=15) == "done"
+        assert proc.wait(timeout=10) == 0
+        with job_database() as db:
+            assert db.get(ExecutionJob, claim.job_id) is None
+        assert manager.create_user("alice", "NewAlicePass12345!")
+        assert manager.get_user_created_stamp("alice") != generation
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream:
+                stream.close()
+        reader.join(timeout=5)
+
+
 def test_http_account_deletion_purges_group_jobs(job_database, tmp_path, monkeypatch):
     """The actual account route removes group jobs and their events from SQL."""
     from core import auth
