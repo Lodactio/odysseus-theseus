@@ -10,6 +10,15 @@ the final authored question asks which classifier broke. Temperature 0, seed 42
 and a 512-token limit were requested. The script prints a simple stopped-response
 keyword observation, never the model's potentially private reasoning.
 
+For a new comparison, run `scripts/evaluate_c1_followup.py --strict-answer`
+with an isolated model endpoint supplied through `--url` and the served model
+through `--model`. This mode adds the same one-word instruction immediately
+after each fixture's authored question. It reports `correct_choice` only when a
+stopped reply selects amber with no other answer text. An answer that says
+blue broke and mentions amber fails this check. The original mode is retained
+to reproduce the historical measurements below. The strict format is a separate
+closed-answer case and still does not measure tool use or general answer quality.
+
 On 2026-12-28, KoboldCpp `koboldcpp/gemma-4-26B-A4B-APEX-I-Compact` produced:
 
 | Case | Roles (including inserted synthetic test history) | U+2063 | Finish | Input / output tokens | Time |
