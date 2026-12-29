@@ -291,6 +291,7 @@
       "simple_research_mode": false
     },
     "malformed_json_raw_fallback": {
+      "raw_reply": "Sorry, I cannot return JSON, here is raw text: Widget Pro may cost 20 credits.",
       "finding_returned": {
         "url": "https://malformed.invalid/plans/pro",
         "title": "Malformed",

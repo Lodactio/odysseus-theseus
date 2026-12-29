@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from unittest.mock import patch
 
 import src.deep_research as dr
 from services.search import query as search_query
+from src.browser_identity import page_unavailable
 from src.research_navigator import ResearchPage, assess_source
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "deep_research" / "baseline_observed_failures.json"
@@ -24,6 +26,15 @@ FIXED_DATE_PREAMBLE = (
     "When a search query needs a year or refers to 'latest'/'current'/"
     "'this year', use 2026 or relative wording — never a "
     "year inferred from training data.\n\n"
+)
+_URL_RE = re.compile(r"https?://[^\s\"'\]\)]+")
+_ALLOWED_SYNTHETIC_HOSTS = (
+    "vendor.invalid",
+    "docs.vendor.invalid",
+    "other-region.invalid",
+    "malformed.invalid",
+    "blocked.invalid",
+    "agency.gov",
 )
 
 
@@ -83,19 +94,23 @@ class _CapturingResearcher(dr.DeepResearcher):
 
 
 def test_baseline_fixture_provenance_and_sanitization():
-    fixture = _load_fixture()
+    raw = FIXTURE_PATH.read_text(encoding="utf-8")
+    fixture = json.loads(raw)
     assert fixture["schema"] == "theseus.deep_research.baseline_fixture.v1"
     prov = fixture["provenance"]
     assert prov["source_revision"] == "b2f4074116c96528e0417e41b95335bf30b54ed7"
     assert prov["live_inference"] is False
     assert prov["live_web"] is False
-    assert all(url.endswith(".invalid") or ".invalid/" in url or ".gov/" in url for url in (
-        fixture["inputs"]["vendor_url"],
-        fixture["inputs"]["out_of_region_url"],
-        fixture["inputs"]["out_of_region_image"],
-        fixture["inputs"]["malformed_url"],
-        fixture["inputs"]["blocked_url"],
-    ))
+
+    # Every concrete URL anywhere in the fixture must use an approved synthetic host
+    # (ignoring the literal prompt placeholder "https://...").
+    urls = _URL_RE.findall(raw)
+    assert urls
+    for url in urls:
+        host = url.split("://", 1)[1].split("/", 1)[0].rstrip("\\")
+        if host == "...":
+            continue
+        assert host in _ALLOWED_SYNTHETIC_HOSTS, f"unexpected fixture host: {host} in {url}"
 
 
 def test_baseline_stage_renders_and_untrusted_framing_match_fixture():
@@ -120,8 +135,19 @@ def test_baseline_stage_renders_and_untrusted_framing_match_fixture():
     researcher.navigator.fetch = fake_fetch
     researcher.navigator.browser_read = fake_browser
 
+    def _isolated_setting(key, default=None):
+        return {
+            "research_action_planning": True,
+            "quick_llm_timeout_seconds": 30,
+            "local_llm_timeout_multiplier": 2.0,
+        }.get(key, default)
+
     async def _run():
-        with patch.object(dr, "current_date_context", return_value=FIXED_DATE_PREAMBLE):
+        with (
+            patch.object(dr, "current_date_context", return_value=FIXED_DATE_PREAMBLE),
+            patch("src.settings.get_setting", side_effect=_isolated_setting),
+            patch("src.model_context.is_local_endpoint", return_value=True),
+        ):
             researcher.current_stage = "plan"
             researcher.research_plan = await researcher._create_plan(inputs["question"])
             researcher.current_stage = "classify_category"
@@ -188,8 +214,8 @@ def test_baseline_source_assessment_classifies_direct_vendor_as_secondary():
 def test_baseline_malformed_json_extraction_keeps_raw_text_and_image():
     fixture = _load_fixture()
     inputs = fixture["inputs"]
-    raw_reply = "Sorry, I cannot return JSON, here is raw text: Widget Pro may cost 20 credits."
-    researcher = _CapturingResearcher({"extract": raw_reply})
+    expected = fixture["observed_baseline_failures"]["malformed_json_raw_fallback"]
+    researcher = _CapturingResearcher({"extract": expected["raw_reply"]})
 
     async def fake_fetch(url, timeout=10, max_bytes=None):
         return ResearchPage(
@@ -209,7 +235,6 @@ def test_baseline_malformed_json_extraction_keeps_raw_text_and_image():
     researcher.current_stage = "extract"
     finding = asyncio.run(researcher._fetch_and_extract(inputs["malformed_url"], inputs["question"], "Malformed"))
 
-    expected = fixture["observed_baseline_failures"]["malformed_json_raw_fallback"]
     assert finding is not None
     assert finding["rational"] == expected["rational"]
     assert finding["og_image"] == inputs["out_of_region_image"]
@@ -234,6 +259,14 @@ def test_baseline_failed_fetch_stays_in_analyzed_urls():
     assert finding is None
     assert len(researcher.analyzed_urls) == 1
     assert researcher.analyzed_urls[0]["url"] == inputs["blocked_url"]
+
+
+def test_baseline_browser_fallback_denial_contract():
+    expected = _load_fixture()["observed_baseline_failures"]["browser_fallback_denial"]
+    result = page_unavailable()
+    assert result["failure_kind"] == expected["failure_kind"]
+    assert result["executed"] is expected["executed"]
+    assert result["retryable"] is expected["retryable"]
 
 
 def test_baseline_parser_echo_edge_cases():
