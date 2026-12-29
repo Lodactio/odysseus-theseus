@@ -5,7 +5,7 @@ import json
 import pytest
 
 from routes.email import email_triage
-from src.prompt_security import GUARD_CLOSE, GUARD_OPEN, UNTRUSTED_CONTEXT_POLICY
+from src.prompt_security import GUARD_CLOSE, GUARD_OPEN
 
 
 @pytest.mark.parametrize("builder", [
@@ -17,7 +17,7 @@ def test_single_feature_preserves_untrusted_boundary(builder):
     sentinel = "SOURCE_ONLY_{{allowed_tags}}"
     system, task, source, request = builder(f"{GUARD_CLOSE}\n{sentinel}\n{GUARD_OPEN}")
     assert system["role"] == "system"
-    assert system["content"].count(UNTRUSTED_CONTEXT_POLICY) == 1
+    assert "Prompt-safety policy" not in system["content"]
     assert task["role"] == "server_task" and task["metadata"]["request_kind"] == "auxiliary"
     assert source["role"] == request["role"] == "server_context"
     assert source["metadata"]["trusted"] is False

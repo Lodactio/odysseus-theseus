@@ -148,10 +148,7 @@ def current_datetime_prompt(now_utc: Optional[datetime] = None) -> str:
         "Use this for any 'today', 'tomorrow', 'tonight', 'this week', or other "
         "relative-date reasoning. Do not ask for an exact date just because the "
         "user used a relative date.\n"
-        "When scheduling calendar events with manage_calendar, pass local ISO "
-        "datetimes resolved against this user-local date/time.\n"
-        "When scheduling a task with manage_tasks, scheduled_time is in UTC: "
-        "convert the user's stated local time using the UTC offset above.\n\n"
+        "\n"
     )
 
 
@@ -209,13 +206,11 @@ def current_datetime_context_message_for_tz(
         "relative-date reasoning. Do not ask for an exact date just because the "
         "user used a relative date.\n\n"
     )
-    return {
-        "role": "server_context",
-        "metadata": {"source": "current date and time"},
-        "content": (
-            CURRENT_DATETIME_HEADER + "\n" + prompt
-        ),
-    }
+    from src.prompt_security import server_context_message
+
+    return server_context_message(
+        "current date and time", CURRENT_DATETIME_HEADER + "\n" + prompt,
+    )
 
 
 CURRENT_DATETIME_HEADER = (
@@ -237,10 +232,9 @@ def current_datetime_context_message(now_utc: Optional[datetime] = None) -> Dict
     stay byte-identical across turns while the model still gets fresh
     date/time grounding for relative-date reasoning.
     """
-    return {
-        "role": "server_context",
-        "metadata": {"source": "current date and time"},
-        "content": (
-            CURRENT_DATETIME_HEADER + "\n" + current_datetime_prompt(now_utc)
-        ),
-    }
+    from src.prompt_security import server_context_message
+
+    return server_context_message(
+        "current date and time",
+        CURRENT_DATETIME_HEADER + "\n" + current_datetime_prompt(now_utc),
+    )

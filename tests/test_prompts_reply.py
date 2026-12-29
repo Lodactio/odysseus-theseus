@@ -3,7 +3,7 @@
 import pytest
 
 from src.mail.contract import agent_caller
-from src.prompt_security import GUARD_CLOSE, UNTRUSTED_CONTEXT_POLICY
+from src.prompt_security import GUARD_CLOSE
 
 
 @pytest.mark.parametrize("retry", [False, True])
@@ -24,7 +24,7 @@ def test_reply_roles_and_style(retry):
     )
     system, *sources, directive, request = messages
     assert system["role"] == "system"
-    assert UNTRUSTED_CONTEXT_POLICY not in system["content"]
+    assert "Prompt-safety policy" not in system["content"]
     assert "<<<REPLY>>>" in system["content"] and "<<<END>>>" in system["content"]
     assert "Hiya" not in system["content"] and "em dash" not in system["content"]
     assert request["role"] == "user" and "metadata" not in request
@@ -83,7 +83,7 @@ async def test_mcp_reply_uses_guarded_source_and_preserves_punctuation(monkeypat
     async def fake_call(candidates, messages, **kwargs):
         system, task, style, incoming, directive = messages
         assert task["metadata"]["request_kind"] == "auxiliary"
-        assert UNTRUSTED_CONTEXT_POLICY not in system["content"]
+        assert "Prompt-safety policy" not in system["content"]
         assert "Custom style" in style["content"] and not style["metadata"]["trusted"]
         assert style["metadata"]["instructional_authority"] == "scoped_writing_style"
         assert style["metadata"]["tool_gate_untrusted"] is True

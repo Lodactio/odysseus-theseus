@@ -4166,7 +4166,7 @@ def test_approval_continuation_cannot_fallback_into_host_shell(monkeypatch):
         workspace=None,
         external_untrusted_context_seen=True,
         capabilities=capabilities_for_action("mcp__email__list_emails", content),
-        request_text="What's my latest email?",
+        request_text="yes",
     )
     grant = tool_approval_store.consume(
         pending.approval_id,
@@ -4189,7 +4189,7 @@ def test_approval_continuation_cannot_fallback_into_host_shell(monkeypatch):
     monkeypatch.setattr(al, "stream_llm_with_fallback", _fake_stream, raising=False)
     events = _types(_collect(al.stream_agent_loop(
         "https://api.openai.com/v1", "gpt-4o",
-        [{"role": "user", "content": "Approved the exact action once."}],
+        [{"role": "user", "content": "yes"}],
         max_rounds=2,
         relevant_tools={"mcp__email__list_emails", "host_shell"},
         owner="admin",

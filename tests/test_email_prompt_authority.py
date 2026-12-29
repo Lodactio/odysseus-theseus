@@ -14,7 +14,6 @@ from src.prompt_security import (
     GUARD_CLOSE,
     GUARD_OPEN,
     UNTRUSTED_CONTEXT_HEADER,
-    UNTRUSTED_CONTEXT_POLICY,
 )
 from tests.helpers.fake_imap_server import FakeImapServer
 from tests.helpers.mail_accounts import serve
@@ -67,10 +66,7 @@ def _assert_untrusted_boundary(
     expected_in_trusted_user: list[str] | None = None,
 ) -> None:
     sys_text = _system_text(messages)
-    if "<<<REPLY>>>" in sys_text:
-        assert UNTRUSTED_CONTEXT_POLICY not in sys_text
-    else:
-        assert UNTRUSTED_CONTEXT_POLICY in sys_text
+    assert "Prompt-safety policy" not in sys_text
     for marker in untrusted_markers + (expected_in_trusted_user or []):
         assert marker not in sys_text, f"Non-system text leaked into system role: {marker!r}"
 

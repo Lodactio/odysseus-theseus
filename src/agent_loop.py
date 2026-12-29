@@ -79,7 +79,13 @@ from src.message_text import (
     message_metadata,
     request_text,
 )
-from src.prompt_security import untrusted_context_message
+from src.prompt_security import (
+    external_untrusted_content,
+    reference_context_content,
+    reference_context_message,
+    server_context_message,
+    untrusted_context_message,
+)
 from src.prompts import render_prompt
 from src.skill_catalog import format_skill_catalog, skill_context_message, skill_procedure_context_message
 from src.prompt_footprint import log_prompt_footprint, prompt_footprint
@@ -4532,7 +4538,11 @@ def _backend_runtime_context_message() -> Optional[Dict[str, Any]]:
         f"backend_capabilities={', '.join(capabilities)}",
         "For local/LAN/network diagnostics, use available shell tools from the agent runtime. Do not hand the user a command list to run themselves.",
     ])
-    return untrusted_context_message("backend runtime context", text)
+    facts = "\n".join(
+        line for line in text.splitlines()
+        if not line.startswith("For local/LAN/network diagnostics")
+    )
+    return server_context_message("backend runtime context", facts)
 
 
 def _workspace_agents_context_message(workspace: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -4572,7 +4582,7 @@ def _workspace_agents_context_message(workspace: Optional[str]) -> Optional[Dict
         blocks.append(f"\nPath: {path}\n---\n{body}\n---")
     if len(blocks) <= 2:
         return None
-    return untrusted_context_message("AGENTS.md", "\n".join(blocks))
+    return reference_context_message("AGENTS.md", "\n".join(blocks))
 
 
 def _expand_browser_mcp_tools(
@@ -13356,7 +13366,7 @@ def _minimal_odysseus_doc_messages(messages: List[Dict], active_document, stream
         else:
             content_for_prompt = content
             content_note = "Content:\n"
-        active_document_message = untrusted_context_message(
+        active_document_message = reference_context_message(
             "active editor document",
             (
                 "Active document:\n"
@@ -14703,7 +14713,7 @@ def _build_system_prompt(
                     _document_style_message["_protected"] = True
                 else:
                     agent_prompt += "\n\n" + render_prompt("documents.no_style")
-        _doc_message = untrusted_context_message(
+        _doc_message = reference_context_message(
             "active editor document",
             doc_ctx,
         )
@@ -14974,7 +14984,7 @@ def _build_system_prompt(
             from src.integrations import get_integrations_prompt
             _integ_prompt = get_integrations_prompt()
             if _integ_prompt:
-                _integ_message = untrusted_context_message(
+                _integ_message = reference_context_message(
                     "integrations",
                     _integ_prompt,
                 )
@@ -15963,6 +15973,11 @@ def _append_tool_results(
                 "result",
                 tool_results[j] if j < len(tool_results) else None,
             )
+            capabilities = capabilities_for_action(tool_name, tool_content)
+            if capabilities.result_integrity is ResultIntegrity.EXTERNAL_UNTRUSTED:
+                result_text = external_untrusted_content(tool_name, result_text)
+            elif capabilities.result_integrity is ResultIntegrity.WORKSPACE_UNTRUSTED:
+                result_text = reference_context_content(tool_name, result_text)
             result_input_digest = result_content_fingerprint(tool_content)
             verified_result = (
                 tool_result_is_successful(result)
@@ -15973,7 +15988,6 @@ def _append_tool_results(
                 "tool_call_id": tc.get("id", f"call_{round_num}_{j}"),
                 "content": result_text,
             }
-            capabilities = capabilities_for_action(tool_name, tool_content)
             should_arm_gate = tool_result_should_arm_gate(
                 tool_name,
                 result,
@@ -16002,7 +16016,7 @@ def _append_tool_results(
             call_images = [block for record_index, block in indexed_images if record_index == j]
             visual_message = None
             if call_images:
-                visual_evidence = untrusted_context_message(
+                visual_evidence = reference_context_message(
                     "tool visual evidence", "Visual evidence returned by tool execution.",
                 )
                 visual_evidence["metadata"].update({
@@ -16066,9 +16080,22 @@ def _append_tool_results(
             )
             for record in tool_result_records
         )
-        result_message = untrusted_context_message(
+        framed_results = []
+        for index, result_text in enumerate(tool_results):
+            record = tool_result_records[index] if index < len(tool_result_records) else {}
+            tool_name = str(record.get("tool_name") or "tool execution result")
+            tool_content = record.get("content", "")
+            integrity = capabilities_for_action(tool_name, tool_content).result_integrity
+            if integrity is ResultIntegrity.EXTERNAL_UNTRUSTED:
+                result_text = external_untrusted_content(tool_name, result_text)
+            elif integrity is ResultIntegrity.WORKSPACE_UNTRUSTED:
+                result_text = reference_context_content(tool_name, result_text)
+            framed_results.append(str(result_text))
+        if not framed_results and tool_output_text:
+            framed_results = [reference_context_content("tool execution results", tool_output_text)]
+        result_message = reference_context_message(
             "tool execution results",
-            tool_output_text,
+            "\n\n".join(framed_results),
             arm_tool_gate=arm_tool_gate,
         )
         # One message carries the whole round here, so it is the note's own
@@ -22213,6 +22240,12 @@ async def stream_agent_loop(
         # even in a brand-new chat. Do not answer from injected context alone.
         _direct_low_signal = False
     if not _contract_allows_early_completion(turn_contract):
+        _direct_low_signal = False
+    if exact_approval is not None:
+        # An approval continuation is a control-plane request to execute the
+        # sealed action before any model round. Its restored query may be a
+        # short/ambiguous phrase, but that must not route it through the
+        # ordinary low-signal chat path and replay the action as a new turn.
         _direct_low_signal = False
     # Tool retrieval uses the latest message by default. It may inherit recent
     # user turns only for explicit continuations ("yes", "do it", "1").

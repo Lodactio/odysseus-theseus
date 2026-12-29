@@ -18,7 +18,7 @@ for mod in [
         sys.modules[mod] = MagicMock()
 
 import src.context_compactor as cc
-from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
+from src.prompt_security import untrusted_context_message
 from src.user_time import current_datetime_context_message
 from src.context_compactor import (
     COMPACT_THRESHOLD,
@@ -484,7 +484,7 @@ class TestTrimOrder:
             ]
         instructions = [
             {"role": "system", "content": "I" * 6000},
-            {"role": "system", "content": UNTRUSTED_CONTEXT_POLICY},
+            {"role": "system", "content": "S" * 512},
         ]
         turn = [current_datetime_context_message(), {"role": "user", "content": question}]
         if placement == "before_history":
@@ -529,7 +529,7 @@ class TestTrimOrder:
     def test_a_request_that_cannot_hold_the_instructions_is_refused(self, window, extra):
         messages = [
             {"role": "system", "content": "I" * 12000},
-            {"role": "system", "content": UNTRUSTED_CONTEXT_POLICY},
+            {"role": "system", "content": "S" * 512},
         ]
         if extra == "history":
             messages += [{"role": "user", "content": "old"}, {"role": "assistant", "content": "a"}]
@@ -546,7 +546,7 @@ class TestTrimOrder:
     def test_instructions_stay_whole_past_the_budget(self, hard_limit):
         messages = [
             {"role": "system", "content": "I" * 9000},
-            {"role": "system", "content": UNTRUSTED_CONTEXT_POLICY},
+            {"role": "system", "content": "S" * 512},
             {"role": "user", "content": "old " * 900},
             {"role": "assistant", "content": "answer " * 900},
             {"role": "user", "content": "long question " * 900},

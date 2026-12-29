@@ -3,7 +3,7 @@
 from collections.abc import Iterable, Mapping
 
 from services.memory.skill_lifecycle import SKILL_STATUS_DRAFT
-from src.prompt_security import untrusted_context_message
+from src.prompt_security import reference_context_message
 from src.prompts import render_prompt
 
 
@@ -33,8 +33,8 @@ def format_skill_catalog(entries: Iterable[Mapping]) -> str:
 def skill_context_message(catalog: str, *, matched: str | None = None) -> dict:
     """Keep distinct source labels for preface dropping and agent tool gates."""
     if matched is None:
-        return untrusted_context_message("available skills index", catalog)
-    return untrusted_context_message("skills", "\n\n".join(filter(None, (catalog, matched))))
+        return reference_context_message("available skills index", catalog)
+    return reference_context_message("skills", "\n\n".join(filter(None, (catalog, matched))))
 
 
 def skill_procedure_context_message(procedure: str) -> dict:

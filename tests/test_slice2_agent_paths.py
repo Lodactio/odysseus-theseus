@@ -279,7 +279,7 @@ def test_current_editor_context_follows_current_user_after_prior_tool_result(mon
 def test_selected_document_style_is_separate_scoped_guidance_with_tool_gate(monkeypatch):
     from src import document_writing_style
     from src.llm_core import _sanitize_llm_messages
-    from src.prompt_security import UNTRUSTED_CONTEXT_HEADER
+    from src.prompt_security import REFERENCE_CONTEXT_HEADER, UNTRUSTED_CONTEXT_HEADER
     from src.tool_capabilities import messages_contain_external_untrusted_context
 
     monkeypatch.setattr(agent_loop, '_build_base_prompt', lambda *args, **kwargs: ('Agent', ''))
@@ -298,7 +298,7 @@ def test_selected_document_style_is_separate_scoped_guidance_with_tool_gate(monk
     assert style['metadata']['instructional_authority'] == 'scoped_writing_style'
     assert style['metadata']['trusted'] is False and style['metadata']['tool_gate_untrusted'] is True
     assert UNTRUSTED_CONTEXT_HEADER not in style['content']
-    assert UNTRUSTED_CONTEXT_HEADER in document['content']
+    assert REFERENCE_CONTEXT_HEADER in document['content']
     assert messages_contain_external_untrusted_context([style])
     wire = _sanitize_llm_messages(built)
     user = next(m for m in wire if m['role'] == 'user')
@@ -364,7 +364,8 @@ def test_native_tool_visual_producer_preserves_call_id_and_evidence_order():
     assert [item["role"] for item in wire] == ["user", "assistant", "tool"]
     assert wire[1]["tool_calls"][0]["id"] == wire[2]["tool_call_id"] == "call_42"
     assert wire[0]["content"] == "Inspect this"
-    assert wire[2]["content"][0]["text"] == "preview follows"
+    assert "Source: inspect_media" in wire[2]["content"][0]["text"]
+    assert "preview follows" in wire[2]["content"][0]["text"]
     assert any(block.get("type") == "image_url" for block in wire[2]["content"])
 
 
@@ -383,7 +384,8 @@ def test_native_batch_visual_evidence_belongs_to_its_own_call():
     wire = _sanitize_llm_messages(messages)
     first, second = [message for message in wire if message.get("role") == "tool"]
     assert first["tool_call_id"] == "first" and "image_url" in str(first["content"])
-    assert second["tool_call_id"] == "second" and second["content"] == "second result"
+    assert second["tool_call_id"] == "second"
+    assert "Source: read_file" in second["content"] and "second result" in second["content"]
 
 
 def test_after_tool_trimming_keeps_request_identity_and_evidence_order():
@@ -447,9 +449,15 @@ def test_real_compactor_keeps_current_request_and_tool_evidence_in_order():
     marked, request = agent_loop._mark_current_request_objective(messages)
     trimmed = trim_for_context(marked, 500, reserve_tokens=0, hard_limit=500)
     agent_loop._require_current_request_objective(trimmed, request, baseline=marked)
-    assert [message["role"] for message in trimmed] == ["user", "assistant", "tool", "server_context"]
-    assert trimmed[0]["content"] == "Now read"
-    assert trimmed[1]["tool_calls"][0]["id"] == trimmed[2]["tool_call_id"] == "call_1"
+    current = next(i for i, message in enumerate(trimmed)
+                   if message.get("role") == "user" and message.get("content") == "Now read")
+    assistant = next(i for i, message in enumerate(trimmed)
+                     if message.get("tool_calls"))
+    tool = next(i for i, message in enumerate(trimmed) if message.get("role") == "tool")
+    context = next(i for i, message in enumerate(trimmed)
+                   if message.get("role") == "server_context")
+    assert current < assistant < tool < context
+    assert trimmed[assistant]["tool_calls"][0]["id"] == trimmed[tool]["tool_call_id"] == "call_1"
 
 
 def test_agent_route_rejects_trim_that_drops_current_native_result(monkeypatch):

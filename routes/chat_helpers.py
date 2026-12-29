@@ -28,7 +28,7 @@ from src.model_context import estimate_tokens, get_context_length
 from src.provider_wait import provider_wait
 from src.agent_runtime.authority import is_internal_tool_request
 from src.auth_helpers import effective_user
-from src.prompt_security import untrusted_context_message
+from src.prompt_security import reference_context_message, untrusted_context_message
 from src.prompt_footprint import log_prompt_footprint
 from src.attachment_refs import attachment_ref, persistable_message_content
 from src.message_text import (
@@ -1279,7 +1279,8 @@ def selected_notes_context_message(selected_notes_context: str, *, arm_tool_gate
     the caller's own private notes do not (`arm_tool_gate=False`). Runs
     started from a note get their note through here too.
     """
-    return untrusted_context_message(
+    constructor = untrusted_context_message if arm_tool_gate else reference_context_message
+    return constructor(
         "Selected notes and todos",
         "The following selected notes and todos are reference context explicitly chosen "
         "by the user. Use them directly when relevant to the user's request. Do not "

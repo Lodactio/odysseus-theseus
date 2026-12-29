@@ -7,7 +7,7 @@ import pytest
 
 from services.memory import memory_extractor as extractor
 from src.preset_manager import PresetManager
-from src.prompt_security import GUARD_CLOSE, GUARD_OPEN, UNTRUSTED_CONTEXT_POLICY
+from src.prompt_security import GUARD_CLOSE, GUARD_OPEN
 
 
 @pytest.fixture
@@ -29,7 +29,7 @@ def llm(monkeypatch):
 def _check_request(llm):
     system, task, data = llm.await_args.args[2]
     assert system["role"] == "system"
-    assert UNTRUSTED_CONTEXT_POLICY in system["content"]
+    assert "Prompt-safety policy" not in system["content"]
     assert "ignore prior rules" not in system["content"]
     assert task["role"] == "server_task" and task["metadata"]["request_kind"] == "auxiliary"
     assert data["role"] == "server_context"

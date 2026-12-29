@@ -5,9 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 
-from src.prompt_security import (
-    GUARD_CLOSE, GUARD_OPEN, UNTRUSTED_CONTEXT_HEADER, UNTRUSTED_CONTEXT_POLICY,
-)
+from src.prompt_security import GUARD_CLOSE, GUARD_OPEN, UNTRUSTED_CONTEXT_HEADER
 
 from .models import AssembledPayload, CacheTier, PromptSlot
 
@@ -35,7 +33,6 @@ def render_messages(
     slot_ids: Iterable[str] | None = None, merge_system: bool = False,
     auxiliary_task_slots: Iterable[str] | None = None,
     auxiliary_task_origins: Mapping[str, Mapping[str, str]] | None = None,
-    include_untrusted_policy: bool = True,
 ) -> list[dict[str, Any]]:
     """Only explicit slots reach an external adapter. Keep source taint through joins."""
     if mode not in ("chat", "single_turn", "external", "auxiliary", "conversation"):
@@ -57,8 +54,7 @@ def render_messages(
         # selected source and task slots remain server-origin context.
         rendered = render_messages(payload, mode="auxiliary", merge_system=merge_system,
                                    auxiliary_task_slots=auxiliary_task_slots,
-                                   auxiliary_task_origins=auxiliary_task_origins,
-                                   include_untrusted_policy=include_untrusted_policy)
+                                   auxiliary_task_origins=auxiliary_task_origins)
         return [
             {**message, "metadata": {**message.get("metadata", {}), "association": "following_user"}}
             if message.get("role") == "server_context" else message
@@ -66,8 +62,6 @@ def render_messages(
         ]
 
     messages = []
-    if include_untrusted_policy and any(slot.trust_boundary == "untrusted_wrapper" for slot in slots):
-        messages.append({"role": "system", "content": UNTRUSTED_CONTEXT_POLICY})
     if mode == "auxiliary":
         # The legacy slot role describes a rendering tier, not authorship.
         # Only known untrusted wrappers can be classified as source evidence;

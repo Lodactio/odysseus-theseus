@@ -9,12 +9,12 @@ from src.email_action_prompts import (
     translation_messages,
     urgency_messages,
 )
-from src.prompt_security import GUARD_CLOSE, GUARD_OPEN, UNTRUSTED_CONTEXT_POLICY
+from src.prompt_security import GUARD_CLOSE, GUARD_OPEN
 
 
 def _assert_guarded(messages, needle, origin="email_message"):
     assert messages[0]["role"] == "system"
-    assert UNTRUSTED_CONTEXT_POLICY in messages[0]["content"]
+    assert "Prompt-safety policy" not in messages[0]["content"]
     matches = [m for m in messages if needle in m["content"]]
     assert len(matches) == 1
     message = matches[0]

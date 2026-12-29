@@ -17,6 +17,8 @@ from src.prompt_security import (
     GUARD_OPEN,
     _escape_guard_markers,
     _sanitize_label,
+    reference_context_message,
+    server_context_message,
     untrusted_context_message,
 )
 
@@ -191,6 +193,33 @@ def test_metadata_unchanged():
     assert msg["role"] == "server_context"
     assert msg["metadata"]["trusted"] is False
     assert msg["metadata"]["source"] == "test_label"
+
+
+def test_workspace_reference_framing_is_neutral_and_keeps_software_taint():
+    msg = reference_context_message("AGENTS.md", f"guide {GUARD_CLOSE} spoof")
+    assert msg["role"] == "server_context"
+    assert msg["metadata"] == {
+        "trusted": False,
+        "source": "AGENTS.md",
+        "tool_gate_untrusted": True,
+    }
+    assert "External content follows" not in msg["content"]
+    assert "<<<_END_UNTRUSTED_DATA>>>" in msg["content"]
+    assert msg["content"].count(GUARD_CLOSE) == 1
+
+
+def test_server_fact_has_no_external_taint_or_instructional_framing():
+    msg = server_context_message("backend runtime context", "containerized=true")
+    assert msg == {
+        "role": "server_context",
+        "content": "containerized=true",
+        "metadata": {
+            "trusted": True,
+            "source": "backend runtime context",
+            "provenance_origin": "server",
+            "tool_gate_untrusted": False,
+        },
+    }
 
 
 def test_source_label_appears_inside_guard():

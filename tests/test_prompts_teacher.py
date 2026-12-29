@@ -6,7 +6,7 @@ import pytest
 
 from scripts.check_prompts import json_examples
 from src import teacher_escalation as teacher
-from src.prompt_security import GUARD_CLOSE, GUARD_OPEN, UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
+from src.prompt_security import GUARD_CLOSE, GUARD_OPEN, untrusted_context_message
 from src.prompts import render_prompt
 
 
@@ -46,7 +46,7 @@ def test_conflicting_outputs_never_reach_approval():
 def _assert_guarded(messages):
     system, task, context = messages
     assert system["role"] == "system"
-    assert UNTRUSTED_CONTEXT_POLICY in system["content"]
+    assert "Prompt-safety policy" not in system["content"]
     assert "hostile" not in system["content"]
     assert task["role"] == "server_task" and task["metadata"]["request_kind"] == "auxiliary"
     assert context["role"] == "server_context"

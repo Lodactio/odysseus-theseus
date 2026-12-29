@@ -272,8 +272,7 @@ def _build_email_reply_messages(
     slots.append(assembler.slot("email.reply_request", guidance=guidance))
     mode = "conversation" if user_hint else "auxiliary"
     messages = render_messages(assembler.assemble(slots), mode=mode, merge_system=True,
-                               auxiliary_task_slots=["email.reply_request"],
-                               include_untrusted_policy=False)
+                               auxiliary_task_slots=["email.reply_request"])
     # These two values come from the caller's selected writing preferences.
     # Keep their existing taint for software tool gates, while rendering them
     # as scoped style guidance instead of instructions to ignore themselves.
