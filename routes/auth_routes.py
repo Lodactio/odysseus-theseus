@@ -832,7 +832,20 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         return {"ok": True, "privileges": auth_manager.get_privileges(username.strip().lower())}
 
     @router.put("/users/{username}/rename")
-    async def rename_user(username: str, body: RenameUserRequest, request: Request):
+    def rename_user(username: str, body: RenameUserRequest, request: Request):
+        from core.account_lifecycle import LifecycleBusy, owner_lifecycle
+        user = _get_current_user(request)
+        if not user or not auth_manager.is_admin(user):
+            raise HTTPException(403, "Admin only")
+        try:
+            # FastAPI runs this synchronous route in its worker pool. The
+            # full migration and rollback share both cross-process locks.
+            with owner_lifecycle(auth_manager.auth_path, username, body.username):
+                return _rename_user_sync(username, body, request)
+        except LifecycleBusy as exc:
+            raise HTTPException(409, "Account lifecycle busy; retry shortly") from exc
+
+    def _rename_user_sync(username: str, body: RenameUserRequest, request: Request):
         user = _get_current_user(request)
         if not user or not auth_manager.is_admin(user):
             raise HTTPException(403, "Admin only")
@@ -851,7 +864,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         if (old_username in (getattr(auth_manager, "users", {}) or {})
                 and hasattr(auth_manager, "is_username_available")):
             try:
-                await asyncio.to_thread(_clear_unused_name, request.app.state, new_username)
+                _clear_unused_name(request.app.state, new_username)
             except Exception as exc:
                 logger.error("Rename aborted: %s", exc)
                 raise HTTPException(500, "Failed to clean up previous account data for the new username; rename aborted")
@@ -1156,6 +1169,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
     @router.delete("/users")
     async def admin_delete_user(body: DeleteUserRequest, request: Request):
         from starlette.concurrency import run_in_threadpool
+        from core.account_lifecycle import LifecycleBusy
         from src.upload_reference_guard import UploadReferenceBusy
 
         # The lifecycle locks are thread-owned. Offload the entire synchronous
@@ -1163,7 +1177,7 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
         # cleanup and finalization, rather than transferring held locks.
         try:
             return await run_in_threadpool(_delete_user_sync, body, request)
-        except UploadReferenceBusy as exc:
+        except (LifecycleBusy, UploadReferenceBusy) as exc:
             raise HTTPException(409, "Account upload writes are in progress; retry deletion") from exc
 
     def _delete_user_sync(body: DeleteUserRequest, request: Request):

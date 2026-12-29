@@ -1,0 +1,3 @@
+# Campaign measures
+
+At promotion or closure, publish what can be measured: owner decisions (each reason and wait), rejected validations out of all validations, acceptance iterations (candidates until one was accepted), setup time (grant to first slice commit), time from grant to accepted integration and to the merge into `dev`, conflicts, defects found after integration, and tokens where reported, with cache reads apart. Identify unavailable measurements. The [dev-thin case study](../validation/2026-12-26-dev-thin-campaign-case-study.md) is a baseline; explain differences in scope before comparing. Report gaps in the rules and open an issue for each missing rule.

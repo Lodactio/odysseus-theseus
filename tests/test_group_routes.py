@@ -288,9 +288,12 @@ async def exercise_route_cancel_and_reuse() -> None:
         blocked.set()
         await stream_task
 
-        # Reusing the exact same turn_id after cancellation must succeed (no 409).
+        # A retry cannot reissue external effects. A fresh group turn can run.
         phase["second"] = True
-        r_reuse = await ac.post("/api/group/turns", json=payload)
+        replay = await ac.post("/api/group/turns", json=payload)
+        assert replay.status_code == 200
+        assert "round_cancelled" in replay.text
+        r_reuse = await ac.post("/api/group/turns", json={**payload, "turn_id": "fresh-turn"})
         assert r_reuse.status_code == 200, r_reuse.text
         assert "round_completed" in r_reuse.text
 

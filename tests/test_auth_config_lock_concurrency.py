@@ -127,6 +127,25 @@ class ContentionCoordinator:
         if contested_user is not None:
             contested = contested_user.strip().lower()
             real_get = mgr._get_user_lifecycle_lock
+            real_deletion_guard = mgr.account_deletion_guard
+            real_rename_guard = mgr.account_rename_guard
+
+            @contextlib.contextmanager
+            def deletion_guard(username):
+                if threading.current_thread() != coord.lead_thread and username.strip().lower() == contested:
+                    coord.contender_at_lock.set()
+                with real_deletion_guard(username):
+                    yield
+
+            @contextlib.contextmanager
+            def rename_guard(old, new):
+                if threading.current_thread() != coord.lead_thread and contested in {old.strip().lower(), new.strip().lower()}:
+                    coord.contender_at_lock.set()
+                with real_rename_guard(old, new):
+                    yield
+
+            mgr.account_deletion_guard = deletion_guard
+            mgr.account_rename_guard = rename_guard
 
             class _LifecycleProxy:
                 def __init__(self, lock):
@@ -164,6 +183,8 @@ class ContentionCoordinator:
         self.mgr._config_lock = self._real_lock
         if self._patched_lifecycle:
             del self.mgr._get_user_lifecycle_lock
+            del self.mgr.account_deletion_guard
+            del self.mgr.account_rename_guard
             self._patched_lifecycle = False
         return True
 
@@ -508,7 +529,7 @@ class TestConcurrentMixedOperations:
         mgr = _fresh_auth_manager(tmp_path)
         mgr.create_user("admin", "adminpw", is_admin=True)
         mgr.create_user("target", "pw")
-        coord = ContentionCoordinator(mgr)
+        coord = ContentionCoordinator(mgr, contested_user="target")
         results = {}
 
         orig_query = _FakeSession.query

@@ -40,6 +40,7 @@ function startMockLLM() {
     slowStreamFinished: false,
     slowTicksEmitted: 0,
     slowStreams: [],
+    completionRequests: 0,
     recentCalls: [],
     _settled: false,
     _closeResolvers: [],
@@ -98,6 +99,7 @@ function startMockLLM() {
         return;
       }
       if (req.url?.startsWith('/v1/chat/completions') && req.method === 'POST') {
+        telemetry.completionRequests += 1;
         let body = '';
         req.on('data', (c) => (body += c));
         req.on('end', () => {
@@ -292,7 +294,10 @@ function startMockLLM() {
                 streamText(`[mock-a] APPROVAL_CONTINUATION_COMPLETE_${tag}`);
               } else {
                 telemetry.recordCall({ model, tag, kind: 'tool_calls', action: 'probe' });
-                streamToolCall(`call-probe-${tag}`, `touch ${probePath} && echo DONE_${tag}`);
+                const portProbe = tag === 'allow1'
+                  ? ` && (echo > /dev/tcp/127.0.0.1/${telemetry.appPort} && touch ${probePath}-reachable || touch ${probePath}-blocked)`
+                  : '';
+                streamToolCall(`call-probe-${tag}`, `touch ${probePath}${portProbe} && echo DONE_${tag}`);
               }
               return;
             }
@@ -503,6 +508,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
   const results = {};
   try {
     const port = await getFreePort();
+    telemetry.appPort = port;
     const baseUrl = `http://127.0.0.1:${port}`;
     ({ proc, logs } = await spawnApp({ authEnabled, port, dataDir: tmpDir, dbPath }));
 
@@ -628,30 +634,36 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       telemetry.slowTicksEmitted < SLOW_MAX_TICKS,
       `${label}: server cancel stream ran to completion (${telemetry.slowTicksEmitted} ticks)`,
     );
-    const serverReuseStatus = await page.evaluate(
-      async ({ baseUrl, sA, turnId }) => {
-        for (let i = 0; i < 12; i++) {
-          const r2 = await fetch(`${baseUrl}/api/group/turns`, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
-              message: 'AFTER_SERVER_CANCEL',
-              turn_id: turnId,
-            }),
-          });
-          if (r2.status === 200) {
-            await r2.text();
-            return 200;
-          }
-          await new Promise((res) => setTimeout(res, 150));
-        }
-        return 0;
-      },
-      { baseUrl, sA, turnId: serverTurnId },
-    );
-    assert.equal(serverReuseStatus, 200);
+    const callsAfterCancel = telemetry.completionRequests;
+    const sameRequest = {
+      participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
+      message: 'SLOW_CANCEL_TEST',
+      turn_id: serverTurnId,
+    };
+    const duplicate = await page.request.post(`${baseUrl}/api/group/turns`, { data: sameRequest });
+    assert.equal(duplicate.status(), 200, `${label}: duplicate POST did not reattach`);
+    assert.ok((await duplicate.text()).includes('round_cancelled'), `${label}: duplicate replay missed cancellation`);
+    const resume = await page.request.get(`${baseUrl}/api/group/turns/${serverTurnId}/resume`);
+    assert.equal(resume.status(), 200, `${label}: duplicate turn could not be resumed`);
+    const resumed = await resume.json();
+    assert.equal(resumed.turn_id, serverTurnId);
+    assert.equal(resumed.status, 'cancelled');
+    assert.equal(resumed.finished, true);
+    assert.equal(telemetry.completionRequests, callsAfterCancel, `${label}: duplicate POST invoked the model`);
+    const changedRequest = {
+      participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
+      message: 'AFTER_SERVER_CANCEL',
+      turn_id: serverTurnId,
+    };
+    const rejectedReuse = await page.request.post(`${baseUrl}/api/group/turns`, { data: changedRequest });
+    assert.equal(rejectedReuse.status(), 409, `${label}: changed input reused a turn ID`);
+    assert.equal(telemetry.completionRequests, callsAfterCancel, `${label}: rejected reuse invoked the model`);
+    const freshRequest = await page.request.post(`${baseUrl}/api/group/turns`, {
+      data: { ...changedRequest, turn_id: `${serverTurnId}-fresh` },
+    });
+    assert.equal(freshRequest.status(), 200, `${label}: new intent was not admitted`);
+    assert.ok((await freshRequest.text()).includes('round_completed'));
+    assert.ok(telemetry.completionRequests > callsAfterCancel, `${label}: new intent never reached the model`);
     results.server_cancel = `PASS (closed=${telemetry.slowStreamClosed}, finished=${telemetry.slowStreamFinished}, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
 
     // 2. Client disconnect continuity & reconnect check (abort fetch WITHOUT calling /cancel).
@@ -1094,8 +1106,16 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
         await allowCard.getByText('APPROVAL_CONTINUATION_COMPLETE_allow1').waitFor({ state: 'visible', timeout: 15000 });
         assert.equal(fs.existsSync(allowProbe), true, `${label}: approved bash command did not create ${allowProbe}`);
       } else {
-        await allowCard.getByText('containment unavailable (app_port)').waitFor({ state: 'visible', timeout: 10000 });
-        assert.equal(fs.existsSync(allowProbe), false, `${label}: uncontained bash should not have executed under AUTH_ENABLED=false`);
+        await page.waitForFunction(() => {
+          const text = document.querySelector('.msg-group .agent-tool-approval')?.textContent || '';
+          return text.includes('containment unavailable (app_port)') || text.includes('APPROVAL_CONTINUATION_COMPLETE_allow1');
+        }, null, { timeout: 15000 });
+        if (fs.existsSync(allowProbe)) {
+          assert.equal(fs.existsSync(`${allowProbe}-blocked`), true, `${label}: execution did not prove app port blocked`);
+          assert.equal(fs.existsSync(`${allowProbe}-reachable`), false, `${label}: contained command reached app port`);
+        } else {
+          assert.ok((await allowCard.textContent()).includes('containment unavailable (app_port)'), `${label}: missing fail-closed result`);
+        }
       }
       assert.equal(await allowBtn.isDisabled(), true, `${label}: Allow once button should be disabled after approve`);
       assert.equal(await allowDenyBtn.isDisabled(), true, `${label}: Deny button should be disabled after approve`);
@@ -1123,7 +1143,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     assert.equal(replayRes.status, 409, `${label}: replaying consumed tool_approval_id must return 409`);
     results.dom_approval_allow_and_replay = authEnabled
       ? 'PASS (Approved., probe_created, continuation_rendered, replay=409)'
-      : 'PASS (Approved., containment_fail_closed=app_port, probe_absent, replay=409)';
+      : 'PASS (Approved., app_port blocked or execution refused, replay=409)';
 
     const grpErr = await page.evaluate(() => window.__grpSendErr);
     assert.equal(grpErr, null, `${label}: groupModule.sendMessage errored: ${grpErr}`);

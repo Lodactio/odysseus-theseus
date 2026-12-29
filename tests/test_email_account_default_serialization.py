@@ -451,9 +451,7 @@ def test_rename_serializes_old_and_new_owner_and_stale_set_default_fails_closed(
     results = {}
 
     def rename_owner():
-        results["rename"] = asyncio.run(
-            rename_user("alice", SimpleNamespace(username="bob"), request)
-        )
+        results["rename"] = rename_user("alice", SimpleNamespace(username="bob"), request)
 
     def select_stale_default():
         try:
