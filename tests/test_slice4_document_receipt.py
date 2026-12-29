@@ -127,6 +127,11 @@ def test_native_document_call_through_agent_uses_the_matching_receipt(job_databa
     monkeypatch.setattr(database, "SessionLocal", job_database)
     monkeypatch.setattr(llm_core, "_http_client", None)
     monkeypatch.setattr(llm_core, "_dead_hosts", {})
+    # Native-tool incompatibility is cached by endpoint URL and model. The
+    # stand-in server may receive an ephemeral port used by an earlier test;
+    # reset this process-global cache so a prior endpoint cannot suppress the
+    # native create_document call in this independent regression.
+    monkeypatch.setattr(agent_loop, "_NATIVE_TOOL_REJECTIONS", {})
     db = job_database()
     db.add(Session(id="chat", name="Chat", endpoint_url="http://example", model="test", owner="alice"))
     db.commit()
