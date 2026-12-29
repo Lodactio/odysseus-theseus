@@ -16,6 +16,9 @@ REFERENCE_CONTEXT_HEADER = "User or workspace reference context follows."
 GUARD_OPEN = "<<<UNTRUSTED_SOURCE_DATA>>>"
 GUARD_CLOSE = "<<<END_UNTRUSTED_SOURCE_DATA>>>"
 
+RESEARCH_SPINOFF_METADATA_KEY = "research_spinoff_from"
+RESEARCH_SPINOFF_SOURCE = "research report"
+
 SERVER_INJECTED_DELIMITER = re.compile(r"<\s*/?\s*server\s+injected(?=[\s/>])", re.IGNORECASE)
 SERVER_TASK_DELIMITER = re.compile(r"<\s*/?\s*server\s+task\s+input(?=[\s/>])", re.IGNORECASE)
 
@@ -151,3 +154,40 @@ def server_context_message(label: str, content: Any) -> Dict[str, Any]:
             "tool_gate_untrusted": False,
         },
     }
+
+
+def is_research_spinoff_message(message: Any) -> bool:
+    """True for a stored Research Discuss primer message (object or dict)."""
+    if isinstance(message, dict):
+        role = message.get("role")
+        metadata = message.get("metadata")
+    else:
+        role = getattr(message, "role", None)
+        metadata = getattr(message, "metadata", None)
+    return (
+        role == "system"
+        and isinstance(metadata, dict)
+        and bool(metadata.get(RESEARCH_SPINOFF_METADATA_KEY))
+    )
+
+
+def research_spinoff_context_message(
+    content: Any,
+    metadata: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
+    """Project a stored Research Discuss primer as untrusted server context.
+
+    Preserves stored metadata such as ``research_spinoff_from`` while enforcing
+    ``role="server_context"``, ``trusted=False``, ``tool_gate_untrusted=True``,
+    ``provenance_origin="external"``, and ``association="following_user"``.
+    """
+    message = untrusted_context_message(
+        RESEARCH_SPINOFF_SOURCE,
+        content,
+        provenance_origin="external",
+        arm_tool_gate=True,
+    )
+    projected_metadata = dict(metadata or {})
+    projected_metadata.update(message["metadata"])
+    message["metadata"] = projected_metadata
+    return context_for_following_user(message)

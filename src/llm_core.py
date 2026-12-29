@@ -35,7 +35,12 @@ from src.flag_values import FALSY_VALUES, TRUTHY_VALUES
 from src.context.recorder import ContextRun, http_hooks
 from src.context.types import LeftOutWhy
 from src.context.errors import ProviderSerializationError
-from src.prompt_security import SERVER_INJECTED_DELIMITER, SERVER_TASK_DELIMITER
+from src.prompt_security import (
+    SERVER_INJECTED_DELIMITER,
+    SERVER_TASK_DELIMITER,
+    is_research_spinoff_message,
+    research_spinoff_context_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -2556,6 +2561,11 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
             item["role"] = "server_context"
             item["metadata"] = context_metadata
             prepared.append(item)
+        elif is_research_spinoff_message(message):
+            # Defense in depth: even if a raw stored Research Discuss primer
+            # bypassed get_context_messages() / conversation(), never emit it
+            # with provider system authority.
+            prepared.append(research_spinoff_context_message(message.get("content"), metadata))
         else:
             prepared.append(message)
     serialized = _attach_server_context(prepared)

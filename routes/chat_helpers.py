@@ -28,7 +28,11 @@ from src.model_context import estimate_tokens, get_context_length
 from src.provider_wait import provider_wait
 from src.agent_runtime.authority import is_internal_tool_request
 from src.auth_helpers import effective_user
-from src.prompt_security import reference_context_message, untrusted_context_message
+from src.prompt_security import (
+    is_research_spinoff_message,
+    reference_context_message,
+    untrusted_context_message,
+)
 from src.prompt_footprint import log_prompt_footprint
 from src.attachment_refs import attachment_ref, persistable_message_content
 from src.message_text import (
@@ -1180,18 +1184,7 @@ def _session_is_research_spinoff(sess) -> bool:
     suppressed for them (the report is the sole knowledge base). Handles both
     ChatMessage objects and plain dicts.
     """
-    for m in getattr(sess, "history", []) or []:
-        role = getattr(m, "role", None)
-        if role is None and isinstance(m, dict):
-            role = m.get("role")
-        if role != "system":
-            continue
-        md = getattr(m, "metadata", None)
-        if md is None and isinstance(m, dict):
-            md = m.get("metadata")
-        if (md or {}).get("research_spinoff_from"):
-            return True
-    return False
+    return any(is_research_spinoff_message(m) for m in getattr(sess, "history", []) or [])
 
 
 # Where per-turn volatile context (recalled memory, retrieved documents, web

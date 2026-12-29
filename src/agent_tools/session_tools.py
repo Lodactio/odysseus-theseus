@@ -9,6 +9,7 @@ function fetches it via get_session_manager() (imported here); _resolve_model an
 AI_CHAT_TIMEOUT are reused from there too.
 """
 import asyncio
+import copy
 import json
 import logging
 import uuid
@@ -473,14 +474,23 @@ async def manage_session(content: str, session_id: Optional[str] = None, owner: 
                 rag=False,
                 owner=owner,
             )
-            # Copy messages
-            history = source.get_context_messages()
+            # Copy from the stored model view (excluding UI slash chatter) so
+            # metadata such as research_spinoff_from and raw roles survive the
+            # fork instead of persisting get_context_messages() projections.
+            from core.models import ChatMessage as InMemoryMsg, compaction_view
+            history = [
+                msg for msg in compaction_view(getattr(source, "history", None))
+                if (getattr(msg, "metadata", None) or {}).get("source") != "slash"
+            ]
             if keep_count > 0:
                 history = history[:keep_count]
-            from core.models import ChatMessage as InMemoryMsg
             new_sess = _session_manager.get_session(new_sid)
             for msg in history:
-                new_sess.add_message(InMemoryMsg(msg["role"], msg["content"]))
+                metadata = getattr(msg, "metadata", None)
+                copied_metadata = copy.deepcopy(metadata) if isinstance(metadata, dict) else None
+                if copied_metadata is not None:
+                    copied_metadata.pop("_db_id", None)
+                new_sess.add_message(InMemoryMsg(msg.role, copy.deepcopy(msg.content), copied_metadata))
             try:
                 from src.event_bus import fire_event
                 fire_event("session_created", owner)

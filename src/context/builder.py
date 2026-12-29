@@ -41,7 +41,7 @@ _SOURCE_NAMES = frozenset({
     "injected research context", "integrations", "internal tool request",
     "mcp tools", "persona memory", "prefetched search context",
     "previous turn source references", "recent tool context",
-    "research context", "retrieved documents", "saved memory",
+    "research context", "research report", "retrieved documents", "saved memory",
     "selected notes and todos", "skills", "tool execution results",
     "tool visual evidence", "web page", "web page fetch failure",
     "web search results", "youtube transcript",
