@@ -2,6 +2,7 @@ import asyncio
 from pathlib import Path
 
 from services.memory.builtin_skills import install_builtin_skills
+from services.memory.skill_format import Skill
 from services.memory.skills import SkillsManager
 from src.tools.system import do_manage_skills
 
@@ -158,16 +159,16 @@ def test_builtin_skill_updates_are_synchronized_without_reinstall_count(tmp_path
     manager = SkillsManager(str(tmp_path))
     install_builtin_skills(manager, [])
     path = tmp_path / "skills" / "media" / "multimodal-evidence" / "SKILL.md"
-    stale = path.read_text(encoding="utf-8").replace(
-        "version: 1.0.1",
-        "version: 0.9.0",
-    ).replace(
-        "Do not search binary office files with plain `grep` or `cat`.",
-        "Use any available command.",
-    )
-    path.write_text(stale, encoding="utf-8")
+    original = path.read_text(encoding="utf-8")
+    current = Skill.from_markdown(original)
+    previous = Skill.from_markdown(original)
+    previous.version = "0.9.0"
+    previous.tags = ["image", "video", "document", "evidence", "ocr"]
+    previous.procedure = ["Use any available command."]
+    path.write_text(previous.to_markdown(), encoding="utf-8")
 
     assert install_builtin_skills(manager, []) == 0
-    refreshed = path.read_text(encoding="utf-8")
-    assert "version: 1.0.1" in refreshed
-    assert "Do not search binary office files with plain `grep` or `cat`." in refreshed
+    refreshed = Skill.from_markdown(path.read_text(encoding="utf-8"))
+    assert (refreshed.version, refreshed.tags, refreshed.procedure) == (
+        current.version, current.tags, current.procedure,
+    )

@@ -1,9 +1,9 @@
 ---
 name: multimodal-evidence
 description: Extract and verify evidence from images, documents, and video without redundant inspection
-version: 1.0.1
+version: 1.0.2
 category: media
-tags: [image, video, document, evidence, ocr]
+tags: [image, video, 'extract document', evidence, ocr]
 status: published
 confidence: 1.0
 source: builtin
