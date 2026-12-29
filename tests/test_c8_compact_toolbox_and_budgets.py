@@ -465,3 +465,36 @@ def test_auxiliary_budgets_and_auto_name_slash_behavior(monkeypatch):
     assert len(captured["messages"][1]["content"]) == 500
     assert captured["kwargs"]["max_tokens"] == 64
     assert captured["kwargs"]["thinking_mode"] == "off"
+
+
+def test_compact_openai_tool_schema_preserves_literal_value_keywords():
+    schema = {
+        "type": "function",
+        "function": {
+            "name": "sample_tool",
+            "description": "Removed metadata.",
+            "parameters": {
+                "type": "object",
+                "title": "Removed schema title",
+                "properties": {
+                    "payload": {
+                        "type": "object",
+                        "description": "Removed prop description.",
+                        "default": {"title": "Default Title", "description": "Default Desc"},
+                        "examples": [{"title": "Ex Title", "description": "Ex Desc"}],
+                        "const": {"title": "Const Title", "description": "Const Desc"},
+                        "enum": [{"title": "A"}, {"description": "B"}],
+                    },
+                },
+            },
+        },
+    }
+    compact = _compact_openai_tool_schema(schema)
+    assert "description" not in compact["function"]
+    assert "title" not in compact["function"]["parameters"]
+    prop = compact["function"]["parameters"]["properties"]["payload"]
+    assert "description" not in prop
+    assert prop["default"] == {"title": "Default Title", "description": "Default Desc"}
+    assert prop["examples"] == [{"title": "Ex Title", "description": "Ex Desc"}]
+    assert prop["const"] == {"title": "Const Title", "description": "Const Desc"}
+    assert prop["enum"] == [{"title": "A"}, {"description": "B"}]

@@ -13,10 +13,12 @@ potentially private reasoning.
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -213,6 +215,15 @@ def _git_status_info() -> dict:
         return {"revision": "unknown", "dirty": None}
 
 
+def _redact_url(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port is not None else host
+    return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+
+
 def run_live_strict_probe(url: str, model: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> dict:
     """Run the opt-in strict closed-answer probe without printing raw model text."""
     baseline = _load_json(BASELINE_FIXTURE)
@@ -251,7 +262,7 @@ def run_live_strict_probe(url: str, model: str, *, timeout: float = DEFAULT_TIME
         "mode": "live_strict_probe",
         "live_probe_executed": True,
         "model": model,
-        "url": url,
+        "url": _redact_url(url),
         **_git_status_info(),
         "strict_probe": results,
         "offline_summary": build_offline_report(),
@@ -284,10 +295,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.offline and (args.url is not None or args.model is not None):
         parser.error("--offline cannot be combined with --url or --model")
-    if bool(args.url) != bool(args.model):
-        parser.error("--url and --model must be supplied together")
-    if args.timeout <= 0:
-        parser.error("--timeout must be positive")
+    if (args.url is not None or args.model is not None) and not (args.url and args.model):
+        parser.error("--url and --model must both be non-empty and supplied together")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("--timeout must be a finite positive number")
     return args
 
 

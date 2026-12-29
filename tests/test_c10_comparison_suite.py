@@ -175,8 +175,12 @@ def test_live_mode_scores_strict_answers_without_leaking_model_content(monkeypat
 @pytest.mark.parametrize("argv", [
     ["--url", "http://127.0.0.1:5001/v1/chat/completions"],
     ["--model", "mock/gemma-test"],
+    ["--url", ""],
+    ["--model", ""],
     ["--offline", "--url", "http://127.0.0.1:5001/v1/chat/completions", "--model", "mock/gemma-test"],
     ["--timeout", "0"],
+    ["--timeout", "nan"],
+    ["--timeout", "inf"],
 ])
 def test_cli_rejects_invalid_flag_combinations(argv):
     proc = subprocess.run(
@@ -187,3 +191,13 @@ def test_cli_rejects_invalid_flag_combinations(argv):
     )
     assert proc.returncode != 0
     assert proc.stderr.strip()
+
+
+def test_redact_url_strips_userinfo_and_query():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("evaluate_c10_suite_redact", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod._redact_url("http://user:secret@127.0.0.1:5001/v1/chat/completions?token=abc#frag") == (
+        "http://127.0.0.1:5001/v1/chat/completions"
+    )

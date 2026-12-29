@@ -4329,14 +4329,25 @@ _SCHEMA_NAME_MAP_KEYS = frozenset({
     "dependentSchemas",
     "dependencies",
 })
+_SCHEMA_LITERAL_VALUE_KEYS = frozenset({
+    "default",
+    "examples",
+    "const",
+    "enum",
+})
 
 
 def _compact_openai_tool_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+    import copy
+
     def scrub(value: Any, *, is_name_map: bool = False) -> Any:
         if isinstance(value, dict):
             out = {}
             for key, child in value.items():
                 if not is_name_map and key in {"description", "title"}:
+                    continue
+                if not is_name_map and key in _SCHEMA_LITERAL_VALUE_KEYS:
+                    out[key] = copy.deepcopy(child)
                     continue
                 child_is_name_map = (
                     not is_name_map
