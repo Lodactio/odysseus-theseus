@@ -215,11 +215,21 @@ _EMAIL_DRAFT_UNSPLIT_CHARS = 3500
 _WEB_TOOL_CONTEXT_LOOKBACK_MESSAGES = 6
 _PRIVATE_BROWSER_CONTEXT_LOOKBACK_MESSAGES = 6
 # Skill injection bounds.
+_SKILL_AUTO_INJECT_DEFAULT = False
 _SKILL_MAX_INJECTED_CAP = 12
 _SKILL_MAX_INJECTED_FALLBACK = 3
 _SKILL_MIN_CONFIDENCE_FALLBACK = 0.85
 _SKILL_RELEVANCE_THRESHOLD = 0.25
 _TOOL_SURFACE_SKILL_MAX_ITEMS = 3
+
+
+def _skill_auto_inject_enabled(prefs: Any) -> bool:
+    """Whether automatic relevance-based skill procedure injection is opted in."""
+    if not isinstance(prefs, dict):
+        return _SKILL_AUTO_INJECT_DEFAULT
+    return bool(prefs.get("skill_auto_inject", _SKILL_AUTO_INJECT_DEFAULT))
+
+
 _TOOL_RETRIEVAL_TOP_K = 8
 # Media, web evidence and artifact recovery bounds.
 _OVERSIZED_SVG_MIN_LINES = 80
@@ -10459,6 +10469,8 @@ def _has_matching_skill_for_turn(
         prefs = _load_prefs(owner) or {}
         if not prefs.get("skills_enabled", True):
             return False
+        if not _skill_auto_inject_enabled(prefs):
+            return False
         max_items = max(0, min(_SKILL_MAX_INJECTED_CAP, int(prefs.get(
             "skill_max_injected",
             get_setting("skill_max_injected", 3),
@@ -14899,6 +14911,7 @@ def _build_system_prompt(
                 except (TypeError, ValueError):
                     _skill_max_injected = _SKILL_MAX_INJECTED_FALLBACK
                 _skill_max_injected = max(0, min(_SKILL_MAX_INJECTED_CAP, _skill_max_injected))
+                _skill_auto_inject = _skill_auto_inject_enabled(_prefs)
                 if relevant_skills is None:
                     relevant_skills = sm.get_relevant_skills(
                         last_user,
@@ -14908,7 +14921,7 @@ def _build_system_prompt(
                         min_confidence=_skill_min_conf,
                         available_toolsets=relevant_tools,
                         published_only=_skill_published_only,
-                    ) if _skill_max_injected > 0 else []
+                    ) if (_skill_auto_inject and _skill_max_injected > 0) else []
                 else:
                     # Explicit client activation chooses which eligible skill
                     # to use; it must not bypass the same audit gate that
@@ -23103,19 +23116,22 @@ async def stream_agent_loop(
             from services.memory.skills import SkillsManager
             from src.constants import DATA_DIR
             _skills_on = not suppress_skills
+            _skill_auto_inject = _SKILL_AUTO_INJECT_DEFAULT
             try:
                 from routes.prefs_routes import _load_for_user as _load_prefs
+                _loaded_prefs = _load_prefs(owner) or {}
                 _skills_on = (not suppress_skills and
-                    (_load_prefs(owner) or {}).get("skills_enabled", True)
+                    _loaded_prefs.get("skills_enabled", True)
                     and getattr(history_session, "skill_injection_enabled", True) is not False
                 )
+                _skill_auto_inject = _skill_auto_inject_enabled(_loaded_prefs)
             except Exception:
                 pass
             _sm = SkillsManager(DATA_DIR)
             _owner_skills = _sm.load(owner=owner) if _skills_on else []
             if _owner_skills:
                 _relevant_tools.add("manage_skills")
-                if _retrieval_query:
+                if _retrieval_query and _skill_auto_inject:
                     # Validate against every known executable tool, not just
                     # TOOL_SECTIONS — code-nav tools (grep/glob/ls) ship as
                     # schemas without a prompt-prose section.
