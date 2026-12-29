@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx
 import jsonschema
 
+from core.models import compaction_view, is_compaction_record
 from src.tls_overrides import llm_tls_options
 from src.context.recorder import http_hooks
 from src.context.errors import ProviderSerializationError
@@ -2138,6 +2139,8 @@ def prior_workspace_path_answer(user_text, history):
     ):
         return ''
     for message in reversed(list(history or ())):
+        if is_compaction_record(message):
+            continue  # A model's words, not a path that was observed.
         content = instruction_text(message).strip()
         for match in re.finditer(r'(?m)^(/workspace(?:/[^\s]*)?)$', content):
             return f'The workspace folder is `{match.group(1)}`.'
@@ -3716,7 +3719,9 @@ def _successful_email_identifiers(history):
             message.get('_agent_injected') == 'context'
             and (message.get('metadata') or {}).get('source') == 'active email reader'
         )
-        if (message.get('role') == 'system' or active_reader) and 'Message UID:' in str(message.get('content') or ''):
+        # A summary is a model's words, not evidence that an ID exists.
+        trusted_text = message.get('role') == 'system' and not is_compaction_record(message)
+        if (trusted_text or active_reader) and 'Message UID:' in str(message.get('content') or ''):
             extracted = _email_identifiers_from_text(message.get('content'))
             known['uid'].update(extracted['uid'])
             known['message_id'].update(extracted['message_id'])
@@ -4222,7 +4227,9 @@ def _rehydrate_recent_image(message, metadata, owner, *, max_images=_MODEL_IMAGE
     handler = get_upload_handler()
     if handler is None:
         return 'no_upload_handler'
-    blocks = [{'type': 'text', 'text': str(message.get('content') or '')}]
+    text = message.get('content') or ''
+    # str() would drop what a pasted turn carries.
+    blocks = [{'type': 'text', 'text': text if isinstance(text, str) else str(text)}]
     used = 0
     for item in attachments[:max_images]:
         if not isinstance(item, dict):
@@ -4288,6 +4295,14 @@ def text_only_clean_trace(messages):
     return cleaned
 
 
+def _turn_request(group):
+    """The request that opens a turn, or None when a summary covers it."""
+    first = group[0]
+    asked = (first.get('role') == 'user' and not first.get('_harness_control')
+             and message_metadata(first).get('trusted') is not False)
+    return first if asked else None
+
+
 def recent_source_reference_context(group):
     """Project observed source references without replaying article bodies."""
     calls = {}
@@ -4302,9 +4317,10 @@ def recent_source_reference_context(group):
                 links[url] = label
     if not links:
         return None
+    request = (_turn_request(group) or {}).get('content')
     return untrusted_context_message(
         'previous turn source references',
-        'Previous request: ' + content_text(group[0].get('content'))[:_PREVIOUS_REQUEST_MAX_CHARS]
+        'Previous request: ' + content_text(request)[:_PREVIOUS_REQUEST_MAX_CHARS]
         + '\nObserved sources (references, not page-content evidence):\n'
         + '\n'.join(list(links.values())[:12]),
     )
@@ -4336,6 +4352,32 @@ def _turn_context(messages):
     return memory, attached
 
 
+class _MarkedText(str):
+    """A pasted turn as the model reads it, carrying what its author typed.
+
+    The model's rows have no metadata, and two turns can read the same, so the
+    typed words travel with the text itself.
+    """
+
+    typed = ''
+
+
+def _with_typed(content, message):
+    """``content`` for the model, marked when ``message`` holds pasted text."""
+    if not message_metadata(message).get(PASTED_KEY):
+        return content
+    if isinstance(content, list):
+        blocks = list(content)
+        for index, block in enumerate(blocks):
+            if isinstance(block, dict) and block.get('type') == 'text':
+                blocks[index] = {**block, 'text': _with_typed(block.get('text') or '', message)}
+                break
+        return blocks
+    marked = _MarkedText(content or '')
+    marked.typed = request_text(message)
+    return marked
+
+
 def conversation(history_session, messages, *, owner=None, diagnostics=None,
                  context_tokens=0, typed_only=False):
     """Retain complete native call/result groups from server-owned turn metadata.
@@ -4343,16 +4385,24 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
     This is the prompt the model reads. With ``typed_only`` it is instead what
     code that picks tools or targets may read: each user turn is only the text
     the user typed, and no added context is included.
+
+    A compacted chat starts at its latest summary, like every other model view
+    of it (``compaction_view``). The summary leads the prompt and is never
+    dropped by the history caps. It is written by a model, so the
+    ``typed_only`` view leaves it out.
     """
     # These are current-turn, owner-scoped memories selected upstream. Do not
     # recover them from old traces: memory may now be disabled or deleted.
     memory_context, attached_context = ([], []) if typed_only else _turn_context(messages)
     groups = []
-    for item in getattr(history_session, 'history', []) or []:
+    summary = None
+    for item in compaction_view(getattr(history_session, 'history', None)):
         role = item.get('role') if isinstance(item, dict) else getattr(item, 'role', None)
         content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
         metadata = item.get('metadata', {}) if isinstance(item, dict) else getattr(item, 'metadata', {})
-        if role == 'user':
+        if role == 'system' and is_compaction_record(item):
+            summary = {'role': 'system', 'content': content, 'metadata': dict(metadata)}
+        elif role == 'user':
             if typed_only:
                 flags = message_metadata(item)
                 if flags.get('trusted') is False or flags.get('tool_gate_untrusted'):
@@ -4362,8 +4412,12 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
             # Never size/trim history with raw base64 image data. The metadata
             # is the durable source and is owner-checked below after whole-turn
             # trimming has selected the retained conversation window.
-            groups.append([{'role': 'user', 'content': _conversation_user_text(content), '_attachment_metadata': metadata or {}}])
-        elif role == 'assistant' and groups:
+            groups.append([{'role': 'user', 'content': _with_typed(_conversation_user_text(content), item),
+                            '_attachment_metadata': metadata or {}}])
+        elif role == 'assistant' and (groups or summary):
+            if not groups:
+                # The summary covers the request, but not this answer to it.
+                groups.append([])
             from src.background_tool_jobs import background_result_context
             groups[-1].extend(background_result_context(metadata))
             saved = (metadata or {}).get('clean_v3_turn')
@@ -4382,15 +4436,16 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
                     groups[-1].append({'role': 'assistant', 'content': content})
             else:
                 groups[-1].append({'role': 'assistant', 'content': content})
+    groups = [group for group in groups if group]
     # A context block is not the request, wherever it sits in the prompt.
     current = next((m for m in reversed(messages) if m.get('role') == 'user'
                     and (m.get('metadata') or {}).get('trusted') is not False), None)
     read = request_text if typed_only else (
         lambda message: _conversation_user_text(message.get('content', '')))
     current_text = read(current) if current else ''
-    if current and (not groups or groups[-1][0].get('content') != current_text or len(groups[-1]) > 1):
+    if current and (not groups or (_turn_request(groups[-1]) or {}).get('content') != current_text or len(groups[-1]) > 1):
         groups.append([{'role': 'user', 'content': current_text if typed_only
-                        else current.get('content', '')}])
+                        else _with_typed(current.get('content', ''), current)}])
     # Preserve a small reference projection before whole-turn trimming can
     # discard a large search result. Never scan older unrelated topics.
     from src.turn_contract import result_reference_followup
@@ -4419,7 +4474,8 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
         answer_text = str(answer)
         if len(answer_text) > _EARLIER_ANSWER_MAX_CHARS:
             answer_text = answer_text[:_EARLIER_ANSWER_MAX_CHARS] + '\n[Earlier answer shortened for context.]'
-        groups[index] = [group[0], {'role': 'assistant', 'content': answer_text}]
+        request = _turn_request(group)
+        groups[index] = [*([request] if request else []), {'role': 'assistant', 'content': answer_text}]
     # Drop whole turns only, never orphan tool results from their native calls.
     # Both caps grow with the model's window from their 128k-token values.
     max_turns = scaled_chars(context_tokens, _HISTORY_MAX_TURNS)
@@ -4446,32 +4502,23 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
             groups[-1][:0] = leading
         else:
             groups.append(leading)
-    return memory_context + [m for group in groups for m in group]
+    # Keep this as a compaction record through context fitting. The provider
+    # boundary converts it to the existing server_context representation.
+    leading = [summary] if summary and not typed_only else []
+    return leading + memory_context + [m for group in groups for m in group]
 
 
-def _first_text(content):
-    """A row's own words: a rehydrated image row adds blocks after them."""
-    if isinstance(content, list):
-        content = next((block.get('text') for block in content
-                        if isinstance(block, dict) and block.get('type') == 'text'), '')
-    return str(content or '').strip()
-
-
-def typed_user_rows(rows, history_session, messages):
-    """``rows`` with pasted text removed from user turns, for the router.
-
-    The model's rows carry no metadata, so marked turns are found by their text.
-    """
-    typed = {}
-    for item in [*(getattr(history_session, 'history', None) or []), *(messages or [])]:
-        if message_metadata(item).get(PASTED_KEY):
-            content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
-            typed[_first_text(_conversation_user_text(content))] = request_text(item)
-    if not typed:
-        return rows
-    return [{**row, 'content': typed[_first_text(row.get('content'))]}
-            if row.get('role') == 'user' and _first_text(row.get('content')) in typed else row
-            for row in rows]
+def typed_user_rows(rows):
+    """``rows`` with pasted text removed from user turns, for the router."""
+    out = []
+    for row in rows:
+        content = row.get('content')
+        if isinstance(content, list):
+            # A rehydrated image row adds blocks after the turn's own words.
+            content = next((block.get('text') for block in content
+                            if isinstance(block, dict) and block.get('type') == 'text'), None)
+        out.append({**row, 'content': content.typed} if isinstance(content, _MarkedText) else row)
+    return out
 
 
 def event(value):
@@ -5134,7 +5181,7 @@ def unbound_lookup_reference(user_text, history, *, supplied_context=False):
     if supplied_context:
         return False
     if sum(m.get('role') == 'user' for m in history) > 1 or any(
-        m.get('role') in {'assistant', 'tool'} for m in history
+        m.get('role') in {'assistant', 'tool'} or is_compaction_record(m) for m in history
     ):
         return False
     return bool(re.fullmatch(
@@ -5754,6 +5801,12 @@ def provider_request_messages(messages):
                 'source': 'harness recovery',
                 'provenance_origin': 'clean_agent_preview',
             }
+        elif is_compaction_record(item):
+            # The later provider_wire_messages() step needs the stored marker
+            # to serialize this derived summary as server context. Keep its
+            # authoritative metadata through this internal projection; the
+            # shared provider serializer strips metadata from the final wire.
+            item['metadata'] = dict(item.get('metadata') or {})
         elif item.get('role') != 'server_context':
             item.pop('metadata', None)
             if carried := carried_metadata(message):
@@ -5766,9 +5819,22 @@ def provider_wire_messages(messages):
     """Serialize a disposable request while retaining real history."""
     from src.llm_core import _sanitize_llm_messages
 
+    summary_context = []
+    for message in messages:
+        item = dict(message)
+        if item.get('role') == 'system' and is_compaction_record(item):
+            metadata = dict(item.get('metadata') or {})
+            metadata.update({
+                'source': 'conversation compaction summary',
+                'association': 'following_user',
+            })
+            item['role'] = 'server_context'
+            item['metadata'] = metadata
+        summary_context.append(item)
+
     # A locally marked empty generation is not a conversation artifact.
     # An unmarked empty historical turn must not be silently discarded.
-    prepared = [item for item in provider_request_messages(messages) if not (
+    prepared = [item for item in provider_request_messages(summary_context) if not (
         item.get('_transient_empty_model_output') is True
         and item.get('role') == 'assistant'
         and not item.get('content')
@@ -6852,7 +6918,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     # Router error/timeout keeps the normal menu this round.
                     from src.tool_schemas import FUNCTION_TOOL_SCHEMAS as _SPEC_SURFACE
                     _drv = spec_driver_pick(
-                        typed_user_rows(history, history_session, messages),
+                        typed_user_rows(history),
                         disabled_tools, direct_user_text)
                     if _drv is not None:
                         _drv_choice = _drv.get('choice')

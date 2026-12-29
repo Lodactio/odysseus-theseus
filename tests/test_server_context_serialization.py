@@ -82,6 +82,37 @@ def test_context_without_conversation_anchor_reports_incompatibility():
         _sanitize_llm_messages([untrusted_context_message("source", "data")])
 
 
+def test_compaction_summary_uses_shared_following_user_context_boundary():
+    messages = [
+        {"role": "system", "content": "base instructions"},
+        {"role": "system", "content": "[Conversation summary — earlier messages were compacted]\nprior facts",
+         "metadata": {"compacted": True}},
+        {"role": "assistant", "content": "retained answer"},
+        {"role": "user", "content": "Continue"},
+    ]
+    original = deepcopy(messages)
+
+    result = _sanitize_llm_messages(messages)
+
+    assert messages == original
+    assert [item["role"] for item in result] == ["system", "assistant", "user"]
+    assert result[0]["content"] == "base instructions"
+    assert result[1]["content"] == "retained answer"
+    assert "Continue" in result[2]["content"]
+    assert "prior facts" in result[2]["content"]
+    assert '<Server Injected source="conversation compaction summary">' in result[2]["content"]
+    assert all("metadata" not in item for item in result)
+
+
+def test_compaction_summary_without_following_user_is_explicitly_incompatible():
+    with pytest.raises(ValueError, match="following-user association"):
+        _sanitize_llm_messages([
+            {"role": "system", "content": "base instructions"},
+            {"role": "system", "content": "prior facts", "metadata": {"compacted": True}},
+            {"role": "assistant", "content": "Answer"},
+        ])
+
+
 def test_adjacent_genuine_user_turns_are_not_combined():
     messages = [{"role": "user", "content": "First"}, {"role": "user", "content": "Second"}]
     assert _sanitize_llm_messages(messages) == messages

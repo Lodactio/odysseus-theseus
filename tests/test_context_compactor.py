@@ -369,10 +369,11 @@ class TestMaybeCompactFourthMessage:
         assert isinstance(compacted_messages, list)
         assert was_compacted is True
         # The summary the model produced is present and a system message.
-        assert any(
-            m.get("role") == "system" and "compact summary text" in (m.get("content") or "")
-            for m in compacted_messages
+        summary = next(
+            m for m in compacted_messages
+            if m.get("role") == "system" and "compact summary text" in (m.get("content") or "")
         )
+        assert summary["metadata"]["compacted"] is True
 
     def test_handles_multimodal_list_content(self):
         messages = self._four_turn_history_with_tool_call()

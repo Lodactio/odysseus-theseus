@@ -1103,6 +1103,10 @@ async def maybe_compact(
     summary_msg = {
         "role": "system",
         "content": f"[Conversation summary — earlier messages were compacted]\n{summary}",
+        # Preserve derived-artifact identity until the shared provider
+        # sanitizer turns this into scoped server context. This summary is an
+        # ephemeral model view; the durable transcript record is built below.
+        "metadata": {"compacted": True},
     }
 
     compacted = system_msgs + [summary_msg] + convo_msgs[:ahead] + kept_request + recent

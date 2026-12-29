@@ -2586,6 +2586,7 @@ def setup_chat_routes(
         # What the composer saw pasted. What is left of the message is what
         # asks for something; the model still receives all of it.
         pasted_ranges = parse_pasted_ranges(form_data.get("pasted_ranges"))
+        pasted_block_ranges = parse_pasted_ranges(form_data.get("pasted_block_ranges"))
         _raw_msg_bound = message if message is not None else (
             body.get("message") if isinstance(body, dict) else None
         )
@@ -2595,7 +2596,7 @@ def setup_chat_routes(
             raise HTTPException(status_code=400, detail="Message exceeds maximum length")
 
         def _request_words():
-            typed = typed_text(message, pasted_ranges)
+            typed = typed_text(message, pasted_ranges, pasted_block_ranges)
             return message if typed is None else typed
 
         request_words = _request_words()
@@ -2907,6 +2908,7 @@ def setup_chat_routes(
             _verify_session_owner(request, session)
             # The message was stripped: move the offsets with it.
             pasted_ranges = shift_pasted_ranges(pasted_ranges, _raw_msg_bound)
+            pasted_block_ranges = shift_pasted_ranges(pasted_block_ranges, _raw_msg_bound)
             request_words = _request_words()
             sess = session_manager.get_session(session)
             session_mode = str(getattr(sess, "thinking_mode", "") or "off").lower()
@@ -3049,7 +3051,7 @@ def setup_chat_routes(
                 # Reuse the sealed interrupted request only for internal context,
                 # retrieval, and policy reconstruction; never persist or display it.
                 message = pending_tool_approval.continuation_query
-                pasted_ranges, request_words = [], message
+                pasted_ranges, pasted_block_ranges, request_words = [], [], message
                 # The sealed server record, not mutable composer state,
                 # restores the original action workspace.
                 workspace = pending_tool_approval.workspace or None
@@ -3263,6 +3265,7 @@ def setup_chat_routes(
             selected_notes_untrusted=selected_notes_untrusted,
             context_notes=context_notes_meta,
             pasted_ranges=pasted_ranges,
+            pasted_block_ranges=pasted_block_ranges,
             preset_id=preset_id,
             att_ids=att_ids,
             use_web=use_web,
@@ -4296,7 +4299,7 @@ def setup_chat_routes(
                 list(context_source)
                 if tool_approval_continuation
                 else _ensure_current_request_is_latest_user(
-                    context_source, message, typed_text(message, pasted_ranges))
+                    context_source, message, typed_text(message, pasted_ranges, pasted_block_ranges))
             )
 
             # Auto-compact notification

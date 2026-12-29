@@ -2438,15 +2438,19 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
             raise ProviderSerializationError("server context requires source provenance")
         previous = next((i for i in reversed(anchors) if i < index), None)
         users = [i for i in anchors if i > index and result[i].get("role") == "user"]
-        following_user = (users[-1] if previous is None else users[0]) if users else None
+        following_user = users[0] if users else None
         following = next((i for i in anchors if i > index), None)
         association = metadata.get("association")
         if association not in (None, "following_user", "previous_tool_result", "auxiliary_task_input"):
             raise ProviderSerializationError("unsupported server context association")
         if association == "following_user":
-            if following is None or following in auxiliary_tasks or result[following].get("role") != "user":
+            if following_user is None or following_user in auxiliary_tasks:
                 raise ProviderSerializationError("server context following-user association cannot be preserved")
-            anchor = following
+            # A compacted summary can precede retained assistant/tool history
+            # before the first uncovered user turn. Keep its association with
+            # that user instead of treating the intervening history as a new
+            # authored turn or rejecting a representable ordering.
+            anchor = following_user
         elif association == "auxiliary_task_input":
             if previous not in auxiliary_tasks:
                 raise ProviderSerializationError("auxiliary task input has no uninterrupted task anchor")
@@ -2524,7 +2528,26 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
     """
     allowed = {"role", "content", "name", "tool_call_id", "tool_calls", "function_call", "reasoning_content"}
     cleaned = []
-    serialized = _attach_server_context(messages or [])
+    prepared = []
+    for message in messages or []:
+        if not isinstance(message, dict):
+            prepared.append(message)
+            continue
+        metadata = message.get("metadata")
+        if message.get("role") == "system" and isinstance(metadata, dict) and metadata.get("compacted") is True:
+            # A compaction record is a derived history artifact, not a provider
+            # system instruction. Convert it at the shared serialization edge
+            # so every live/provider path uses the same scoped association.
+            item = dict(message)
+            context_metadata = dict(metadata)
+            context_metadata["source"] = "conversation compaction summary"
+            context_metadata["association"] = "following_user"
+            item["role"] = "server_context"
+            item["metadata"] = context_metadata
+            prepared.append(item)
+        else:
+            prepared.append(message)
+    serialized = _attach_server_context(prepared)
     for msg in serialized:
         if not isinstance(msg, dict):
             continue
