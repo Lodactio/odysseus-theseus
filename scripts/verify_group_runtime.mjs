@@ -41,6 +41,7 @@ function startMockLLM() {
     slowStreamFinished: false,
     slowTicksEmitted: 0,
     slowStreams: [],
+    completionRequests: 0,
     recentCalls: [],
     _settled: false,
     _closeResolvers: [],
@@ -99,6 +100,7 @@ function startMockLLM() {
         return;
       }
       if (req.url?.startsWith('/v1/chat/completions') && req.method === 'POST') {
+        telemetry.completionRequests += 1;
         let body = '';
         req.on('data', (c) => (body += c));
         req.on('end', () => {
@@ -293,7 +295,10 @@ function startMockLLM() {
                 streamText(`[mock-a] APPROVAL_CONTINUATION_COMPLETE_${tag}`);
               } else {
                 telemetry.recordCall({ model, tag, kind: 'tool_calls', action: 'probe' });
-                streamToolCall(`call-probe-${tag}`, `touch ${probePath} && echo DONE_${tag}`);
+                const portProbe = tag === 'allow1'
+                  ? ` && (echo > /dev/tcp/127.0.0.1/${telemetry.appPort} && touch ${probePath}-reachable || touch ${probePath}-blocked)`
+                  : '';
+                streamToolCall(`call-probe-${tag}`, `touch ${probePath}${portProbe} && echo DONE_${tag}`);
               }
               return;
             }
@@ -504,6 +509,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
   const results = {};
   try {
     const port = await getFreePort();
+    telemetry.appPort = port;
     const baseUrl = `http://127.0.0.1:${port}`;
     localSignIn.writeLocalKey(tmpDir);
     ({ proc, logs } = await spawnApp({ authEnabled, port, dataDir: tmpDir, dbPath }));
@@ -630,30 +636,36 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       telemetry.slowTicksEmitted < SLOW_MAX_TICKS,
       `${label}: server cancel stream ran to completion (${telemetry.slowTicksEmitted} ticks)`,
     );
-    const serverReuseStatus = await page.evaluate(
-      async ({ baseUrl, sA, turnId }) => {
-        for (let i = 0; i < 12; i++) {
-          const r2 = await fetch(`${baseUrl}/api/group/turns`, {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
-              message: 'AFTER_SERVER_CANCEL',
-              turn_id: turnId,
-            }),
-          });
-          if (r2.status === 200) {
-            await r2.text();
-            return 200;
-          }
-          await new Promise((res) => setTimeout(res, 150));
-        }
-        return 0;
-      },
-      { baseUrl, sA, turnId: serverTurnId },
-    );
-    assert.equal(serverReuseStatus, 200);
+    const callsAfterCancel = telemetry.completionRequests;
+    const sameRequest = {
+      participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
+      message: 'SLOW_CANCEL_TEST',
+      turn_id: serverTurnId,
+    };
+    const duplicate = await page.request.post(`${baseUrl}/api/group/turns`, { data: sameRequest });
+    assert.equal(duplicate.status(), 200, `${label}: duplicate POST did not reattach`);
+    assert.ok((await duplicate.text()).includes('round_cancelled'), `${label}: duplicate replay missed cancellation`);
+    const resume = await page.request.get(`${baseUrl}/api/group/turns/${serverTurnId}/resume`);
+    assert.equal(resume.status(), 200, `${label}: duplicate turn could not be resumed`);
+    const resumed = await resume.json();
+    assert.equal(resumed.turn_id, serverTurnId);
+    assert.equal(resumed.status, 'cancelled');
+    assert.equal(resumed.finished, true);
+    assert.equal(telemetry.completionRequests, callsAfterCancel, `${label}: duplicate POST invoked the model`);
+    const changedRequest = {
+      participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
+      message: 'AFTER_SERVER_CANCEL',
+      turn_id: serverTurnId,
+    };
+    const rejectedReuse = await page.request.post(`${baseUrl}/api/group/turns`, { data: changedRequest });
+    assert.equal(rejectedReuse.status(), 409, `${label}: changed input reused a turn ID`);
+    assert.equal(telemetry.completionRequests, callsAfterCancel, `${label}: rejected reuse invoked the model`);
+    const freshRequest = await page.request.post(`${baseUrl}/api/group/turns`, {
+      data: { ...changedRequest, turn_id: `${serverTurnId}-fresh` },
+    });
+    assert.equal(freshRequest.status(), 200, `${label}: new intent was not admitted`);
+    assert.ok((await freshRequest.text()).includes('round_completed'));
+    assert.ok(telemetry.completionRequests > callsAfterCancel, `${label}: new intent never reached the model`);
     results.server_cancel = `PASS (closed=${telemetry.slowStreamClosed}, finished=${telemetry.slowStreamFinished}, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
 
     // 2. Client disconnect continuity & reconnect check (abort fetch WITHOUT calling /cancel).
@@ -1096,8 +1108,16 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
         await allowCard.getByText('APPROVAL_CONTINUATION_COMPLETE_allow1').waitFor({ state: 'visible', timeout: 15000 });
         assert.equal(fs.existsSync(allowProbe), true, `${label}: approved bash command did not create ${allowProbe}`);
       } else {
-        await allowCard.getByText('containment unavailable (app_port)').waitFor({ state: 'visible', timeout: 10000 });
-        assert.equal(fs.existsSync(allowProbe), false, `${label}: uncontained bash should not have executed under AUTH_ENABLED=false`);
+        await page.waitForFunction(() => {
+          const text = document.querySelector('.msg-group .agent-tool-approval')?.textContent || '';
+          return text.includes('containment unavailable (app_port)') || text.includes('APPROVAL_CONTINUATION_COMPLETE_allow1');
+        }, null, { timeout: 15000 });
+        if (fs.existsSync(allowProbe)) {
+          assert.equal(fs.existsSync(`${allowProbe}-blocked`), true, `${label}: execution did not prove app port blocked`);
+          assert.equal(fs.existsSync(`${allowProbe}-reachable`), false, `${label}: contained command reached app port`);
+        } else {
+          assert.ok((await allowCard.textContent()).includes('containment unavailable (app_port)'), `${label}: missing fail-closed result`);
+        }
       }
       assert.equal(await allowBtn.isDisabled(), true, `${label}: Allow once button should be disabled after approve`);
       assert.equal(await allowDenyBtn.isDisabled(), true, `${label}: Deny button should be disabled after approve`);
@@ -1125,7 +1145,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     assert.equal(replayRes.status, 409, `${label}: replaying consumed tool_approval_id must return 409`);
     results.dom_approval_allow_and_replay = authEnabled
       ? 'PASS (Approved., probe_created, continuation_rendered, replay=409)'
-      : 'PASS (Approved., containment_fail_closed=app_port, probe_absent, replay=409)';
+      : 'PASS (Approved., app_port blocked or execution refused, replay=409)';
 
     const grpErr = await page.evaluate(() => window.__grpSendErr);
     assert.equal(grpErr, null, `${label}: groupModule.sendMessage errored: ${grpErr}`);
@@ -1235,12 +1255,12 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       assert.equal(cancelRequests.length, 0, `${label}: C2 page reload must never send POST /cancel: ${cancelRequests.join(', ')}`);
       const c2StreamWait = Date.now();
       while (Date.now() - c2StreamWait < 8000) {
-        const s = telemetry.slowStreams[0];
+        const s = telemetry.slowStreams.find((x) => x.kind === 'continuity');
         if (s && (s.closed || s.finished)) break;
         await new Promise((r) => setTimeout(r, 50));
       }
-      const c2Stream = telemetry.slowStreams[0];
-      assert.ok(c2Stream && c2Stream.kind === 'continuity' && c2Stream.closed === false && c2Stream.finished === true && c2Stream.ticks === CONTINUITY_TICKS,
+      const c2Stream = telemetry.slowStreams.find((x) => x.kind === 'continuity');
+      assert.ok(c2Stream && c2Stream.closed === false && c2Stream.finished === true && c2Stream.ticks === CONTINUITY_TICKS,
         `${label}: C2 continuity stream aborted or incomplete: ${JSON.stringify(c2Stream)}`);
 
       // Wait for the app's own automatic reload reconnect (selectSession -> restoreState -> reconnectTurn)
@@ -1338,6 +1358,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       assert.equal(await c3AllowBtn.isDisabled(), true, `${label}: C3 Allow once button should be disabled`);
       assert.equal(fs.existsSync(detachAprProbe), false, `${label}: C3 denied probe unexpectedly created`);
       assert.equal(cancelRequests.length, 0, `${label}: C3 approval recovery/deny must never send POST /cancel`);
+      await page.evaluate(() => window.__partCAprSend);
       results.client_detach_approval_recovery = 'PASS (cancel_reqs=0, cards=1, Denied., buttons_disabled)';
 
       // C4. Explicit cancelTurn() sends exactly 1 POST /cancel and terminates active inference
@@ -1371,11 +1392,17 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       assert.equal(cancelRequests.length, 1, `${label}: C4 expected exactly 1 POST /cancel, got ${cancelRequests.length}: ${cancelRequests.join(', ')}`);
       const c4Settled = await telemetry.waitForSlowClose(5000);
       assert.equal(c4Settled, true, `${label}: C4 slow stream did not close after cancelTurn()`);
-      const c4Stream = telemetry.slowStreams.find((x) => x.kind === 'cancel');
+      const c4Streams = telemetry.slowStreams.filter((x) => x.kind === 'cancel');
+      const c4Stream = c4Streams[0];
       assert.ok(c4Stream && c4Stream.closed === true && c4Stream.finished === false && c4Stream.ticks < SLOW_MAX_TICKS,
         `${label}: C4 slow stream not terminated cleanly: ${JSON.stringify(c4Stream)}`);
       await page.evaluate(() => window.__partCStopSend);
-      results.client_explicit_cancel = `PASS (cancel_reqs=1, closed=true, finished=false, ticks=${c4Stream.ticks}/${SLOW_MAX_TICKS})`;
+      assert.equal(
+        telemetry.slowStreams.filter((x) => x.kind === 'cancel').length,
+        1,
+        `${label}: C4 follow-on cancel stream started after explicit cancel (#274)`,
+      );
+      results.client_explicit_cancel = `PASS (cancel_reqs=1, streams=1, closed=true, finished=false, ticks=${c4Stream.ticks}/${SLOW_MAX_TICKS})`;
 
       // C5. Direct Group A -> Group B switch & rapid detach during in-flight reconnectTurn()
       cancelRequests.length = 0;
@@ -1462,6 +1489,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
         };
       }, { parentA: c5ParentA });
       assert.equal(rapidDetach.restoredA, true, `${label}: C5 restoreState(A) failed`);
+      assert.equal(rapidDetach.reconnectResult, false, `${label}: C5 aborted reconnectTurn must return false`);
       assert.equal(rapidDetach.isActive, false, `${label}: C5 isActive should be false after detach`);
       assert.equal(rapidDetach.isStreaming, false, `${label}: C5 isStreaming should be false after detach`);
       assert.equal(rapidDetach.domBubbles, 0, `${label}: C5 stale reconnectTurn leaked DOM bubbles after detach`);
@@ -1471,6 +1499,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
 
       const c5FinalReplay = await page.evaluate(async ({ parentA }) => {
         const restored = window.groupModule.restoreState(parentA);
+        if (restored && window._syncGroupIndicator) window._syncGroupIndicator(true);
         const reconnected = restored ? await window.groupModule.reconnectTurn() : false;
         return {
           restored,
@@ -1481,7 +1510,34 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       assert.equal(c5FinalReplay.restored, true, `${label}: C5 final restoreState(A) failed`);
       assert.equal(c5FinalReplay.reconnected, true, `${label}: C5 final reconnectTurn(A) failed`);
       assert.ok(c5FinalReplay.text.includes(`tick-${CONTINUITY_TICKS}`), `${label}: C5 final replay missing tick-${CONTINUITY_TICKS}`);
-      results.client_switch_and_rapid_detach_race = `PASS (cancel_reqs=0, A->B_streaming=false, rapid_detach_bubbles=0, A_active=true, replayed=true)`;
+      await page.evaluate(() => window.__partC5Send);
+
+      // Verify selectSession() to a non-group chat detaches and clears the group indicator at runtime
+      const indicatorAfterSwitch = await page.evaluate(async ({ nonGroupId }) => {
+        if (!window.sessionModule?.selectSession) return { checked: false };
+        await window.sessionModule.selectSession(nonGroupId);
+        const btn = document.getElementById('group-toggle-btn');
+        const chk = document.getElementById('group-toggle');
+        return {
+          checked: true,
+          isActive: window.groupModule.isActive(),
+          hasBtn: Boolean(btn),
+          hasChk: Boolean(chk),
+          btnHidden: btn ? btn.style.display === 'none' : false,
+          btnActive: btn ? btn.classList.contains('active') : true,
+          chkChecked: chk ? chk.checked : true,
+        };
+      }, { nonGroupId: sA });
+      if (indicatorAfterSwitch.checked) {
+        assert.equal(indicatorAfterSwitch.hasBtn, true, `${label}: C5 #group-toggle-btn missing`);
+        assert.equal(indicatorAfterSwitch.hasChk, true, `${label}: C5 #group-toggle missing`);
+        assert.equal(indicatorAfterSwitch.isActive, false, `${label}: C5 selectSession(nonGroup) left group active`);
+        assert.equal(indicatorAfterSwitch.btnHidden, true, `${label}: C5 selectSession(nonGroup) left group-toggle-btn visible`);
+        assert.equal(indicatorAfterSwitch.btnActive, false, `${label}: C5 selectSession(nonGroup) left group-toggle-btn active`);
+        assert.equal(indicatorAfterSwitch.chkChecked, false, `${label}: C5 selectSession(nonGroup) left group-toggle checked`);
+      }
+      assert.equal(cancelRequests.length, 0, `${label}: C5 selectSession(nonGroup) must never send POST /cancel`);
+      results.client_switch_and_rapid_detach_race = `PASS (cancel_reqs=0, A->B_streaming=false, rapid_detach_bubbles=0, A_active=true, replayed=true, indicator_cleared=${indicatorAfterSwitch.checked})`;
     } finally {
       page.off('request', onCancelRequest);
     }

@@ -18,9 +18,9 @@ from src.agent_runtime.authority import (
     AUTHORITY_TICKET_HEADER,
     OperationGrant,
     RequestAuthority,
-    _DELEGATED_TICKETS,
-    _tickets_lock,
+    clear_delegated_authority_tickets,
     consume_delegated_authority_ticket,
+    count_delegated_authority_tickets,
     issue_delegated_authority_ticket,
     request_authority_for_http,
     revoke_delegated_authority_ticket,
@@ -67,8 +67,7 @@ def _grant_authority(owner: str, session_id: str, tools: tuple[str, ...]) -> Req
 
 
 def _clear_tickets() -> None:
-    with _tickets_lock():
-        _DELEGATED_TICKETS.clear()
+    clear_delegated_authority_tickets()
 
 
 def _parse_sse(text: str) -> list[dict]:
@@ -185,8 +184,8 @@ def test_expired_and_revoked_account_tickets_fail_closed():
     origin = _grant_authority("alice", "s1", ("web_search",))
     with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
         ticket = issue_delegated_authority_ticket(origin, target_session_id="s1", ttl_seconds=1.0)
-        # Simulate expiry by advancing clock past TTL.
-        with patch.object(time, "monotonic", return_value=time.monotonic() + 5.0):
+        # Simulate expiry by advancing wall clock past TTL.
+        with patch.object(time, "time", return_value=time.time() + 5.0):
             assert (
                 consume_delegated_authority_ticket(ticket, owner="alice", session_id="s1") is None
             )
@@ -328,7 +327,7 @@ def test_group_turn_streams_tool_events_isolated_per_participant_and_revokes_tic
         )
     assert r.status_code == 200
     events = _parse_sse(r.text)
-    tool_events = [e for e in events if e["event"] in ("tool_start", "tool_output", "approval_required")]
+    tool_events = [e for e in events if e["event"] in ("tool_start", "tool_output", "approval_required", "approval_expired")]
     assert len(tool_events) == 6
     p0_events = [e for e in tool_events if e["participant_id"] == "p0"]
     p1_events = [e for e in tool_events if e["participant_id"] == "p1"]
@@ -415,8 +414,7 @@ def test_group_turn_from_internal_caller_omits_authority_ticket():
     assert r.status_code == 200
     assert len(seen_headers) == 1
     assert AUTHORITY_TICKET_HEADER not in seen_headers[0]
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
+    assert count_delegated_authority_tickets() == 0
 
 
 def test_external_caller_cannot_consume_valid_ticket_header():
@@ -508,8 +506,7 @@ def test_setup_failure_revokes_already_minted_tickets():
         json={"participants": [{"participant_id": "p0", "session_id": "s0"}], "message": "hi"},
     )
     assert r.status_code == 500
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
+    assert count_delegated_authority_tickets() == 0
 
 
 def test_concurrent_ticket_consumption_allows_exactly_one_winner():
@@ -531,28 +528,36 @@ def test_concurrent_ticket_consumption_allows_exactly_one_winner():
     assert winners[0].session_id == "s1"
 
 
-def test_ticket_registry_enforces_max_capacity_and_purges_expired():
+def test_ticket_registry_enforces_max_capacity_and_purges_expired(tmp_path):
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import sessionmaker
     from src.agent_runtime.authority import _MAX_DELEGATED_TICKETS
+    from src.delegated_ticket_store import DelegatedTicketStore
 
+    assert _MAX_DELEGATED_TICKETS == 4096
+    engine = create_engine(f"sqlite:///{tmp_path / 'cap.db'}", connect_args={"check_same_thread": False})
+    store = DelegatedTicketStore(sessionmaker(bind=engine), max_tickets=4)
     origin = _grant_authority("alice", "s1", ("web_search",))
-    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
-        now = time.monotonic()
-        with _tickets_lock():
-            _DELEGATED_TICKETS.clear()
-            for i in range(_MAX_DELEGATED_TICKETS):
-                _DELEGATED_TICKETS[f"active-{i}"] = (origin, "alice", "s1", now + 60.0)
+    try:
+        for _ in range(4):
+            store.issue(origin, owner="alice", session_id="s1", ttl_seconds=60.0)
         with pytest.raises(RuntimeError, match="capacity exceeded"):
-            issue_delegated_authority_ticket(origin, target_session_id="s1")
+            store.issue(origin, owner="alice", session_id="s1", ttl_seconds=60.0)
 
-        # Expired entries are purged before rejecting a new ticket.
-        with _tickets_lock():
-            _DELEGATED_TICKETS.pop("active-0")
-            _DELEGATED_TICKETS["expired-0"] = (origin, "alice", "s1", now - 1.0)
-        minted = issue_delegated_authority_ticket(origin, target_session_id="s1")
+        # Mark one row expired in SQLite; next issue() purges it before checking capacity.
+        with store._transaction() as db:
+            one_hash = db.execute(
+                text("SELECT ticket_hash FROM delegated_authority_tickets LIMIT 1")
+            ).scalar()
+            db.execute(
+                text("UPDATE delegated_authority_tickets SET expires_at_ms = :exp WHERE ticket_hash = :h"),
+                {"exp": int((time.time() - 5.0) * 1000), "h": one_hash},
+            )
+        minted = store.issue(origin, owner="alice", session_id="s1", ttl_seconds=60.0)
         assert minted
-        with _tickets_lock():
-            assert "expired-0" not in _DELEGATED_TICKETS
-            assert len(_DELEGATED_TICKETS) == _MAX_DELEGATED_TICKETS
+        assert store.count() == 4
+    finally:
+        engine.dispose()
 
 
 def test_consumed_authority_detects_mid_turn_account_revocation():
@@ -649,8 +654,7 @@ def test_participant_failure_isolation_and_ticket_cleanup():
     assert len(failed) == 1 and failed[0]["participant_id"] == "p0"
     assert len(completed) == 1 and completed[0]["completed_count"] == 1
     assert completed[0]["failed_count"] == 1
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
+    assert count_delegated_authority_tickets() == 0
 
 
 def test_ordinary_and_delegated_authority_policy_parity():
@@ -1360,7 +1364,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import patch
 import routes.group_routes as gr
-from src.agent_runtime.authority import _DELEGATED_TICKETS, _tickets_lock
+from src.agent_runtime.authority import count_delegated_authority_tickets
 
 async def main():
     q_filled = asyncio.Event()
@@ -1412,8 +1416,7 @@ async def main():
     assert snap["status"] == "completed"
     assert snap["finished"] is True
     assert any(ev["data"].get("event") == "round_completed" for ev in snap["events"])
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
+    assert count_delegated_authority_tickets() == 0
 
     print("OK_EXECUTION_COMPLETED_CLEANLY")
 
@@ -1444,9 +1447,10 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import patch
 from routes.group_routes import GroupParticipantIn, GroupTurnCreate, setup_group_routes
-from src.agent_runtime.authority import _DELEGATED_TICKETS, _tickets_lock
+from src.agent_runtime.authority import clear_delegated_authority_tickets, count_delegated_authority_tickets
 
 async def main():
+    clear_delegated_authority_tickets()
     stream_entered = asyncio.Event()
     reader_stalled = asyncio.Event()
     stream_closed = False
@@ -1536,12 +1540,13 @@ async def main():
         await it.aclose()
         assert reader_cancelled is False
         assert stream_closed is False
-        with _tickets_lock():
-            assert len(_DELEGATED_TICKETS) == 1
+        assert count_delegated_authority_tickets() == 1
 
         # Explicit authorized cancel terminates execution and cleans up all tasks & tickets.
         await cancel_ep(request=req_obj, turn_id="grp-explicit-cancel")
-        for _ in range(20):
+        # Wait for durable finalization. The outer process watchdog detects
+        # stalls without injecting a cancellation into the runner.
+        while True:
             leftover = [
                 t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
             ]
@@ -1555,10 +1560,11 @@ async def main():
         t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
     ]
     assert leftover == []
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
+    assert count_delegated_authority_tickets() == 0
 
-    # Reusing turn_id must now succeed (not 409).
+    # An intentional new invocation uses a new ID. Retrying the original
+    # POST cannot safely repeat the already dispatched external work.
+    payload.turn_id = "grp-explicit-next"
     with (
         patch("routes.group_routes.httpx.AsyncClient", _FakeClient),
         patch("src.agent_runtime.authority._owner_created", return_value=100.0),
@@ -1568,8 +1574,7 @@ async def main():
         frames = [frame async for frame in it2]
         assert any("round_completed" in f for f in frames)
 
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
+    assert count_delegated_authority_tickets() == 0
 
     print("OK_EXPLICIT_CANCEL_CLEAN")
 
@@ -1673,9 +1678,11 @@ async def test_group_turn_resume_stream_and_pending_approval_recovery():
             first_frame = await it.__anext__()
             assert "id: 1\n" in first_frame
             await it.aclose()
-            # Let background execution finish.
-            await asyncio.sleep(0)
-            await asyncio.sleep(0)
+            # DB writes run in a thread, so a fixed number of loop ticks is
+            # not a completion condition. Observe the owner-facing state.
+            async with asyncio.timeout(5):
+                while not (await resume_ep(request=alice, turn_id="grp-rec", last_event_id=0))["finished"]:
+                    await asyncio.sleep(0)
 
             # Bob cannot inspect or stream Alice's turn.
             with pytest.raises(HTTPException) as exc_r:
