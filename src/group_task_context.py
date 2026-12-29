@@ -35,6 +35,26 @@ def _owner_generation(owner: str) -> float | None:
     return float(generation)
 
 
+def _origin_owner_component(owner: str, owner_generation: float | None) -> str:
+    """Return the server-defined owner key used by a group-origin digest.
+
+    Auth-disabled deployments intentionally store the local operator under an
+    empty owner with no account generation. Keep that existing storage identity
+    while giving it a distinct, non-empty digest component. Authenticated
+    requests still require their actual owner and generation.
+    """
+    normalized = str(owner or "").strip().casefold()
+    if normalized:
+        return normalized
+    try:
+        from src.owner_identity import auth_disabled
+        if owner_generation is None and auth_disabled():
+            return "__auth_disabled_local__"
+    except Exception:
+        pass
+    raise ValueError("group task owner identity is unavailable")
+
+
 def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
@@ -57,7 +77,7 @@ def group_origin_id(
 ) -> str:
     """Stable, server-computed identity for one admitted group objective."""
     fields = [
-        str(owner or "").strip().casefold(), str(owner_generation), str(turn_id),
+        _origin_owner_component(owner, owner_generation), str(owner_generation), str(turn_id),
         str(objective_digest), str(caller_kind), str(workspace_digest),
     ]
     if not all(fields):
@@ -96,7 +116,8 @@ def issue_group_task_claim(
 ) -> str:
     """Create a short-lived, single-use correlation claim for one invocation."""
     normalized_owner = str(owner or "").strip().casefold()
-    if not all((origin_id, job_id, normalized_owner, session_id, turn_id, participant_id,
+    _origin_owner_component(normalized_owner, owner_generation)
+    if not all((origin_id, job_id, session_id, turn_id, participant_id,
                 attempt_id, caller_kind, workspace_digest)):
         raise ValueError("group task origin is incomplete")
     if caller_kind not in {"human", "internal_tool"}:
