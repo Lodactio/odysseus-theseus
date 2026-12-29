@@ -854,6 +854,138 @@ def test_status_holds_account_lifecycle_guard_for_its_snapshot(tmp_path, monkeyp
     assert result["deleted"] is True
 
 
+@pytest.mark.parametrize("endpoint", ["result-peek", "spinoff"])
+@pytest.mark.parametrize("source", ["memory", "disk"])
+def test_report_snapshot_reads_are_inside_account_lifecycle_guard(
+    tmp_path, monkeypatch, endpoint, source,
+):
+    import asyncio
+    import json
+    from contextlib import contextmanager
+    from routes.research import research_routes
+
+    account_id = ADA_REPORT_ID
+    generation = 7.0
+
+    class FakeSession:
+        endpoint_url = ""
+        model = ""
+        headers = {}
+
+        def __init__(self):
+            self.messages = []
+
+        def add_message(self, message):
+            self.messages.append(message)
+
+    class FakeSessionManager:
+        def __init__(self):
+            self.created = None
+
+        def get_session(self, _session_id):
+            raise KeyError(_session_id)
+
+        def create_session(self, **_kwargs):
+            self.created = FakeSession()
+            return self.created
+
+        def save_sessions(self):
+            pass
+
+    session_manager = FakeSessionManager() if endpoint == "spinoff" else None
+    handler = SimpleNamespace(_active_tasks={})
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(research_routes, "DEEP_RESEARCH_DIR", str(tmp_path))
+    monkeypatch.setattr(research_routes, "get_current_user", lambda request: request.state.current_user)
+    monkeypatch.setattr(research_routes, "_auth_disabled", lambda: False)
+    monkeypatch.setattr(
+        research_routes, "admitted_research_account_id",
+        lambda _user, stamp: account_id if stamp == generation else None,
+    )
+
+    async def run_inline(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(research_routes.asyncio, "to_thread", run_inline)
+    guard_state = {"held": False}
+
+    @contextmanager
+    def guarded_lifecycle(_owner, _generation):
+        guard_state["held"] = True
+        try:
+            yield
+        finally:
+            guard_state["held"] = False
+
+    monkeypatch.setattr(research_routes, "account_lifecycle", guarded_lifecycle)
+    session_id = "rp-current"
+    if source == "memory":
+        handler._active_tasks[session_id] = {
+            "owner": "ada", RESEARCH_ACCOUNT_ID: account_id,
+            "status": rh.RESEARCH_STATUS_DONE,
+        }
+
+        def guarded_value(value):
+            assert guard_state["held"]
+            return value
+
+        handler.get_result = lambda _sid: guarded_value("saved report")
+        handler.get_sources = lambda _sid: guarded_value(["source"])
+        handler.get_raw_findings = lambda _sid: guarded_value([])
+        handler.get_analyzed_urls = lambda _sid: guarded_value([])
+        handler.get_source_state = lambda _sid: guarded_value(None)
+        handler.get_source_coverage = lambda _sid: guarded_value({})
+        handler.get_navigation_trace = lambda _sid: guarded_value([])
+        handler.get_action_trace = lambda _sid: guarded_value([])
+        handler.get_unavailable_sources = lambda _sid: guarded_value([])
+        handler.get_category = lambda _sid: guarded_value("")
+        handler.get_mode = lambda _sid: guarded_value("")
+    else:
+        report_path = tmp_path / f"{session_id}.json"
+        report_path.write_text(
+            json.dumps({
+                "owner": "ada", RESEARCH_ACCOUNT_ID: account_id,
+                "result": "saved report", "sources": ["source"], "query": "saved query",
+            }),
+            encoding="utf-8",
+        )
+        from pathlib import Path
+        original_read_text = Path.read_text
+
+        def guarded_report_read(path, *args, **kwargs):
+            if path == report_path:
+                assert guard_state["held"]
+            return original_read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", guarded_report_read)
+        handler.get_result = lambda _sid: None
+        handler.get_sources = lambda _sid: []
+    if endpoint == "spinoff":
+        monkeypatch.setattr(
+            "routes.research.research_routes.resolve_endpoint",
+            lambda *_args, **_kwargs: ("http://endpoint/v1", "model", {}),
+        )
+
+    router = research_routes.setup_research_routes(
+        handler, session_manager=session_manager,
+    )
+    path = f"/api/research/{endpoint}/{{session_id}}"
+    route = next(
+        route.endpoint for route in router.routes
+        if getattr(route, "path", "") == path
+    )
+    request = SimpleNamespace(state=SimpleNamespace(
+        current_user="ada", owner_created=generation, api_token=False,
+    ))
+    response = asyncio.run(route(session_id=session_id, request=request))
+    assert not guard_state["held"]
+    if endpoint == "result-peek":
+        assert response["result"] == "saved report"
+    else:
+        assert response["source_count"] == 1
+        assert session_manager.created is not None
+
+
 def test_start_research_stamps_only_a_canonical_account_id(job_database, monkeypatch, tmp_path):
     monkeypatch.setattr(rh, "RESEARCH_DATA_DIR", tmp_path)
     handler = rh.ResearchHandler.__new__(rh.ResearchHandler)

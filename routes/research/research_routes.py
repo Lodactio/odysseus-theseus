@@ -952,47 +952,40 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         user = _require_user(request)
         _validate_session_id(session_id)
         generation = getattr(request.state, "owner_created", None)
-        owned_disk_path = await asyncio.to_thread(
-            _guarded_research, user, generation,
-            lambda account_id: _require_owned_or_active_research_path(session_id, account_id),
-        )
-        result = research_handler.get_result(session_id)
-        if result is None:
-            p = owned_disk_path
-            if p is not None:
-                d = json.loads(p.read_text(encoding="utf-8"))
+
+        def read_snapshot(account_id):
+            owned_disk_path = _require_owned_or_active_research_path(session_id, account_id)
+            result = research_handler.get_result(session_id)
+            if result is None:
+                if owned_disk_path is None:
+                    raise HTTPException(404, "No research result available")
+                disk = json.loads(owned_disk_path.read_text(encoding="utf-8"))
                 return {
-                    "result": d.get("result", ""),
-                    "sources": d.get("sources", []),
-                    "raw_findings": d.get("raw_findings", []),
-                    "analyzed_urls": d.get("analyzed_urls", []),
-                    "source_state": d.get("source_state", ""),
-                    "source_coverage": d.get("source_coverage", {}),
-                    "navigation_trace": d.get("navigation_trace", []),
-                    "action_trace": d.get("action_trace", []),
-                    "category": d.get("category") or "",
+                    "result": disk.get("result", ""),
+                    "sources": disk.get("sources", []),
+                    "raw_findings": disk.get("raw_findings", []),
+                    "analyzed_urls": disk.get("analyzed_urls", []),
+                    "source_state": disk.get("source_state", ""),
+                    "source_coverage": disk.get("source_coverage", {}),
+                    "navigation_trace": disk.get("navigation_trace", []),
+                    "action_trace": disk.get("action_trace", []),
+                    "category": disk.get("category") or "",
                 }
-            raise HTTPException(404, "No research result available")
-        sources = research_handler.get_sources(session_id) or []
-        raw_findings = research_handler.get_raw_findings(session_id) or []
-        analyzed_urls = research_handler.get_analyzed_urls(session_id) or []
-        source_state = research_handler.get_source_state(session_id)
-        source_coverage = research_handler.get_source_coverage(session_id)
-        navigation_trace = research_handler.get_navigation_trace(session_id)
-        action_trace = research_handler.get_action_trace(session_id)
-        return {
-            "result": result,
-            "sources": sources,
-            "raw_findings": raw_findings,
-            "analyzed_urls": analyzed_urls,
-            "source_state": source_state,
-            "source_coverage": source_coverage,
-            "navigation_trace": navigation_trace,
-            "action_trace": action_trace,
-            "unavailable_sources": research_handler.get_unavailable_sources(session_id),
-            "category": research_handler.get_category(session_id),
-            "mode": research_handler.get_mode(session_id),
-        }
+            return {
+                "result": result,
+                "sources": research_handler.get_sources(session_id) or [],
+                "raw_findings": research_handler.get_raw_findings(session_id) or [],
+                "analyzed_urls": research_handler.get_analyzed_urls(session_id) or [],
+                "source_state": research_handler.get_source_state(session_id),
+                "source_coverage": research_handler.get_source_coverage(session_id),
+                "navigation_trace": research_handler.get_navigation_trace(session_id),
+                "action_trace": research_handler.get_action_trace(session_id),
+                "unavailable_sources": research_handler.get_unavailable_sources(session_id),
+                "category": research_handler.get_category(session_id),
+                "mode": research_handler.get_mode(session_id),
+            }
+
+        return await asyncio.to_thread(_guarded_research, user, generation, read_snapshot)
 
     @router.post("/api/research/spinoff/{session_id}")
     async def research_spinoff(session_id: str, request: Request):
@@ -1011,29 +1004,29 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         # another user's report by guessing its session ID. Mirrors every other
         # endpoint in this file (see result_peek above).
         generation = getattr(request.state, "owner_created", None)
-        owned_disk_path = await asyncio.to_thread(
-            _guarded_research, user, generation,
-            lambda account_id: _require_owned_or_active_research_path(session_id, account_id),
-        )
         if session_manager is None:
             raise HTTPException(500, "session_manager not configured")
 
-        # Load research data — prefer in-memory result, fall back to disk
-        result = research_handler.get_result(session_id)
-        sources = research_handler.get_sources(session_id) or []
-        query = ""
+        def read_snapshot(account_id):
+            path = _require_owned_or_active_research_path(session_id, account_id)
+            result = research_handler.get_result(session_id)
+            sources = research_handler.get_sources(session_id) or []
+            query = ""
+            if path is not None:
+                try:
+                    disk = json.loads(path.read_text(encoding="utf-8"))
+                    if not result:
+                        result = disk.get("result")
+                    if not sources:
+                        sources = disk.get("sources", []) or []
+                    query = disk.get("query", "") or ""
+                except Exception as e:
+                    logger.warning(f"Could not read research JSON for spinoff: {e}")
+            return result, sources, query
 
-        path = owned_disk_path
-        if path is not None:
-            try:
-                disk = json.loads(path.read_text(encoding="utf-8"))
-                if not result:
-                    result = disk.get("result")
-                if not sources:
-                    sources = disk.get("sources", []) or []
-                query = disk.get("query", "") or ""
-            except Exception as e:
-                logger.warning(f"Could not read research JSON for spinoff: {e}")
+        result, sources, query = await asyncio.to_thread(
+            _guarded_research, user, generation, read_snapshot,
+        )
 
         if not result:
             raise HTTPException(404, "No research result available for this session")
