@@ -243,6 +243,19 @@ class Session:
             if (msg.metadata or {}).get("source") != "slash"
         ]
         from src.background_tool_jobs import background_result_context
+        from src.prompt_security import (
+            is_research_spinoff_message,
+            research_spinoff_context_message,
+        )
+        messages = [
+            research_spinoff_context_message(
+                message.get("content"),
+                message.get("metadata") or {},
+            )
+            if is_research_spinoff_message(message)
+            else message
+            for message in messages
+        ]
         messages = [part for message in messages for part in (
             *background_result_context(message.get('metadata')), message,
         )]

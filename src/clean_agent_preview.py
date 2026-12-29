@@ -63,7 +63,11 @@ from src.message_text import (PASTED_KEY, REQUEST_TEXT_KEY, content_text, instru
                               message_metadata, request_text)
 from src.context_share import scaled_chars
 from src.context_receipts import carried_metadata, received
-from src.prompt_security import untrusted_context_message
+from src.prompt_security import (
+    is_research_spinoff_message,
+    research_spinoff_context_message,
+    untrusted_context_message,
+)
 from src.provider_wait import provider_wait
 from src.model_profiles import (
     model_id_leaf,
@@ -4396,12 +4400,16 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
     memory_context, attached_context = ([], []) if typed_only else _turn_context(messages)
     groups = []
     summary = None
+    research_context = []
     for item in compaction_view(getattr(history_session, 'history', None)):
         role = item.get('role') if isinstance(item, dict) else getattr(item, 'role', None)
         content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
         metadata = item.get('metadata', {}) if isinstance(item, dict) else getattr(item, 'metadata', {})
         if role == 'system' and is_compaction_record(item):
             summary = {'role': 'system', 'content': content, 'metadata': dict(metadata)}
+        elif is_research_spinoff_message(item):
+            if not typed_only:
+                research_context.append(research_spinoff_context_message(content, metadata))
         elif role == 'user':
             if typed_only:
                 flags = message_metadata(item)
@@ -4504,7 +4512,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
             groups.append(leading)
     # Keep this as a compaction record through context fitting. The provider
     # boundary converts it to the existing server_context representation.
-    leading = [summary] if summary and not typed_only else []
+    leading = (([summary] if summary else []) + research_context) if not typed_only else []
     return leading + memory_context + [m for group in groups for m in group]
 
 

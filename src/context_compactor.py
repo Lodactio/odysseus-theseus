@@ -21,6 +21,7 @@ from src.endpoint_resolver import resolve_endpoint
 from src.user_time import CURRENT_DATETIME_HEADER
 from src.utility_effort import effort_for_call
 from src.settings import get_setting
+from src.prompt_security import GUARD_CLOSE, RESEARCH_SPINOFF_METADATA_KEY
 from core.models import COMPACTION_RECORD_KEY, ChatMessage
 
 logger = logging.getLogger(__name__)
@@ -612,16 +613,18 @@ def _truncate_instruction(message: Dict, token_cap: int) -> Dict:
     text = message.get("content")
     if not isinstance(text, str):
         return message
+    guard_suffix = f"\n{GUARD_CLOSE}" if text.endswith(f"\n{GUARD_CLOSE}") else ""
+    body = text[:-len(guard_suffix)] if guard_suffix else text
     # 4 per message, and 1 for rounding where the two texts join.
-    target = token_cap - 5 - estimate_text_tokens(_TRUNCATED_SYSTEM_NOTICE)
-    low, high = 0, len(text)
+    target = token_cap - 5 - estimate_text_tokens(_TRUNCATED_SYSTEM_NOTICE + guard_suffix)
+    low, high = 0, len(body)
     while low < high:
         middle = (low + high + 1) // 2
-        if estimate_text_tokens(text[:middle]) <= target:
+        if estimate_text_tokens(body[:middle]) <= target:
             low = middle
         else:
             high = middle - 1
-    return {**message, "content": text[:low] + _TRUNCATED_SYSTEM_NOTICE}
+    return {**message, "content": body[:low] + _TRUNCATED_SYSTEM_NOTICE + guard_suffix}
 
 
 def _share_cap(sizes: List[int], budget: int) -> int:
@@ -718,6 +721,7 @@ def trim_for_context(
     # Separate system messages from conversation.
     # Messages marked _protected (e.g. active document) are never trimmed.
     system_msgs = []
+    spinoff_msgs = []
     protected_msgs = []
     convo_msgs = []
     for msg in messages:
@@ -725,8 +729,16 @@ def trim_for_context(
             protected_msgs.append(msg)
         elif msg.get("role") == "system":
             system_msgs.append(msg)
+        elif (
+            msg.get("role") == "server_context"
+            and (msg.get("metadata") or {}).get(RESEARCH_SPINOFF_METADATA_KEY)
+        ):
+            spinoff_msgs.append(msg)
         else:
             convo_msgs.append(msg)
+    # Keep real system messages before projected spinoff server_context rows
+    # while letting both share the existing cuttable-primer budgeting rules.
+    system_msgs = system_msgs + spinoff_msgs
 
     window_budget = budget
     if hard_limit is None:
