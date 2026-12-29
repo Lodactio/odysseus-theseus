@@ -40,7 +40,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
 
     SKILL.md-backed CRUD with progressive disclosure (Hermes-style). Actions:
 
-      list / index               — Level 0: name + description summary.
+      list / index {names_only?} — Level 0: name + description summary (or names only when names_only=true).
       view {name}                — Level 1: full SKILL.md.
       view_ref {name, path}      — Level 2: a sub-file under the skill dir.
       add  {name, description, when_to_use, procedure[], pitfalls[],
@@ -72,6 +72,15 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
     name = (args.get("name") or args.get("skill_id") or "").strip()
 
     if action in ("list", "index"):
+        if args.get("names_only") is True:
+            eligible = sm.index_for(owner=owner)
+            if not eligible:
+                return {"results": "No skills yet. Create one with action='add'."}
+            lines = [
+                f"{s['name']} (draft)" if s.get("status") == SKILL_STATUS_DRAFT else s["name"]
+                for s in sorted(eligible, key=lambda x: x["name"])
+            ]
+            return {"results": "\n".join(lines)}
         all_skills = sm.load(owner=owner)
         if not all_skills:
             return {"results": "No skills yet. Create one with action='add'."}

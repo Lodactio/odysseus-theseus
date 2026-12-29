@@ -456,3 +456,11 @@ Settings live in **Settings > Agent Tools > Runtime behaviour** (`data/settings.
 | `savepoint_keep_per_session` | 50 | Number of turn savepoints kept per session (1 to 10000). Older refs are deleted. |
 | `savepoint_git_timeout_seconds` | 30 | Time limit for each git command run by a savepoint (1 to 3600 seconds). |
 | `db_migration_backups_keep` | 3 | Copies of the database kept before schema migrations run (0 to 100; 0 = off). Older copies are deleted. |
+
+### On-demand skill injection
+
+Saved per user via `PUT /api/prefs/{key}` (not in `data/settings.json`).
+
+| Preference | Default | What it does |
+| --- | --- | --- |
+| `skill_auto_inject` | `false` | When `false` (default), agent turns keep the skill index and `manage_skills` tool available so the model can inspect names (`list` with `names_only=true`) and load procedures on demand (`view`). Automatic relevance-based procedure injection and skill-based toolset expansion stay off. Explicit `active_skills` activation still injects the requested skill. Set to `true` to opt back in to automatic relevance-based injection. |
