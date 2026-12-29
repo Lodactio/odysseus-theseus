@@ -18,7 +18,8 @@ from core.database import SessionLocal, CrewMember, ScheduledTask
 from src.agent_runtime.authority import person_only
 from src.auth_helpers import get_current_user
 from src.endpoint_resolver import resolve_owner_registered_endpoint_url
-from src.owner_identity import REQUEST_SENTINEL_OWNERS
+from src.local_operator import is_proven
+from src.owner_identity import DEFAULT_LOCAL_OWNER, REQUEST_SENTINEL_OWNERS, login_is_off
 from src.task_scheduler import compute_next_run
 
 
@@ -84,6 +85,8 @@ def setup_assistant_routes(task_scheduler) -> APIRouter:
 
     def _owner(request: Request) -> str:
         owner = get_current_user(request)
+        if not owner and login_is_off() and is_proven(request.cookies):
+            owner = DEFAULT_LOCAL_OWNER
         if not owner:
             raise HTTPException(status_code=401, detail="Not authenticated")
         return owner
