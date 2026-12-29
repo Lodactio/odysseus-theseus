@@ -1091,43 +1091,46 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         if not result:
             raise HTTPException(404, "No research result available for this session")
 
-        # Endpoint resolution can query the database; finish it before taking
-        # the second lifecycle guard. The guarded callback below revalidates
-        # the snapshot's UUID before it writes the derived session.
-        def _merge(r_url, r_model, r_headers):
-            nonlocal ep_url, ep_model, ep_headers
-            if not ep_url and r_url:
-                ep_url = r_url
-            if not ep_model and r_model:
-                ep_model = r_model
-            if not ep_headers and r_headers:
-                ep_headers = dict(r_headers)
-
-        if not ep_url or not ep_model:
-            _merge(*resolve_endpoint("chat", owner=user))
-        if not ep_url or not ep_model:
-            _merge(*resolve_endpoint("research", owner=user))
-        if not ep_url or not ep_model:
-            _merge(*resolve_endpoint("utility", owner=user))
-        if not ep_url or not ep_model:
-            # Last resort: this user's enabled endpoint, plus legacy shared rows.
-            from src.database import SessionLocal
-            db = SessionLocal()
-            try:
-                ep = _owned_enabled_endpoint(db, user)
-                if ep:
-                    resolved = _resolve_endpoint_runtime(ep, owner=user)
-                    if resolved:
-                        _merge(*resolved)
-            finally:
-                db.close()
-
-        if not ep_url or not ep_model:
-            raise HTTPException(400, "No endpoint configured — add one in Settings first")
-
         def create_spinoff(account_id):
             if account_id != snapshot_account_id:
                 raise HTTPException(404, "No research found for this session")
+
+            # Endpoint configuration and credentials are protected account
+            # data. Resolve them only after the second admission, while the
+            # same lifecycle guard also protects the session/primer write.
+            resolved_url, resolved_model = ep_url, ep_model
+            resolved_headers = dict(ep_headers or {})
+
+            def _merge(r_url, r_model, r_headers):
+                nonlocal resolved_url, resolved_model, resolved_headers
+                if not resolved_url and r_url:
+                    resolved_url = r_url
+                if not resolved_model and r_model:
+                    resolved_model = r_model
+                if not resolved_headers and r_headers:
+                    resolved_headers = dict(r_headers)
+
+            if not resolved_url or not resolved_model:
+                _merge(*resolve_endpoint("chat", owner=user))
+            if not resolved_url or not resolved_model:
+                _merge(*resolve_endpoint("research", owner=user))
+            if not resolved_url or not resolved_model:
+                _merge(*resolve_endpoint("utility", owner=user))
+            if not resolved_url or not resolved_model:
+                # Last resort: this user's enabled endpoint, plus legacy shared rows.
+                from src.database import SessionLocal
+                db = SessionLocal()
+                try:
+                    ep = _owned_enabled_endpoint(db, user)
+                    if ep:
+                        resolved = _resolve_endpoint_runtime(ep, owner=user)
+                        if resolved:
+                            _merge(*resolved)
+                finally:
+                    db.close()
+
+            if not resolved_url or not resolved_model:
+                raise HTTPException(400, "No endpoint configured — add one in Settings first")
 
             new_sid = str(uuid.uuid4())
             title_query = (query or "research").strip()
@@ -1138,13 +1141,13 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             new_sess = session_manager.create_session(
                 session_id=new_sid,
                 name=new_name,
-                endpoint_url=ep_url,
-                model=ep_model,
+                endpoint_url=resolved_url,
+                model=resolved_model,
                 rag=False,
                 owner=user,
             )
-            if ep_headers:
-                new_sess.headers = ep_headers
+            if resolved_headers:
+                new_sess.headers = resolved_headers
                 session_manager.save_sessions()
             try:
                 from src.event_bus import fire_event

@@ -1295,13 +1295,13 @@ def test_report_snapshot_reads_are_inside_account_lifecycle_guard(
         handler.get_result = lambda _sid: None
         handler.get_sources = lambda _sid: []
     if endpoint == "spinoff":
-        def resolve_without_guard(*_args, **_kwargs):
-            assert not guard_state["held"]
+        def resolve_with_guard(*_args, **_kwargs):
+            assert guard_state["held"]
             return "http://endpoint/v1", "model", {}
 
         monkeypatch.setattr(
             "routes.research.research_routes.resolve_endpoint",
-            resolve_without_guard,
+            resolve_with_guard,
         )
 
     router = research_routes.setup_research_routes(
@@ -1337,6 +1337,7 @@ def test_spinoff_refuses_to_persist_snapshot_after_deletion_wins_gap(tmp_path, m
     monkeypatch.setattr(research_routes, "get_current_user", lambda request: request.state.current_user)
     monkeypatch.setattr(research_routes, "_auth_disabled", lambda: False)
     account_resolutions = []
+    endpoint_resolutions = []
     def admitted_account(_user, stamp):
         account_resolutions.append(stamp)
         # Deletion completed after the report snapshot, so the stale request
@@ -1380,7 +1381,9 @@ def test_spinoff_refuses_to_persist_snapshot_after_deletion_wins_gap(tmp_path, m
     session_manager = FakeSessionManager()
     monkeypatch.setattr(
         "routes.research.research_routes.resolve_endpoint",
-        lambda *_args, **_kwargs: ("http://endpoint/v1", "model", {}),
+        lambda *_args, **_kwargs: endpoint_resolutions.append(True) or (
+            "http://endpoint/v1", "model", {},
+        ),
     )
     router = research_routes.setup_research_routes(handler, session_manager=session_manager)
     route = next(
@@ -1399,6 +1402,7 @@ def test_spinoff_refuses_to_persist_snapshot_after_deletion_wins_gap(tmp_path, m
         asyncio.run(route(session_id="rp-current", request=request))
     assert caught.value.status_code == 404
     assert account_resolutions == [generation, generation]
+    assert endpoint_resolutions == []
     assert session_manager.created is None
 
 
