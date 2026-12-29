@@ -8628,7 +8628,7 @@ def _direct_user_turn(messages: List[Dict]) -> Dict:
     return dict(turn)
 
 
-_CURRENT_AUTHORED_REQUEST = "_current_authored_request"
+_CURRENT_REQUEST_OBJECTIVE = "_current_request_objective"
 
 
 def _bound_group_task(messages: List[Dict], *, owner=None, session_id=None) -> Optional[Dict]:
@@ -8657,22 +8657,26 @@ def _latest_request_objective(messages: List[Dict]) -> Optional[Dict]:
     return None
 
 
-class AuthoredRequestUnavailable(ValueError):
-    """A route cannot preserve the current request or its tool evidence."""
+class RequestObjectiveUnavailable(ValueError):
+    """A route cannot preserve the current objective or its tool evidence."""
 
 
-def _mark_current_authored_request(messages: List[Dict]) -> tuple[List[Dict], Dict]:
+# Compatibility alias for existing route integrations and tests.
+AuthoredRequestUnavailable = RequestObjectiveUnavailable
+
+
+def _mark_current_request_objective(messages: List[Dict]) -> tuple[List[Dict], Dict]:
     """Mark the current user turn or validated server task in a copy."""
     turn = _latest_request_objective(messages)
     if turn is None:
-        raise AuthoredRequestUnavailable("agent request has no genuine user message")
+        raise RequestObjectiveUnavailable("agent request has no genuine user turn or validated task objective")
     index = next(i for i in range(len(messages) - 1, -1, -1) if messages[i] is turn)
     copied = []
     for message in messages:
         item = dict(message)
-        item.pop(_CURRENT_AUTHORED_REQUEST, None)
+        item.pop(_CURRENT_REQUEST_OBJECTIVE, None)
         copied.append(item)
-    copied[index][_CURRENT_AUTHORED_REQUEST] = True
+    copied[index][_CURRENT_REQUEST_OBJECTIVE] = True
     return copied, dict(copied[index])
 
 
@@ -8697,19 +8701,19 @@ def _same_tool_evidence(original, retained) -> bool:
     return True
 
 
-def _require_current_authored_request(
+def _require_current_request_objective(
     messages: List[Dict], expected: Dict, *, baseline: Optional[List[Dict]] = None,
 ) -> None:
     """Fail if selection lost the genuine turn or its following tool evidence."""
     def _current(items):
         matches = [(index, message) for index, message in enumerate(items)
-                   if message.get(_CURRENT_AUTHORED_REQUEST) is True]
+                   if message.get(_CURRENT_REQUEST_OBJECTIVE) is True]
         if len(matches) != 1:
-            raise AuthoredRequestUnavailable("current authored request is unavailable after context shaping")
+            raise RequestObjectiveUnavailable("current request objective is unavailable after context shaping")
         index, message = matches[0]
         for key, value in expected.items():
             if key != "_protected" and message.get(key) != value:
-                raise AuthoredRequestUnavailable("current authored request changed during context shaping")
+                raise RequestObjectiveUnavailable("current request objective changed during context shaping")
         return index
 
     index = _current(messages)
@@ -8736,8 +8740,8 @@ def _require_current_authored_request(
             [item for item in original if item[0] != "visual"],
             [item for item in retained if item[0] != "visual"],
         ):
-            raise AuthoredRequestUnavailable("native tool history changed during context shaping")
-        raise AuthoredRequestUnavailable("tool visual evidence changed during context shaping")
+            raise RequestObjectiveUnavailable("native tool history changed during context shaping")
+        raise RequestObjectiveUnavailable("tool visual evidence changed during context shaping")
 
 
 def _user_words(message: Dict) -> str:
@@ -21663,8 +21667,8 @@ async def stream_agent_loop(
         and message["metadata"].get("request_kind") == "group_participant"
         for message in messages
     ) and _bound_group_task(messages, owner=owner, session_id=session_id) is None:
-        raise AuthoredRequestUnavailable("group task origin does not match this owner or session")
-    messages, _direct_turn = _mark_current_authored_request(messages)
+        raise RequestObjectiveUnavailable("group task origin does not match this owner or session")
+    messages, _direct_turn = _mark_current_request_objective(messages)
     _direct_text = str(_joined_content(_direct_turn) or "").strip()
     if _direct_turn.get("role") == "server_task":
         # A validated task is the current inference objective, not a user turn.
@@ -24254,7 +24258,7 @@ async def stream_agent_loop(
 
         def _without_protection(items):
             return [{k: v for k, v in message.items()
-                     if k not in {"_protected", _CURRENT_AUTHORED_REQUEST}} for message in items]
+                     if k not in {"_protected", _CURRENT_REQUEST_OBJECTIVE}} for message in items]
 
         from src.context_compactor import InstructionsDoNotFit
 
@@ -24294,7 +24298,7 @@ async def stream_agent_loop(
             _route_context_lengths[(candidate_url, candidate_model)] = candidate_context
             soft_budget = int(get_setting("agent_input_token_budget", DEFAULT_BUDGET) or 0)
             if soft_budget <= 0:
-                _require_current_authored_request(route_messages, _direct_turn)
+                _require_current_request_objective(route_messages, _direct_turn)
                 return _without_protection(route_messages)
             before_trim_tokens = estimate_tokens(route_messages)
             from src.reasoning_reserve import output_reserve_for_trim
@@ -24344,7 +24348,7 @@ async def stream_agent_loop(
             )
             # Trimming may select less context, but cannot silently replace the
             # current authored turn or reorder its native/visual tool evidence.
-            _require_current_authored_request(trimmed_messages, _direct_turn, baseline=route_messages)
+            _require_current_request_objective(trimmed_messages, _direct_turn, baseline=route_messages)
             after_trim_tokens = estimate_tokens(trimmed_messages)
             if context_run is not None:
                 context_run.stage("trim", route_messages, trimmed_messages, why=LeftOutWhy.SPACE)
@@ -24380,7 +24384,7 @@ async def stream_agent_loop(
         compaction_state: Dict = {}
         compacted_source = list(source_messages)
         # Never reconstruct a missing turn from text after tool execution.
-        _require_current_authored_request(compacted_source, _direct_turn)
+        _require_current_request_objective(compacted_source, _direct_turn)
         from copy import deepcopy
         _uncompacted_source = deepcopy(compacted_source)
         was_compacted = False
@@ -24400,7 +24404,7 @@ async def stream_agent_loop(
                 compaction_state=compaction_state,
                 **_compaction_options,
             )
-            _require_current_authored_request(compacted_source, _direct_turn, baseline=_uncompacted_source)
+            _require_current_request_objective(compacted_source, _direct_turn, baseline=_uncompacted_source)
             if context_run is not None and was_compacted:
                 context_run.stage(
                     "trim" if _deterministic_compaction else "summarize",
@@ -24680,7 +24684,7 @@ async def stream_agent_loop(
             if context_run is not None:
                 context_run.stage("agent_context_selection", clean_source, route_messages,
                                   why=LeftOutWhy.NOT_CARRIED)
-        _require_current_authored_request(route_messages, _direct_turn, baseline=compacted_source)
+        _require_current_request_objective(route_messages, _direct_turn, baseline=compacted_source)
         if textual_tools and normalized_external_tool_schemas:
             contract_lines = [
                 "Environment tools declared for this turn follow. A tool-call response MUST contain exactly",

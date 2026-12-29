@@ -168,9 +168,9 @@ def test_group_objective_is_server_task_bound_to_durable_attempt(
     assert valid_group_task_message(task, owner="alice", session_id="participant-session")
     assert agent_loop._latest_user_message([task]) is None
     assert agent_loop._extract_last_user_message([task]) == task["content"]
-    marked, expected = agent_loop._mark_current_authored_request([task])
+    marked, expected = agent_loop._mark_current_request_objective([task])
     assert marked[0]["role"] == "server_task"
-    agent_loop._require_current_authored_request(marked, expected, baseline=marked)
+    agent_loop._require_current_request_objective(marked, expected, baseline=marked)
     wire = _sanitize_llm_messages(marked)
     assert len(wire) == 1 and wire[0]["role"] == "user"
     assert "<Server Task Input>" in wire[0]["content"]
@@ -375,15 +375,15 @@ def test_after_tool_trimming_keeps_request_identity_and_evidence_order():
         {"role": "tool", "tool_call_id": "call_1", "content": "result"},
         untrusted_context_message("tool visual evidence", "image evidence"),
     ]
-    marked, request = agent_loop._mark_current_authored_request(original)
+    marked, request = agent_loop._mark_current_request_objective(original)
     assert original[0] == original[2]
-    agent_loop._require_current_authored_request(marked, request, baseline=marked)
+    agent_loop._require_current_request_objective(marked, request, baseline=marked)
     with pytest.raises(agent_loop.AuthoredRequestUnavailable, match="request"):
-        agent_loop._require_current_authored_request(marked[:2] + marked[3:], request, baseline=marked)
+        agent_loop._require_current_request_objective(marked[:2] + marked[3:], request, baseline=marked)
     with pytest.raises(agent_loop.AuthoredRequestUnavailable, match="tool"):
-        agent_loop._require_current_authored_request(marked[:-2] + marked[-1:], request, baseline=marked)
+        agent_loop._require_current_request_objective(marked[:-2] + marked[-1:], request, baseline=marked)
     with pytest.raises(agent_loop.AuthoredRequestUnavailable, match="visual"):
-        agent_loop._require_current_authored_request(marked[:-1], request, baseline=marked)
+        agent_loop._require_current_request_objective(marked[:-1], request, baseline=marked)
     assert all("_current_authored_request" not in message for message in original)
 
 
@@ -397,16 +397,16 @@ def test_explicit_tool_result_truncation_keeps_the_association():
         ]},
         {"role": "tool", "tool_call_id": "call_1", "content": "MARK " + ("word " * 800)},
     ]
-    marked, request = agent_loop._mark_current_authored_request(original)
+    marked, request = agent_loop._mark_current_request_objective(original)
     truncated = deepcopy(marked)
     truncated[-1] = _truncate_message_to_token_budget(truncated[-1], 80)
     assert truncated[-1]["content"] != marked[-1]["content"]
     assert "MARK" in truncated[-1]["content"]
-    agent_loop._require_current_authored_request(truncated, request, baseline=marked)
+    agent_loop._require_current_request_objective(truncated, request, baseline=marked)
     replaced = deepcopy(marked)
     replaced[-1] = {**replaced[-1], "content": "MARK different result"}
     with pytest.raises(agent_loop.AuthoredRequestUnavailable, match="tool history"):
-        agent_loop._require_current_authored_request(replaced, request, baseline=marked)
+        agent_loop._require_current_request_objective(replaced, request, baseline=marked)
 
 
 def test_real_compactor_keeps_current_request_and_tool_evidence_in_order():
@@ -422,9 +422,9 @@ def test_real_compactor_keeps_current_request_and_tool_evidence_in_order():
         {"role": "tool", "tool_call_id": "call_1", "content": "result"},
         untrusted_context_message("tool visual evidence", "visual"),
     ]
-    marked, request = agent_loop._mark_current_authored_request(messages)
+    marked, request = agent_loop._mark_current_request_objective(messages)
     trimmed = trim_for_context(marked, 500, reserve_tokens=0, hard_limit=500)
-    agent_loop._require_current_authored_request(trimmed, request, baseline=marked)
+    agent_loop._require_current_request_objective(trimmed, request, baseline=marked)
     assert [message["role"] for message in trimmed] == ["user", "assistant", "tool", "server_context"]
     assert trimmed[0]["content"] == "Now read"
     assert trimmed[1]["tool_calls"][0]["id"] == trimmed[2]["tool_call_id"] == "call_1"
