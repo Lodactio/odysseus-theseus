@@ -35,7 +35,7 @@ from src.llm_timeouts import quick_llm_timeout
 from src.provider_wait import provider_wait
 from src.research_jobs import (
     DELIVER_REPLY, HARNESS, REPORT_ARTIFACT, RESEARCH_ACCOUNT_ID, RESEARCH_KIND,
-    _valid_account_id, endpoint_identity, resolve_model_access,
+    _valid_account_id, endpoint_identity, research_identity_matches, resolve_model_access,
 )
 from src.run_status import RunPhase
 from src.research_utils import normalize_report_markdown, strip_thinking, is_low_quality
@@ -1110,10 +1110,11 @@ class ResearchHandler:
         if job is None:
             return None
         options = job.input.options if isinstance(job.input.options, dict) else {}
-        stored_id = options.get(RESEARCH_ACCOUNT_ID) if RESEARCH_ACCOUNT_ID in options else None
-        if account_id and not _valid_account_id(account_id):
+        has_stored_id = RESEARCH_ACCOUNT_ID in options
+        stored_id = options.get(RESEARCH_ACCOUNT_ID) if has_stored_id else None
+        if has_stored_id and not _valid_account_id(stored_id):
             return None
-        if account_id and stored_id != account_id:
+        if not research_identity_matches(owner, stored_id, account_id):
             return None
         events = self.jobs.events_after(job.id, number, caller)
         return {

@@ -119,7 +119,13 @@ def client(job_database, tmp_path, monkeypatch):
 
 def test_a_reader_catches_up_and_another_account_does_not(client):
     store = JobStore()
-    claim = store.claim(_job(), "r")
+    client.user["name"] = ""
+    local_job, _created = store.start(
+        RESEARCH_KIND, Caller("", CallerKind.APP),
+        JobInput("q", options={"endpoint": endpoint_identity(URL), "model": "m"}),
+        subject="rp-1",
+    )
+    claim = store.claim(local_job, "r")
     store.renew(claim, events=[{"phase": "planning"}, {"phase": "searching", "round": 1}])
     assert client.get("/api/research/events/rp-1?after=1").json() == {
         "status": "running", "last": 2, "events": [{"number": 2, "phase": "searching", "round": 1}]}
@@ -129,7 +135,13 @@ def test_a_reader_catches_up_and_another_account_does_not(client):
 
 def test_a_reader_gets_no_event_twice_when_one_is_saved_meanwhile(client, monkeypatch):
     store = JobStore()
-    claim = store.claim(_job(), "r")
+    client.user["name"] = ""
+    local_job, _created = store.start(
+        RESEARCH_KIND, Caller("", CallerKind.APP),
+        JobInput("q", options={"endpoint": endpoint_identity(URL), "model": "m"}),
+        subject="rp-1",
+    )
+    claim = store.claim(local_job, "r")
     read = JobStore.latest
 
     def saved_just_after(self, *args):
@@ -344,6 +356,43 @@ def test_events_after_requires_the_current_job_account_uuid(job_database):
     assert current is not None
     assert current["events"] == [{"number": 1, "phase": "planning", "query": "private"}]
     assert stale is None
+
+
+@pytest.mark.parametrize("owner,stored,expected", [
+    ("", "missing", True),
+    ("   ", "missing", True),
+    ("ada", "missing", False),
+    ("__odysseus_local__", "missing", False),
+    ("", "null", False),
+    ("", "malformed", False),
+    ("", "valid", False),
+])
+def test_events_after_keeps_auth_disabled_identity_exception_narrow(
+    job_database, monkeypatch, owner, stored, expected,
+):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    options = {"endpoint": endpoint_identity(URL), "model": "m"}
+    if stored != "missing":
+        options[RESEARCH_ACCOUNT_ID] = {
+            "null": None,
+            "malformed": "not-an-account-uuid",
+            "valid": ADA_REPORT_ID,
+        }[stored]
+    store = JobStore()
+    job, _created = store.start(
+        RESEARCH_KIND, Caller(owner, CallerKind.APP),
+        JobInput("q", options=options), subject="rp-local-events",
+    )
+    claim = store.claim(job, "r")
+    store.renew(claim, events=[{"phase": "planning", "query": "local"}])
+    handler = rh.ResearchHandler.__new__(rh.ResearchHandler)
+    handler.__dict__["_job_store"] = store
+
+    result = handler.events_after("rp-local-events", 0, owner, "")
+
+    assert (result is not None) is expected
+    if expected:
+        assert result["events"] == [{"number": 1, "phase": "planning", "query": "local"}]
 
 
 _FENCE_ACCOUNT = "0ce7b7d8-285e-4e51-a1b0-8f1e2c21db1c"
