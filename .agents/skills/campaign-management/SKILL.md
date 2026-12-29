@@ -1,6 +1,6 @@
 ---
 name: campaign-management
-description: 'Run a campaign: one owner-approved objective built as several slices that integrate on their own branch and reach dev through a single promotion. Use when starting, joining, coordinating, resuming, handing over, validating, promoting or stopping a campaign, or when deciding whether a slice may be merged without asking the owner. Not for a standalone fix or pull request, and not for how to plan, build or validate a slice; KASE skills cover that.'
+description: 'Run a campaign: one owner-approved objective built as several slices that integrate on their own branch and reach dev through a single promotion. Use when starting, joining, coordinating, resuming, handing over, promoting or stopping a campaign, or deciding whether a slice may be merged without asking the owner. Independent technical validation belongs to engineering-validation; not for a standalone fix or pull request.'
 ---
 
 # Campaign management
@@ -22,10 +22,14 @@ This is an organization skill, not a KASE skill. The policy is `docs/theseus/rul
    4. `git push origin <branch>`, never with force. If it is refused, drop your local merge, start again from the fetched branch, look at what changed and repeat from 6.1.
    5. Update the slice's row in the parent issue: commit, validation, merge commit, what remains.
    6. After the first slice, open the draft promotion pull request, so that GitHub's checks run on every push. Read their results. A red check on the campaign's branch is the next task.
-7. **Synchronize** when `dev` changes something the campaign uses, and before the final validation. Check `upstream_sync`, merge `dev` without rewriting history, resolve conflicts within the scope, and test again. Record the upstream commit.
+7. **Synchronize** when `dev` changes something the campaign uses, and before the final validation. Run `python scripts/campaign.py check <issue> upstream_sync --into <branch> --expect-head <current branch commit>`. If permitted, `git merge --no-ff <upstream commit>`, resolve conflicts within scope and test again. Record the upstream commit.
 8. **Validate the whole.** Give an independent validator the parent issue and the pushed commit, not your conclusions. Set `stage: audit`. The validator tries to disprove that each criterion is met on the combined candidate, runs the application, and reads the GitHub checks. If any criterion or gate is not met, other than a check that only the owner can accept (point 2 under Promotion in the policy), set `stage: implementation`, correct it as in step 6 and validate again, without asking the owner. Open issues for residual work and warnings as you find them. When everything else is met, tick the criteria, record `[evidence]` and set `stage: ready to merge`.
 9. **Promote.** Run `python scripts/campaign.py check <issue> promote`. With `mode = "manual"` the only objections left should be the missing approval and failed checks that you ask the owner to accept: mark the pull request ready and ask the owner once, with the commit, the evidence, the high-risk changes and the open risks. Record the answer and run the check again. With `mode = "conditional"`, do not ask again. Merge only when the check has no objection other than a failure that the owner accepted in words quoted in the record, and merge exactly the validated commit, by giving it as the expected head (`sha` in `PUT $R/pulls/N/merge`).
 10. **Close.** Record the merge commit, reconcile the documentation, close or supersede duplicate pull requests, check that replaced implementations are gone or have an issue, and that reusable checks are committed. Link the issues for what remains, publish the report, and close the parent. Delete a branch only when the owner allowed it and nothing depends on it.
+
+The checker exits 2 when it cannot decide: do not merge on that result. If it cannot run, compare the record and GitHub by hand as the policy directs; an unverified grant or gate still prevents the operation.
+
+**Revocation or cancellation.** Stop operations no longer authorized, including already validated merges; record the owner's words, date and source in the grant's `revoked` field. Publish the branch, evidence, unfinished work and next decision in a handoff. Do not delete branches unless authorized.
 
 ## As a worker
 Read the parent issue before you change anything. Your authority is what the grant and your assignment both allow. Return a pushed commit with evidence for each criterion, what you did not verify, and `Part of #N`. Report work that turns out to be out of scope instead of doing it.
@@ -44,7 +48,7 @@ When you stop for any reason, the parent issue must be enough to continue. Use t
 To take over, make sure that you were assigned to and that the previous coordinator left a handoff or has evidently stopped, and claim it in a comment. Read the record and the comments and open the source of the grant. If you cannot open it, ask the owner to confirm the grant before you merge. Compare the table with `git log --first-parent <base>..<branch>`, and put yourself in `coordinator`. When the table and Git disagree, Git shows what was merged and the table has to be corrected.
 
 ## Report
-At promotion or closure, publish what can be measured, with these names so that campaigns can be compared: owner decisions (each with its reason and how long it waited), rejected validations out of all validations, acceptance iterations (candidates until one was accepted), setup time (grant to the first slice commit), time from grant to accepted integration and to the merge into `dev`, conflicts, defects found after integration, and tokens where the host reports them, with cache reads apart. A baseline is in `docs/theseus/validation/2026-12-26-dev-thin-campaign-case-study.md`. Say how the scopes differ before you compare. Do not close early or skip a check to improve a number. Say also what the campaign ran into that these rules did not cover, and open an issue for the rule that is missing. Campaigns are how the rules are tested.
+At promotion or closure, publish the measures and gaps described in [campaign measures](../../../docs/theseus/kase/CAMPAIGN-MEASURES.md). Do not close early or skip a check to improve a number.
 
 ## Deliverable
 A parent issue with a current record and slice table, a campaign branch that contains exactly the slices in the table, and one promotion pull request with the evidence for its current commit.
