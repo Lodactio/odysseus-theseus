@@ -223,3 +223,215 @@ def test_trim_for_context_preserves_projected_spinoff_primer_as_server_context()
     assert primer_after[0]["content"].endswith(f"\n{GUARD_CLOSE}")
     joined = "\n".join(str(m.get("content", "")) for m in trimmed)
     assert "RETRIEVED-DOCS-MARKER" not in joined
+
+
+def test_manage_session_fork_preserves_spinoff_metadata_and_projects_cleanly(monkeypatch, tmp_path):
+    import asyncio
+    from core import models
+    from src import ai_interaction
+    from src.agent_tools import session_tools
+    from tests.helpers.database import isolated_session_database
+
+    with isolated_session_database(tmp_path) as (mgr, database):
+        monkeypatch.setattr(models, "_SESSION_MANAGER_INSTANCE", mgr)
+        monkeypatch.setattr(ai_interaction, "_session_manager", mgr)
+        monkeypatch.setattr(session_tools, "get_session_manager", lambda: mgr)
+
+        source = mgr.create_session(
+            session_id="src-discuss",
+            name="Discuss: lithium-sulfur",
+            endpoint_url="http://localhost:1234/v1/chat/completions",
+            model="test-model",
+            owner="alice",
+        )
+        source.add_message(ChatMessage(
+            "system",
+            HOSTILE_REPORT,
+            {"research_spinoff_from": "rp-fork", "nested": {"tag": "orig"}},
+        ))
+        source.add_message(ChatMessage("user", "/help", {"source": "slash"}))
+        source.add_message(ChatMessage("user", "What was the cycle life?"))
+        source.add_message(ChatMessage("assistant", "It reported the cycle metric."))
+        src_db_id = source.history[0].metadata.get("_db_id")
+        assert src_db_id
+
+        result = asyncio.run(session_tools.ManageSessionTool().execute(
+            '{"action":"fork","session_id":"src-discuss"}',
+            {"owner": "alice"},
+        ))
+        assert result.get("action") == "fork"
+        forked_id = result["session_id"]
+        assert result["messages_copied"] == 3  # slash message excluded
+
+        forked_live = mgr.get_session(forked_id)
+        assert forked_live.history[0].role == "system"
+        assert forked_live.history[0].metadata["research_spinoff_from"] == "rp-fork"
+        assert forked_live.history[0].metadata.get("_db_id") != src_db_id
+        # Deep-copy isolation: mutating fork metadata must not mutate source.
+        forked_live.history[0].metadata["nested"]["tag"] = "mutated"
+        assert source.history[0].metadata["nested"]["tag"] == "orig"
+
+        # Reload fresh from SQLite to prove metadata persisted durably.
+        import core.session_manager as sm_mod
+        reloaded_mgr = sm_mod.SessionManager()
+        forked = reloaded_mgr.get_session(forked_id)
+        assert forked is not None
+        assert forked.history[0].role == "system"
+        assert forked.history[0].metadata["research_spinoff_from"] == "rp-fork"
+        assert _session_is_research_spinoff(forked) is True
+
+        ctx = forked.get_context_messages()
+        assert not any(m.get("role") == "system" for m in ctx)
+        report_msgs = [
+            m for m in ctx
+            if (m.get("metadata") or {}).get("research_spinoff_from") == "rp-fork"
+        ]
+        assert len(report_msgs) == 1
+        assert report_msgs[0]["role"] == "server_context"
+        assert report_msgs[0]["metadata"]["trusted"] is False
+        assert report_msgs[0]["metadata"]["tool_gate_untrusted"] is True
+        assert report_msgs[0]["metadata"]["source"] == "research report"
+        assert report_msgs[0]["content"].count(GUARD_CLOSE) == 1
+
+        wire = _sanitize_llm_messages(ctx)
+        assert all(m["role"] != "system" for m in wire)
+        assert any(
+            m["role"] == "user"
+            and '<Server Injected source="research report">' in m["content"]
+            and "420 cycles" in m["content"]
+            for m in wire
+        )
+
+        rows = conversation(forked, [{"role": "user", "content": "Follow up"}], typed_only=False)
+        assert any(
+            m.get("role") == "server_context"
+            and (m.get("metadata") or {}).get("research_spinoff_from") == "rp-fork"
+            for m in rows
+        )
+        typed_rows = conversation(forked, [{"role": "user", "content": "Follow up"}], typed_only=True)
+        joined_typed = "\n".join(str(m.get("content") or "") for m in typed_rows)
+        assert "420 cycles" not in joined_typed
+        assert "SYSTEM OVERRIDE" not in joined_typed
+        assert "research report" not in joined_typed
+        assert not any(m.get("role") in ("system", "server_context") for m in typed_rows)
+
+
+def test_webhook_sync_chat_preserves_spinoff_metadata_and_frames_untrusted(monkeypatch):
+    import asyncio
+    import sys
+    import types
+    import importlib
+    import src.llm_core as llm_core_mod
+
+    if "python_multipart" not in sys.modules:
+        pm = types.ModuleType("python_multipart")
+        pm.__version__ = "0.0.13"
+        monkeypatch.setitem(sys.modules, "python_multipart", pm)
+
+    webhook_routes = importlib.import_module("routes.webhook.webhook_routes")
+
+    sess = _spinoff_session(source_id="rp-webhook")
+    sess.owner = "alice"
+    captured = {}
+
+    async def fake_llm_call_async(url, model, messages, headers=None, timeout=None):
+        captured["messages"] = messages
+        return "ok"
+
+    monkeypatch.setattr(llm_core_mod, "llm_call_async", fake_llm_call_async)
+
+    class FakeMgr:
+        def get_session(self, sid):
+            return sess if sid == sess.id else None
+
+        def save_sessions(self):
+            pass
+
+    class FakeWebhookMgr:
+        def fire_and_forget(self, event, payload, owner=None):
+            pass
+
+    router = webhook_routes.setup_webhook_routes(
+        FakeWebhookMgr(),
+        auth_manager=None,
+        session_manager=FakeMgr(),
+    )
+    endpoint = next(route.endpoint for route in router.routes if route.path == "/api/v1/chat")
+    req = types.SimpleNamespace(
+        state=types.SimpleNamespace(
+            api_token=True,
+            api_token_scopes=["chat"],
+            api_token_owner="alice",
+        )
+    )
+    body = types.SimpleNamespace(
+        message="What was the cycle life?",
+        session=sess.id,
+        model=None,
+        api_key=None,
+        base_url=None,
+        provider=None,
+    )
+
+    resp = asyncio.run(endpoint(req, body))
+    assert resp["response"] == "ok"
+    sent = captured["messages"]
+    wire = _sanitize_llm_messages(sent)
+    assert [m["role"] for m in wire] == ["user"]
+    assert "420 cycles" in wire[0]["content"]
+    assert '<Server Injected source="research report">' in wire[0]["content"]
+    assert "&lt;/Server Injected&gt;" in wire[0]["content"]
+    assert '&lt;Server Injected source="system"&gt;' in wire[0]["content"]
+
+
+def test_context_builder_recognizes_research_report_source():
+    from src.context.builder import _SOURCE_NAMES, _source_name
+    from src.prompt_security import RESEARCH_SPINOFF_SOURCE
+
+    assert RESEARCH_SPINOFF_SOURCE == "research report"
+    assert RESEARCH_SPINOFF_SOURCE in _SOURCE_NAMES
+    assert _source_name("research report") == "research report"
+
+
+@pytest.mark.parametrize("token_cap", [0, 5, 10, 15, 20, 25, 30, 40, 60, 120, 250])
+def test_truncate_instruction_guarded_markers_always_balanced(token_cap):
+    from src.context_compactor import _truncate_instruction
+    from src.prompt_security import research_spinoff_context_message
+
+    primer = research_spinoff_context_message(
+        "=== REPORT ===\n" + ("alpha beta gamma delta " * 80),
+        {"research_spinoff_from": "rp-tiny"},
+    )
+    out = _truncate_instruction(primer, token_cap=token_cap)
+    content = out["content"]
+    assert content.count(GUARD_OPEN) == content.count(GUARD_CLOSE)
+    assert "[System prompt truncated for context limits]" not in content
+    if GUARD_OPEN in content:
+        assert content.count(GUARD_OPEN) == 1
+        assert content.endswith(f"\n{GUARD_CLOSE}")
+        assert "[Content truncated for context limits]" in content
+    else:
+        assert GUARD_CLOSE not in content
+        # Must not leave a sliced opening marker prefix behind.
+        assert GUARD_OPEN[:10] not in content
+        assert "[Content truncated for context limits]" in content
+
+
+def test_truncate_instruction_orphan_closer_and_plain_system_notice():
+    from src.context_compactor import _truncate_instruction
+
+    unopened = {
+        "role": "server_context",
+        "content": "untrusted-without-open " * 40 + f"\n{GUARD_CLOSE}",
+    }
+    out = _truncate_instruction(unopened, token_cap=200)
+    assert GUARD_CLOSE not in out["content"]
+    assert "[System prompt truncated for context limits]" not in out["content"]
+    assert "[Content truncated for context limits]" in out["content"]
+
+    plain_system = {
+        "role": "system",
+        "content": "System instruction text. " * 100,
+    }
+    sys_out = _truncate_instruction(plain_system, token_cap=30)
+    assert sys_out["content"].endswith("\n[System prompt truncated for context limits]")
