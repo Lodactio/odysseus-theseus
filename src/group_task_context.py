@@ -1,10 +1,10 @@
-"""Process-local claims for non-conversational group participant objectives.
+"""Durable, non-authoritative correlation for group participant objectives.
 
-These claims correlate an internal participant inference with the human
-objective admitted by the group route. They carry no tool authority and are
-not historical execution receipts. The current group-turn registry is itself
-process-local; restart-resilient task claims require the separately reviewed
-#284 durable job contract.
+The admitted objective and participant invocation references live on the
+owner-scoped durable group job. A short-lived process-local claim only bridges
+one authenticated server-to-server chat request; every issue and consumption
+rechecks the durable origin and attempt. These records carry no tool authority
+and are not historical execution receipts.
 """
 from __future__ import annotations
 
@@ -45,8 +45,30 @@ def group_objective_digest(value: str) -> str:
     return _digest(value)
 
 
+def group_workspace_digest(value: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError("group workspace must be text")
+    return _digest(value)
+
+
+def group_origin_id(
+    *, owner: str, owner_generation: float | None, turn_id: str,
+    objective_digest: str, caller_kind: str, workspace_digest: str,
+) -> str:
+    """Stable, server-computed identity for one admitted group objective."""
+    fields = [
+        str(owner or "").strip().casefold(), str(owner_generation), str(turn_id),
+        str(objective_digest), str(caller_kind), str(workspace_digest),
+    ]
+    if not all(fields):
+        raise ValueError("group task origin is incomplete")
+    return _digest("\0".join(fields))
+
+
 @dataclass(frozen=True)
 class GroupTaskOrigin:
+    origin_id: str
+    job_id: str
     owner: str
     owner_generation: float | None
     session_id: str
@@ -54,6 +76,7 @@ class GroupTaskOrigin:
     participant_id: str
     attempt_id: str
     caller_kind: str
+    workspace_digest: str
     objective_digest: str
 
 
@@ -67,28 +90,47 @@ _claims: dict[str, _Claim] = {}
 
 
 def issue_group_task_claim(
-    *, owner: str, session_id: str, turn_id: str, participant_id: str,
-    attempt_id: str, objective: str, caller_kind: str,
+    *, origin_id: str, job_id: str, owner: str, owner_generation: float | None, session_id: str,
+    turn_id: str, participant_id: str, attempt_id: str, objective: str,
+    caller_kind: str, workspace_digest: str,
 ) -> str:
     """Create a short-lived, single-use correlation claim for one invocation."""
     normalized_owner = str(owner or "").strip().casefold()
-    if not all((normalized_owner, session_id, turn_id, participant_id, attempt_id, caller_kind)):
+    if not all((origin_id, job_id, normalized_owner, session_id, turn_id, participant_id,
+                attempt_id, caller_kind, workspace_digest)):
         raise ValueError("group task origin is incomplete")
     if caller_kind not in {"human", "internal_tool"}:
         raise ValueError("group task caller kind is unsupported")
     if not isinstance(objective, str) or not objective:
         raise ValueError("group task objective is empty")
     token = secrets.token_urlsafe(32)
+    current_generation = _owner_generation(normalized_owner)
+    if owner_generation != current_generation:
+        raise RuntimeError("group task owner generation changed")
+    if not hmac.compare_digest(
+        origin_id,
+        group_origin_id(
+            owner=normalized_owner, owner_generation=current_generation, turn_id=turn_id,
+            objective_digest=_digest(objective), caller_kind=caller_kind,
+            workspace_digest=workspace_digest,
+        ),
+    ):
+        raise RuntimeError("group task origin identity changed")
     origin = GroupTaskOrigin(
+        origin_id=str(origin_id),
+        job_id=str(job_id),
         owner=normalized_owner,
-        owner_generation=_owner_generation(normalized_owner),
+        owner_generation=current_generation,
         session_id=str(session_id),
         turn_id=str(turn_id),
         participant_id=str(participant_id),
         attempt_id=str(attempt_id),
         caller_kind=caller_kind,
+        workspace_digest=str(workspace_digest),
         objective_digest=_digest(objective),
     )
+    if not _durable_attempt_matches(origin):
+        raise RuntimeError("group participant attempt is unavailable")
     now = time.monotonic()
     with _lock:
         for old_token, claim in list(_claims.items()):
@@ -123,7 +165,74 @@ def consume_group_task_claim(
         or not hmac.compare_digest(origin.objective_digest, _digest(str(objective or "")))
     ):
         return None
+    if not _durable_attempt_matches(origin):
+        return None
     return origin
+
+
+def _durable_attempt_matches(origin: GroupTaskOrigin) -> bool:
+    """Correlate only to an active owner-scoped job and its persisted start event."""
+    try:
+        from core.account_operations import account_lifecycle
+        from src.execution.caller import Caller, CallerKind
+        from src.group_jobs import GROUP_TURN
+        from src.job_store import JobStore
+
+        caller = Caller(origin.owner, CallerKind.APP)
+        store = JobStore()
+        with account_lifecycle(origin.owner, origin.owner_generation):
+            job = store.get(origin.job_id, caller)
+            if (job is None or job.finished or job.kind != GROUP_TURN.name
+                    or job.subject != origin.turn_id):
+                return False
+            options = job.input.options
+            origin_record = options.get("origin")
+            if not isinstance(origin_record, dict):
+                return False
+            if (
+                origin_record.get("origin_id") != origin.origin_id
+                or origin_record.get("source_turn_id") != origin.turn_id
+                or origin_record.get("objective_digest") != origin.objective_digest
+                or origin_record.get("caller_kind") != origin.caller_kind
+                or origin_record.get("workspace_digest") != origin.workspace_digest
+                or origin_record.get("owner_generation") != origin.owner_generation
+                or not isinstance(origin_record.get("objective"), str)
+                or not hmac.compare_digest(
+                    origin.objective_digest, _digest(origin_record["objective"]),
+                )
+            ):
+                return False
+            if (
+                options.get("owner_created") != origin.owner_generation
+                or options.get("caller_kind") != origin.caller_kind
+                or options.get("workspace_digest") != origin.workspace_digest
+            ):
+                return False
+            participants = options.get("participants")
+            if not isinstance(participants, list) or not any(
+                isinstance(item, dict)
+                and item.get("participant_id") == origin.participant_id
+                and item.get("session_id") == origin.session_id
+                for item in participants
+            ):
+                return False
+            matches = [event for _, event in store.events_after(
+                job.id, 0, caller, through=job.event_number,
+            ) if (
+                isinstance(event, dict)
+                and event.get("event") == "participant_attempt_started"
+                and event.get("origin_id") == origin.origin_id
+                and event.get("turn_id") == origin.turn_id
+                and event.get("participant_id") == origin.participant_id
+                and event.get("session_id") == origin.session_id
+                and event.get("attempt_id") == origin.attempt_id
+                and event.get("objective_digest") == origin.objective_digest
+                and event.get("caller_kind") == origin.caller_kind
+                and event.get("workspace_digest") == origin.workspace_digest
+            )]
+            return len(matches) == 1
+    except Exception:
+        return False
 
 
 def is_group_task_origin(value: object) -> bool:
@@ -152,13 +261,17 @@ def valid_group_task_message(
         except RuntimeError:
             return False
     return (
-        generation_matches
+        _durable_attempt_matches(origin)
+        and generation_matches
         and (owner is None or origin.owner == str(owner or "").strip().casefold())
         and (session_id is None or origin.session_id == str(session_id or ""))
+        and metadata.get("origin_id") == origin.origin_id
         and metadata.get("group_turn_id") == origin.turn_id
         and metadata.get("participant_id") == origin.participant_id
         and metadata.get("attempt_id") == origin.attempt_id
         and metadata.get("caller_kind") == origin.caller_kind
+        and metadata.get("workspace_digest") == origin.workspace_digest
+        and metadata.get("objective_digest") == origin.objective_digest
     )
 
 

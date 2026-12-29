@@ -59,38 +59,109 @@ def test_minimal_prompt_keeps_typed_clock_context():
     assert dates[0]["metadata"]["source"] == "current date and time"
 
 
-def test_group_objective_is_server_task_not_a_genuine_user_turn(monkeypatch):
+@pytest.mark.parametrize("caller_kind", ["human", "internal_tool"])
+def test_group_objective_is_server_task_bound_to_durable_attempt(
+    job_database, tmp_path, monkeypatch, caller_kind,
+):
+    from core import auth
+    from src.execution.caller import Caller, CallerKind
+    from src.group_jobs import start_turn
+    from src.job_store import JobStore
+    from src.run_status import RunPhase
     from src.group_task_context import (
         consume_group_task_claim,
+        group_objective_digest,
+        group_origin_id,
+        group_workspace_digest,
         issue_group_task_claim,
         valid_group_task_message,
     )
     from src.llm_core import _sanitize_llm_messages
 
-    generation = {"value": 123.0}
-    monkeypatch.setattr(
-        "src.agent_runtime.authority._owner_created", lambda owner: generation["value"]
+    class AuthManager:
+        is_configured = True
+        auth_path = str(tmp_path / "auth.json")
+
+        def get_user_created_stamp(self, owner):
+            return 123.0 if owner.casefold() == "alice" else None
+
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: AuthManager())
+    monkeypatch.setattr("src.agent_runtime.authority._owner_created", lambda owner: 123.0)
+    objective = "Check the deployment status."
+    workspace = group_workspace_digest("/workspace/project")
+    objective_digest = group_objective_digest(objective)
+    origin_id = group_origin_id(
+        owner="alice", owner_generation=123.0, turn_id="group-turn",
+        objective_digest=objective_digest, caller_kind=caller_kind,
+        workspace_digest=workspace,
     )
-    claim = issue_group_task_claim(
-        owner="alice", session_id="participant-session", turn_id="group-turn",
-        participant_id="participant-1", attempt_id="participant-1:1",
-        objective="Check the deployment status.", caller_kind="human",
+    origin_record = {
+        "origin_id": origin_id,
+        "source_turn_id": "group-turn",
+        "owner_generation": 123.0,
+        "caller_kind": caller_kind,
+        "workspace_digest": workspace,
+        "objective": objective,
+        "objective_digest": objective_digest,
+    }
+    store = JobStore()
+    job_claim = start_turn(
+        store, "alice", 123.0, "group-turn", "request-digest",
+        context_options={
+            "caller_kind": caller_kind,
+            "workspace_digest": workspace,
+            "origin": origin_record,
+            "participants": [{"participant_id": "participant-1", "session_id": "participant-session"}],
+        },
+    )
+    assert job_claim is not None
+    job = store.get(job_claim.job_id, Caller("alice", CallerKind.APP))
+    assert job is not None and job.input.options["origin"] == origin_record
+    assert start_turn(
+        store, "alice", 123.0, "group-turn", "request-digest",
+        context_options={
+            "caller_kind": caller_kind,
+            "workspace_digest": workspace,
+            "origin": origin_record,
+            "participants": [{"participant_id": "participant-1", "session_id": "participant-session"}],
+        },
+    ) is None  # A reconnect returns the same job; it does not mint a new origin.
+    attempt_id = "attempt-1"
+    store.renew(job_claim, events=[{
+        "event": "participant_attempt_started",
+        "origin_id": origin_id,
+        "turn_id": "group-turn",
+        "participant_id": "participant-1",
+        "session_id": "participant-session",
+        "attempt_id": attempt_id,
+        "objective_digest": group_objective_digest(objective),
+        "caller_kind": caller_kind,
+        "workspace_digest": workspace,
+    }])
+    token = issue_group_task_claim(
+        origin_id=origin_id,
+        job_id=job_claim.job_id, owner="alice", owner_generation=123.0,
+        session_id="participant-session", turn_id="group-turn",
+        participant_id="participant-1", attempt_id=attempt_id,
+        objective=objective, caller_kind=caller_kind, workspace_digest=workspace,
     )
     origin = consume_group_task_claim(
-        claim, owner="ALICE", session_id="participant-session",
-        objective="Check the deployment status.",
+        token, owner="ALICE", session_id="participant-session", objective=objective,
     )
     assert origin is not None
     task = {
         "role": "server_task",
-        "content": "Check the deployment status.",
+        "content": objective,
         "metadata": {
             "source": "group participant objective",
             "request_kind": "group_participant",
+            "origin_id": origin.origin_id,
             "group_turn_id": origin.turn_id,
             "participant_id": origin.participant_id,
             "attempt_id": origin.attempt_id,
             "caller_kind": origin.caller_kind,
+            "workspace_digest": origin.workspace_digest,
+            "objective_digest": origin.objective_digest,
         },
         "_server_group_task_origin": origin,
     }
@@ -105,26 +176,35 @@ def test_group_objective_is_server_task_not_a_genuine_user_turn(monkeypatch):
     assert "<Server Task Input>" in wire[0]["content"]
     assert task["role"] == "server_task"
 
-    # A copied provider role, metadata claim, stale token, or wrong binding
-    # cannot create a server-origin objective.
+    # A copied provider role, editable metadata, replay, or mismatched durable
+    # attempt cannot create or restore a server-origin objective.
     assert consume_group_task_claim(
-        claim, owner="alice", session_id="participant-session",
-        objective="Check the deployment status.",
+        token, owner="alice", session_id="participant-session",
+        objective=objective,
     ) is None
     assert not valid_group_task_message(task, owner="bob", session_id="participant-session")
     assert not valid_group_task_message(task, owner="alice", session_id="other-session")
-    mismatched = issue_group_task_claim(
-        owner="alice", session_id="participant-session", turn_id="group-turn",
-        participant_id="participant-1", attempt_id="participant-1:2",
-        objective="Check the deployment status.", caller_kind="human",
-    )
-    assert consume_group_task_claim(
-        mismatched, owner="alice", session_id="participant-session",
-        objective="Different objective",
-    ) is None
+    with pytest.raises(RuntimeError, match="attempt is unavailable"):
+        issue_group_task_claim(
+            origin_id=origin_id,
+            job_id=origin.job_id, owner="alice", owner_generation=123.0,
+            session_id="participant-session", turn_id="group-turn",
+            participant_id="participant-1", attempt_id="unrecorded-attempt",
+            objective=objective, caller_kind=caller_kind, workspace_digest=workspace,
+        )
+    with pytest.raises(RuntimeError, match="origin identity changed"):
+        issue_group_task_claim(
+            origin_id="forged-origin", job_id=origin.job_id, owner="alice",
+            owner_generation=123.0, session_id="participant-session", turn_id="group-turn",
+            participant_id="participant-1", attempt_id=attempt_id,
+            objective=objective, caller_kind=caller_kind, workspace_digest=workspace,
+        )
     forged = {**task, "_server_group_task_origin": None}
     assert not valid_group_task_message(forged)
-    generation["value"] = 124.0
+    forged["metadata"] = {**task["metadata"], "caller_kind": "human"}
+    assert not valid_group_task_message(forged)
+    store.finish(job_claim, RunPhase.SUCCEEDED,
+                 final_event={"event": "round_completed", "turn_id": "group-turn"})
     assert not valid_group_task_message(task, owner="alice", session_id="participant-session")
 
 

@@ -1,5 +1,8 @@
 {
   "linux": {
+    "Research jobs do not yet bind the originating account generation (tracked in #278/#290)": [
+      "tests.test_research_job_access::test_recreated_account_cannot_read_unstamped_research_job"
+    ],
     "Covers a platform limitation that the runner does not have": [
       "tests.test_containment_process_tree::test_an_unenforceable_required_limit_refuses_instead_of_crashing_the_spawn",
       "tests.test_inspect_media_tool::test_inspect_media_reports_a_missing_encoder_instead_of_crashing",

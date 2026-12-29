@@ -641,7 +641,7 @@ def test_rename_repoints_grants_and_merges_collisions(env):
     assert env.grants() == [("n1", "bobby", "edit"), ("n2", "bobby", "edit")]
 
 
-async def test_rename_route_moves_grants_in_the_same_transaction(env, monkeypatch):
+async def test_rename_route_moves_grants_in_the_same_transaction(env, monkeypatch, tmp_path):
     import routes.auth_routes as ar
     env.seed("n1", owner="alice", shares=[("bob", "edit")])
 
@@ -657,6 +657,7 @@ async def test_rename_route_moves_grants_in_the_same_transaction(env, monkeypatc
             return True
 
     am = _RenameAuth()
+    am.auth_path = str(tmp_path / "auth.json")
     app = FastAPI()
     app.state.auth_manager = am
     app.include_router(ar.setup_auth_routes(am))

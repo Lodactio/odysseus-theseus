@@ -154,10 +154,13 @@ def _append_internal_chat_objective(ctx, request, *, owner, session_id, message)
         "metadata": {
             "source": "group participant objective",
             "request_kind": "group_participant",
+            "origin_id": origin.origin_id,
             "group_turn_id": origin.turn_id,
             "participant_id": origin.participant_id,
             "attempt_id": origin.attempt_id,
             "caller_kind": origin.caller_kind,
+            "workspace_digest": origin.workspace_digest,
+            "objective_digest": origin.objective_digest,
             **(
                 {"trusted": False, "tool_gate_untrusted": True}
                 if origin.caller_kind == "internal_tool" else {}

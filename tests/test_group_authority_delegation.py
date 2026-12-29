@@ -18,8 +18,8 @@ from src.agent_runtime.authority import (
     AUTHORITY_TICKET_HEADER,
     OperationGrant,
     RequestAuthority,
-    _DELEGATED_TICKETS,
-    _tickets_lock,
+    clear_delegated_authority_tickets,
+    count_delegated_authority_tickets,
     consume_delegated_authority_ticket,
     issue_delegated_authority_ticket,
     request_authority_for_http,
@@ -67,8 +67,7 @@ def _grant_authority(owner: str, session_id: str, tools: tuple[str, ...]) -> Req
 
 
 def _clear_tickets() -> None:
-    with _tickets_lock():
-        _DELEGATED_TICKETS.clear()
+    clear_delegated_authority_tickets()
 
 
 def _parse_sse(text: str) -> list[dict]:
@@ -415,8 +414,7 @@ def test_group_turn_from_internal_caller_omits_authority_ticket():
     assert r.status_code == 200
     assert len(seen_headers) == 1
     assert AUTHORITY_TICKET_HEADER not in seen_headers[0]
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
+    assert count_delegated_authority_tickets() == 0
 
 
 def test_external_caller_cannot_consume_valid_ticket_header():
@@ -508,8 +506,7 @@ def test_setup_failure_revokes_already_minted_tickets():
         json={"participants": [{"participant_id": "p0", "session_id": "s0"}], "message": "hi"},
     )
     assert r.status_code == 500
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
+    assert count_delegated_authority_tickets() == 0
 
 
 def test_concurrent_ticket_consumption_allows_exactly_one_winner():
@@ -531,28 +528,22 @@ def test_concurrent_ticket_consumption_allows_exactly_one_winner():
     assert winners[0].session_id == "s1"
 
 
-def test_ticket_registry_enforces_max_capacity_and_purges_expired():
-    from src.agent_runtime.authority import _MAX_DELEGATED_TICKETS
-
+def test_ticket_registry_enforces_max_capacity_and_purges_expired(job_database, monkeypatch):
+    from src.delegated_ticket_store import DelegatedTicketStore
     origin = _grant_authority("alice", "s1", ("web_search",))
-    with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
-        now = time.monotonic()
-        with _tickets_lock():
-            _DELEGATED_TICKETS.clear()
-            for i in range(_MAX_DELEGATED_TICKETS):
-                _DELEGATED_TICKETS[f"active-{i}"] = (origin, "alice", "s1", now + 60.0)
-        with pytest.raises(RuntimeError, match="capacity exceeded"):
-            issue_delegated_authority_ticket(origin, target_session_id="s1")
+    now = [1_000_000]
+    monkeypatch.setattr("src.delegated_ticket_store._now_ms", lambda: now[0])
+    store = DelegatedTicketStore(job_database, max_tickets=2)
+    store.issue(origin, owner="alice", session_id="s1", ttl_seconds=60)
+    store.issue(origin, owner="alice", session_id="s1", ttl_seconds=1)
+    with pytest.raises(RuntimeError, match="capacity exceeded"):
+        store.issue(origin, owner="alice", session_id="s1", ttl_seconds=60)
 
-        # Expired entries are purged before rejecting a new ticket.
-        with _tickets_lock():
-            _DELEGATED_TICKETS.pop("active-0")
-            _DELEGATED_TICKETS["expired-0"] = (origin, "alice", "s1", now - 1.0)
-        minted = issue_delegated_authority_ticket(origin, target_session_id="s1")
-        assert minted
-        with _tickets_lock():
-            assert "expired-0" not in _DELEGATED_TICKETS
-            assert len(_DELEGATED_TICKETS) == _MAX_DELEGATED_TICKETS
+    # The expired row is purged before checking durable-table capacity.
+    now[0] += 1_001
+    minted = store.issue(origin, owner="alice", session_id="s1", ttl_seconds=60)
+    assert minted
+    assert store.count() == 2
 
 
 def test_consumed_authority_detects_mid_turn_account_revocation():
@@ -582,17 +573,77 @@ def test_internal_tool_request_cannot_submit_user_approval():
     require_user_approval_request(_fake_request(current_user="alice"))
 
 
-def test_group_origin_bridge_appends_only_bound_nonconversational_task(monkeypatch):
+def test_group_origin_bridge_appends_only_bound_nonconversational_task(
+    job_database, tmp_path, monkeypatch,
+):
     from fastapi import HTTPException
+    from core import auth
     from routes.chat_routes import _append_internal_chat_objective
-    from src.group_task_context import GROUP_TASK_CLAIM_HEADER, issue_group_task_claim
-
-    monkeypatch.setattr("src.agent_runtime.authority._owner_created", lambda owner: 123.0)
-    objective = "Check deployment status."
-    token = issue_group_task_claim(
-        owner="alice", session_id="s1", turn_id="g1", participant_id="p1",
-        attempt_id="p1:1", objective=objective, caller_kind="human",
+    from src.group_jobs import start_turn
+    from src.job_store import JobStore
+    from src.group_task_context import (
+        GROUP_TASK_CLAIM_HEADER, group_objective_digest, group_origin_id,
+        group_workspace_digest, issue_group_task_claim,
     )
+
+    class AuthManager:
+        is_configured = True
+        auth_path = str(tmp_path / "auth.json")
+
+        def get_user_created_stamp(self, owner):
+            return 123.0 if owner.casefold() == "alice" else None
+
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: AuthManager())
+    monkeypatch.setattr("src.agent_runtime.authority._owner_created", lambda owner: 123.0)
+    workspace = group_workspace_digest("")
+    store = JobStore()
+
+    def admitted_claim(turn_id, objective, caller_kind):
+        objective_digest = group_objective_digest(objective)
+        origin_id = group_origin_id(
+            owner="alice", owner_generation=123.0, turn_id=turn_id,
+            objective_digest=objective_digest, caller_kind=caller_kind,
+            workspace_digest=workspace,
+        )
+        claim = start_turn(
+            store, "alice", 123.0, turn_id, f"request:{turn_id}",
+            context_options={
+                "caller_kind": caller_kind,
+                "workspace_digest": workspace,
+                "origin": {
+                    "origin_id": origin_id,
+                    "source_turn_id": turn_id,
+                    "owner_generation": 123.0,
+                    "caller_kind": caller_kind,
+                    "workspace_digest": workspace,
+                    "objective": objective,
+                    "objective_digest": objective_digest,
+                },
+                "participants": [{"participant_id": "p1", "session_id": "s1"}],
+            },
+        )
+        assert claim is not None
+        store.renew(claim, events=[{
+            "event": "participant_attempt_started",
+            "origin_id": origin_id,
+            "turn_id": turn_id,
+            "participant_id": "p1",
+            "session_id": "s1",
+            "attempt_id": f"{turn_id}:attempt-1",
+            "objective_digest": objective_digest,
+            "caller_kind": caller_kind,
+            "workspace_digest": workspace,
+        }])
+        return issue_group_task_claim(
+            origin_id=origin_id, job_id=claim.job_id, owner="alice",
+            owner_generation=123.0, session_id="s1", turn_id=turn_id,
+            participant_id="p1", attempt_id=f"{turn_id}:attempt-1",
+            objective=objective, caller_kind=caller_kind,
+            workspace_digest=workspace,
+        )
+
+    objective = "Check deployment status."
+    token = admitted_claim("g1", objective, "human")
     request = SimpleNamespace(headers={GROUP_TASK_CLAIM_HEADER: token})
     ctx = SimpleNamespace(messages=[], route_messages=[])
     _append_internal_chat_objective(
@@ -603,6 +654,7 @@ def test_group_origin_bridge_appends_only_bound_nonconversational_task(monkeypat
     assert task["role"] == "server_task"
     assert task["metadata"]["request_kind"] == "group_participant"
     assert task["metadata"]["group_turn_id"] == "g1"
+    assert task["metadata"]["origin_id"]
     assert task["metadata"]["caller_kind"] == "human"
     assert task["content"] == objective
     assert task is ctx.route_messages[0]
@@ -615,10 +667,7 @@ def test_group_origin_bridge_appends_only_bound_nonconversational_task(monkeypat
     assert exc_info.value.status_code == 403
 
     internal_objective = "Summarize the participant updates."
-    internal_claim = issue_group_task_claim(
-        owner="alice", session_id="s1", turn_id="g2", participant_id="p1",
-        attempt_id="p1:1", objective=internal_objective, caller_kind="internal_tool",
-    )
+    internal_claim = admitted_claim("g2", internal_objective, "internal_tool")
     internal_ctx = SimpleNamespace(messages=[], route_messages=[])
     _append_internal_chat_objective(
         internal_ctx,
@@ -635,85 +684,55 @@ def test_group_origin_bridge_appends_only_bound_nonconversational_task(monkeypat
     assert security.prompt_external_untrusted_seen is True
 
 
-def test_participant_failure_isolation_and_ticket_cleanup(monkeypatch):
-    captured_tickets: dict[str, str] = {}
-    captured_origins: dict[str, str] = {}
+def test_participant_failure_isolation_and_ticket_cleanup(job_database, tmp_path, monkeypatch):
+    from core import auth
+    from routes.group_routes import GroupTurnCreate, setup_group_routes
+
+    class AuthManager:
+        is_configured = True
+        auth_path = str(tmp_path / "auth.json")
+
+        def get_user_created_stamp(self, owner):
+            return 123.0 if owner.casefold() == "alice" else None
+
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: AuthManager())
     monkeypatch.setattr("src.agent_runtime.authority._owner_created", lambda owner: 123.0)
     monkeypatch.setattr("routes.group_routes._require_owner", lambda request: "alice")
-    monkeypatch.setattr("routes.group_routes.is_internal_tool_request", lambda request: False)
+    monkeypatch.setattr("routes.group_routes.is_internal_tool_request", lambda request: True)
 
-    def _authority(_request, _message, *, owner, session_id, **_kwargs):
-        return _grant_authority(owner, session_id, ("bash",))
+    def generate_reply_factory(_owner):
+        async def generate(participant, _message):
+            if participant.participant_id == "p0":
+                raise RuntimeError("participant chat request failed")
+            return "ok-s1"
+        return generate
 
-    monkeypatch.setattr("routes.group_routes.request_authority_for_http", _authority)
+    async def inject_peer(_owner, _session_id, _payload):
+        return None
 
-    class _MixedStream:
-        def __init__(self, status_code: int, lines: list[str]):
-            self.status_code = status_code
-            self._lines = lines
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return None
-
-        async def aiter_lines(self):
-            for line in self._lines:
-                yield line
-
-    class _MixedClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return None
-
-        def stream(self, method, url, data=None, headers=None):
-            sid = data["session"]
-            captured_tickets[sid] = headers.get(AUTHORITY_TICKET_HEADER, "")
-            from src.group_task_context import GROUP_TASK_CLAIM_HEADER
-            captured_origins[sid] = headers.get(GROUP_TASK_CLAIM_HEADER, "")
-            if sid == "s0":
-                # chat_stream reports a pre-model failure as an SSE error on
-                # HTTP 200. It must not be mistaken for an empty completion.
-                return _MixedStream(200, [
-                    "event: error",
-                    'data: {"error":"agent request has no genuine user message","status":500}',
-                    "",
-                    "data: [DONE]",
-                ])
-            return _MixedStream(200, [
-                f'data: {{"delta": "ok-{sid}"}}',
-                "data: [DONE]",
-            ])
-
-        async def post(self, *args, **kwargs):
-            return SimpleNamespace(status_code=200)
-
-    router = setup_group_routes()
+    router = setup_group_routes(
+        generate_reply_factory=generate_reply_factory,
+        inject_peer_factory=lambda owner: lambda sid, payload: inject_peer(owner, sid, payload),
+    )
     endpoint = next(route.endpoint for route in router.routes if route.path == "/api/group/turns")
     request = _fake_request(current_user="alice")
-    from routes.group_routes import GroupTurnCreate
+    request.state.owner_created = 123.0
+    payload = __import__("routes.group_routes", fromlist=["GroupTurnCreate"]).GroupTurnCreate(
+        participants=[
+            {"participant_id": "p0", "session_id": "s0"},
+            {"participant_id": "p1", "session_id": "s1"},
+        ],
+        message="check status",
+        mode="round_robin",
+        shuffle=False,
+    )
 
     async def _run_route():
-        response = await endpoint(request, GroupTurnCreate(
-            participants=[
-                {"participant_id": "p0", "session_id": "s0"},
-                {"participant_id": "p1", "session_id": "s1"},
-            ],
-            message="check status",
-            mode="round_robin",
-            shuffle=False,
-        ))
+        response = await endpoint(request, payload)
         chunks = [chunk async for chunk in response.body_iterator]
         return response.status_code, "".join(chunks)
 
-    with patch("routes.group_routes.httpx.AsyncClient", _MixedClient):
-        status_code, sse_text = asyncio.run(_run_route())
+    status_code, sse_text = asyncio.run(_run_route())
     assert status_code == 200
     events = _parse_sse(sse_text)
     failed = [e for e in events if e["event"] == "participant_failed"]
@@ -721,10 +740,15 @@ def test_participant_failure_isolation_and_ticket_cleanup(monkeypatch):
     assert len(failed) == 1 and failed[0]["participant_id"] == "p0"
     assert len(completed) == 1 and completed[0]["completed_count"] == 1
     assert completed[0]["failed_count"] == 1
-    assert captured_origins["s0"] and captured_origins["s1"]
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
+    assert count_delegated_authority_tickets() == 0
 
+
+def test_http_200_participant_sse_error_is_not_an_empty_success():
+    from routes.group_routes import _participant_stream_payload_failed
+
+    assert _participant_stream_payload_failed("error", {"error": "no current request"})
+    assert _participant_stream_payload_failed("message", {"type": "error", "status": 500})
+    assert _participant_stream_payload_failed("message", {"delta": "ok"}) is False
 
 def test_ordinary_and_delegated_authority_policy_parity():
     from src.tool_policy import ToolPolicy
@@ -1417,7 +1441,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import patch
 import routes.group_routes as gr
-from src.agent_runtime.authority import _DELEGATED_TICKETS, _tickets_lock
+from src.agent_runtime.authority import count_delegated_authority_tickets
 
 async def main():
     q_filled = asyncio.Event()
@@ -1469,8 +1493,7 @@ async def main():
     assert snap["status"] == "completed"
     assert snap["finished"] is True
     assert any(ev["data"].get("event") == "round_completed" for ev in snap["events"])
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
+    assert count_delegated_authority_tickets() == 0
 
     print("OK_EXECUTION_COMPLETED_CLEANLY")
 
@@ -1501,7 +1524,7 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import patch
 from routes.group_routes import GroupParticipantIn, GroupTurnCreate, setup_group_routes
-from src.agent_runtime.authority import _DELEGATED_TICKETS, _tickets_lock
+from src.agent_runtime.authority import count_delegated_authority_tickets
 
 async def main():
     stream_entered = asyncio.Event()
@@ -1593,8 +1616,7 @@ async def main():
         await it.aclose()
         assert reader_cancelled is False
         assert stream_closed is False
-        with _tickets_lock():
-            assert len(_DELEGATED_TICKETS) == 1
+        assert count_delegated_authority_tickets() == 1
 
         # Explicit authorized cancel terminates execution and cleans up all tasks & tickets.
         await cancel_ep(request=req_obj, turn_id="grp-explicit-cancel")
@@ -1612,8 +1634,7 @@ async def main():
         t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
     ]
     assert leftover == []
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
+    assert count_delegated_authority_tickets() == 0
 
     # Reusing turn_id must now succeed (not 409).
     with (
@@ -1625,8 +1646,7 @@ async def main():
         frames = [frame async for frame in it2]
         assert any("round_completed" in f for f in frames)
 
-    with _tickets_lock():
-        assert _DELEGATED_TICKETS == {}
+    assert count_delegated_authority_tickets() == 0
 
     print("OK_EXPLICIT_CANCEL_CLEAN")
 
