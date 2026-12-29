@@ -2,6 +2,7 @@
 
 import json
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -118,13 +119,20 @@ def test_document_receipt_does_not_support_a_different_or_filesystem_claim():
     'The document is named hello_world.py.',
     'I created the editor document hello_world.py.',
 ])
-def test_native_document_call_through_agent_uses_the_matching_receipt(job_database, monkeypatch, followup_text):
+def test_native_document_call_through_agent_uses_the_matching_receipt(job_database, tmp_path, monkeypatch, followup_text):
+    from core import auth
     from core.database import Document, Session
     from src import agent_loop, database, llm_core
     from src.agent_runtime.authority import OperationGrant, RequestAuthority
     from tests.helpers.model_server import ModelServer, openai_answer
 
     monkeypatch.setattr(database, "SessionLocal", job_database)
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    manager = SimpleNamespace(
+        is_configured=True, auth_path=str(tmp_path / "auth.json"),
+        get_user_created_stamp=lambda owner: 123.0 if owner == "alice" else None,
+    )
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
     monkeypatch.setattr(llm_core, "_http_client", None)
     monkeypatch.setattr(llm_core, "_dead_hosts", {})
     # Native-tool incompatibility is cached by endpoint URL and model. The
@@ -140,7 +148,10 @@ def test_native_document_call_through_agent_uses_the_matching_receipt(job_databa
     server.answers = [openai_answer(tool=("create_document", {
         "title": "hello_world.py", "language": "python", "content": "print('hello')",
     })), openai_answer("Created the editor document hello_world.py.")]
-    authority = RequestAuthority("test", "alice", "chat", "", (OperationGrant("create_document"),))
+    authority = RequestAuthority(
+        "test", "alice", "chat", "", (OperationGrant("create_document"),),
+        owner_created=manager.get_user_created_stamp("alice"),
+    )
 
     async def run():
         return [chunk async for chunk in agent_loop.stream_agent_loop(
@@ -159,9 +170,11 @@ def test_native_document_call_through_agent_uses_the_matching_receipt(job_databa
     db = job_database()
     documents = db.query(Document).filter(Document.title == "hello_world.py").all()
     db.close()
-    assert len(documents) == 1
     events = [json.loads(line[6:]) for chunk in chunks for line in chunk.splitlines()
               if line.startswith('data: {')]
+    assert len(documents) == 1, [event for event in events if event.get("type") in {
+        "tool_output", "final_response", "error",
+    }]
     output = next(event for event in events if event.get('type') == 'tool_output'
                   and event.get('tool') == 'create_document')
     assert output['tool_call_id'] == 'call_create_document' and output['execution_attempted']

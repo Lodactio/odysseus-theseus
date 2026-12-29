@@ -636,7 +636,9 @@ class TestAppendToolResultsNativeContent:
         # tool result follows as a role:tool message keyed by tool_call_id
         assert messages[1]["role"] == "tool"
         assert messages[1]["tool_call_id"] == "call_abc"
-        assert messages[1]["content"] == "page text"
+        assert messages[1]["content"].splitlines()[1:] == [
+            "<<<UNTRUSTED_SOURCE_DATA>>>", "Source: web_fetch", "page text", "<<<END_UNTRUSTED_SOURCE_DATA>>>",
+        ]
 
     def test_whitespace_only_text_yields_null_content(self):
         messages = []

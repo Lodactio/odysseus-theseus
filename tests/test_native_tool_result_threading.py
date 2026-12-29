@@ -116,6 +116,8 @@ def test_append_threads_result_to_correct_tool_call_id():
     tool_msgs = [m for m in messages if m.get("role") == "tool"]
     assert len(tool_msgs) == 1
     assert tool_msgs[0]["tool_call_id"] == "B"
-    assert tool_msgs[0]["content"] == "RESULT"
+    assert tool_msgs[0]["content"].splitlines()[1:] == [
+        "<<<UNTRUSTED_SOURCE_DATA>>>", "Source: web_search", "RESULT", "<<<END_UNTRUSTED_SOURCE_DATA>>>",
+    ]
     asst = next(m for m in messages if m.get("role") == "assistant")
     assert [tc["id"] for tc in asst["tool_calls"]] == ["B"]
