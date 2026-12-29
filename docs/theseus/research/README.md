@@ -4,6 +4,7 @@ Retain dated, source-linked research on external harnesses, providers, integrati
 
 | Date | Document |
 | --- | --- |
+| 2026-12-29 | [Deep Research baseline inventory (Campaign #290, Slice 1)](2026-12-29-deep-research-baseline-inventory.md) |
 | 2026-12-26 | [Code graphs and repository intelligence](2026-12-26-code-graphs.md) |
 | 2026-12-26 | [Graph-backed context assembly and handoffs](2026-12-26-graph-backed-context-and-handoffs.md) |
 | 2026-12-26 | [Self-hosted AI interfaces: what Theseus should take from five projects](2026-12-26-self-hosted-ai-interfaces.md) |
