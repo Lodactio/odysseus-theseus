@@ -4,6 +4,7 @@ Retain dated, source-linked research on external harnesses, providers, integrati
 
 | Date | Document |
 | --- | --- |
+| 2026-12-27 | [Before adding another compute operation](2026-12-27-worker-architecture.md) |
 | 2026-12-26 | [Code graphs and repository intelligence](2026-12-26-code-graphs.md) |
 | 2026-12-26 | [Graph-backed context assembly and handoffs](2026-12-26-graph-backed-context-and-handoffs.md) |
 | 2026-12-26 | [Self-hosted AI interfaces: what Theseus should take from five projects](2026-12-26-self-hosted-ai-interfaces.md) |
