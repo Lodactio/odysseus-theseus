@@ -1591,7 +1591,7 @@ def test_start_research_auth_disabled_requires_an_absent_uuid_for_prior_report(
         assert job.input.inputs == ()
 
 
-def _spinoff_oauth_client(monkeypatch, manager, generation, account_id, resolve_endpoint):
+def _spinoff_oauth_client(monkeypatch, generation, account_id, resolve_endpoint):
     from routes.research import research_routes
 
     class Session:
@@ -1656,21 +1656,18 @@ def test_spinoff_oauth_refresh_serializes_same_owner_delete_but_not_other_owner(
     refresh_entered = threading.Event()
     release_refresh = threading.Event()
     delete_started = threading.Event()
-    delete_done = threading.Event()
+    delete_acquired = threading.Event()
     bob_done = threading.Event()
-    guard_state = threading.local()
-    real_guard = account_operations.account_lifecycle
+    real_deletion_guard = manager.account_deletion_guard
 
     @contextmanager
-    def observed_guard(owner, stamp):
-        with real_guard(owner, stamp):
-            guard_state.owner = owner
-            try:
-                yield
-            finally:
-                del guard_state.owner
+    def observe_delete_guard(username):
+        delete_started.set()
+        with real_deletion_guard(username):
+            delete_acquired.set()
+            yield
 
-    monkeypatch.setattr(research_routes, "account_lifecycle", observed_guard)
+    monkeypatch.setattr(manager, "account_deletion_guard", observe_delete_guard)
     endpoint = SimpleNamespace(
         base_url="https://chatgpt.com/backend-api/codex", api_key=None,
         provider_auth_id="auth-ada", cached_models='["gpt-5"]', hidden_models=None,
@@ -1678,7 +1675,6 @@ def test_spinoff_oauth_refresh_serializes_same_owner_delete_but_not_other_owner(
 
     def refresh(_auth_id, owner=None):
         assert owner == "ada"
-        assert getattr(guard_state, "owner", None) == owner
         refresh_entered.set()
         assert release_refresh.wait(10)
         return {"base_url": endpoint.base_url, "api_key": "mock-access-token"}
@@ -1691,7 +1687,7 @@ def test_spinoff_oauth_refresh_serializes_same_owner_delete_but_not_other_owner(
         ),
     )
     client, sessions = _spinoff_oauth_client(
-        monkeypatch, manager, generation, account_id, research_routes.resolve_endpoint,
+        monkeypatch, generation, account_id, research_routes.resolve_endpoint,
     )
     results = {}
 
@@ -1699,9 +1695,7 @@ def test_spinoff_oauth_refresh_serializes_same_owner_delete_but_not_other_owner(
         results["response"] = client.post("/api/research/spinoff/rp-refresh")
 
     def delete_account():
-        delete_started.set()
         results["deleted"] = manager.delete_user("ada", "admin")
-        delete_done.set()
 
     def unrelated_owner_work():
         with account_operations.account_lifecycle("bob", bob_generation):
@@ -1716,10 +1710,7 @@ def test_spinoff_oauth_refresh_serializes_same_owner_delete_but_not_other_owner(
         assert refresh_entered.wait(5)
         deleter.start()
         assert delete_started.wait(5)
-        with pytest.raises(LifecycleBusy):
-            with owner_lifecycle(manager.auth_path, "ada", blocking=False):
-                pytest.fail("same-owner refresh did not hold its lifecycle lock")
-        assert not delete_done.is_set(), "same-owner deletion passed an in-flight guarded refresh"
+        assert not delete_acquired.wait(0.2), "same-owner deletion passed an in-flight protected operation"
         unrelated.start()
         assert bob_done.wait(5), "one owner's refresh blocked unrelated-owner lifecycle work"
     finally:
@@ -1732,12 +1723,20 @@ def test_spinoff_oauth_refresh_serializes_same_owner_delete_but_not_other_owner(
 
     assert not spinoff.is_alive() and not deleter.is_alive() and not unrelated.is_alive()
     assert results["response"].status_code == 200, results["response"].text
+    assert delete_acquired.is_set()
     assert results["deleted"] is True
     assert len(sessions.created) == 1
 
 
-def test_spinoff_oauth_refresh_timeout_releases_account_lifecycle_guard(
-    job_database, monkeypatch, tmp_path,
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param(TimeoutError("mocked token refresh timeout"), id="timeout"),
+        pytest.param(RuntimeError("mocked token refresh failure"), id="error"),
+    ],
+)
+def test_spinoff_oauth_refresh_failure_releases_account_lifecycle_guard(
+    job_database, monkeypatch, tmp_path, failure,
 ):
     from core import account_operations
     from routes.research import research_routes
@@ -1752,7 +1751,7 @@ def test_spinoff_oauth_refresh_timeout_releases_account_lifecycle_guard(
     def timed_out(_auth_id, owner=None):
         assert owner == "ada"
         refresh_calls.append(owner)
-        raise TimeoutError("mocked token refresh timeout")
+        raise failure
 
     monkeypatch.setattr("src.chatgpt_subscription.resolve_runtime_credentials", timed_out)
     monkeypatch.setattr(
@@ -1762,7 +1761,7 @@ def test_spinoff_oauth_refresh_timeout_releases_account_lifecycle_guard(
         ),
     )
     client, sessions = _spinoff_oauth_client(
-        monkeypatch, manager, generation, account_id, research_routes.resolve_endpoint,
+        monkeypatch, generation, account_id, research_routes.resolve_endpoint,
     )
 
     response = client.post("/api/research/spinoff/rp-refresh")
