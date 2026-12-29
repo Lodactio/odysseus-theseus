@@ -949,6 +949,7 @@ def test_report_snapshot_reads_are_inside_account_lifecycle_guard(
 
     account_id = ADA_REPORT_ID
     generation = 7.0
+    guard_state = {"held": False}
 
     class FakeSession:
         endpoint_url = ""
@@ -969,10 +970,12 @@ def test_report_snapshot_reads_are_inside_account_lifecycle_guard(
             raise KeyError(_session_id)
 
         def create_session(self, **_kwargs):
+            assert guard_state["held"]
             self.created = FakeSession()
             return self.created
 
         def save_sessions(self):
+            assert guard_state["held"]
             pass
 
     session_manager = FakeSessionManager() if endpoint == "spinoff" else None
@@ -990,7 +993,6 @@ def test_report_snapshot_reads_are_inside_account_lifecycle_guard(
         return function(*args, **kwargs)
 
     monkeypatch.setattr(research_routes.asyncio, "to_thread", run_inline)
-    guard_state = {"held": False}
 
     @contextmanager
     def guarded_lifecycle(_owner, _generation):
@@ -1067,6 +1069,84 @@ def test_report_snapshot_reads_are_inside_account_lifecycle_guard(
     else:
         assert response["source_count"] == 1
         assert session_manager.created is not None
+
+
+def test_spinoff_refuses_to_persist_snapshot_after_deletion_wins_gap(tmp_path, monkeypatch):
+    import asyncio
+    from contextlib import contextmanager
+    from fastapi import HTTPException
+    from routes.research import research_routes
+    from starlette.requests import Request
+
+    account_id, generation = ADA_REPORT_ID, 7.0
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(research_routes, "DEEP_RESEARCH_DIR", str(tmp_path))
+    monkeypatch.setattr(research_routes, "get_current_user", lambda request: request.state.current_user)
+    monkeypatch.setattr(research_routes, "_auth_disabled", lambda: False)
+    account_resolutions = []
+    def admitted_account(_user, stamp):
+        account_resolutions.append(stamp)
+        # Deletion completed after the report snapshot, so the stale request
+        # generation no longer resolves to an active account on the second guard.
+        return account_id if len(account_resolutions) == 1 and stamp == generation else None
+
+    monkeypatch.setattr(research_routes, "admitted_research_account_id", admitted_account)
+
+    @contextmanager
+    def deletion_wins_before_second_guard(_owner, _generation):
+        yield
+
+    monkeypatch.setattr(research_routes, "account_lifecycle", deletion_wins_before_second_guard)
+
+    async def run_inline(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(research_routes.asyncio, "to_thread", run_inline)
+    handler = SimpleNamespace(
+        _active_tasks={"rp-current": {
+            "owner": "ada", RESEARCH_ACCOUNT_ID: account_id,
+            "status": rh.RESEARCH_STATUS_DONE,
+        }},
+        get_result=lambda _sid: "private report",
+        get_sources=lambda _sid: ["source"],
+    )
+
+    class FakeSessionManager:
+        created = None
+
+        def get_session(self, _session_id):
+            raise KeyError(_session_id)
+
+        def create_session(self, **_kwargs):
+            self.created = object()
+            return self.created
+
+        def save_sessions(self):
+            pass
+
+    session_manager = FakeSessionManager()
+    monkeypatch.setattr(
+        "routes.research.research_routes.resolve_endpoint",
+        lambda *_args, **_kwargs: ("http://endpoint/v1", "model", {}),
+    )
+    router = research_routes.setup_research_routes(handler, session_manager=session_manager)
+    route = next(
+        route.endpoint for route in router.routes
+        if getattr(route, "path", "") == "/api/research/spinoff/{session_id}"
+    )
+    request = Request({
+        "type": "http", "method": "POST", "path": "/api/research/spinoff/rp-current",
+        "headers": [], "server": ("testserver", 80), "scheme": "http",
+        "query_string": b"", "client": ("testclient", 123), "root_path": "",
+    })
+    request.state.current_user = "ada"
+    request.state.owner_created = generation
+    request.state.api_token = False
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(route(session_id="rp-current", request=request))
+    assert caught.value.status_code == 404
+    assert account_resolutions == [generation, generation]
+    assert session_manager.created is None
 
 
 def test_start_research_stamps_only_a_canonical_account_id(job_database, monkeypatch, tmp_path):
