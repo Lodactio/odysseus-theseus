@@ -9,6 +9,7 @@ export function watchJobStatus() {
   const badges = targets.map(target => {
     const badge = document.createElement('span');
     badge.className = 'job-status-badge';
+    badge.hidden = true;
     badge.setAttribute('role', 'status');
     target.append(badge);
     return badge;

@@ -952,6 +952,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
         badge, { timeout: 5000 });
       assert.equal(await observer.evaluate(() => localStorage.getItem('cookbook-tasks')), null);
       const bobSummary = await bobPage.request.get(`${baseUrl}/api/jobs/status?owner=alice`);
+      assert.equal(bobSummary.status(), 200, `${label}: bob /api/jobs/status?owner=alice should return 200`);
       assert.equal((await bobSummary.json()).active_jobs, 0);
       const bobResume = await bobPage.request.get(`${baseUrl}/api/group/turns/${continuityTurnId}/resume?last_event_id=0`);
       assert.equal(bobResume.status(), 404, `${label}: bob resuming alice's turn must return 404`);
@@ -1044,6 +1045,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       await secondDevice.pages()[0].waitForFunction(selector =>
         document.querySelector(selector)?.title.includes('pending approval'), badge, { timeout: 25000 });
       const bobSummary = await bobContext.request.get(`${baseUrl}/api/jobs/status`);
+      assert.equal(bobSummary.status(), 200, `${label}: bob /api/jobs/status should return 200`);
       assert.equal((await bobSummary.json()).pending_approvals, 0);
     }
 

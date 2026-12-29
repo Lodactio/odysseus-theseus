@@ -236,3 +236,99 @@ def test_status_excludes_replaced_accounts_and_expired_claims(tmp_path, monkeypa
     future = job_store.utcnow_naive() + timedelta(seconds=job_store.claim_seconds() + 1)
     monkeypatch.setattr(job_store, "utcnow_naive", lambda: future)
     assert store.active_count(other, None) == 0
+
+
+def test_active_count_matches_owner_is_current_for_owner_created_variants(tmp_path, monkeypatch):
+    import core.auth as auth_module
+    from sqlalchemy import delete
+    from core.database import ExecutionJob
+    from src.execution.job import Placement
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    manager = auth_module.AuthManager(str(tmp_path / "auth.json"))
+    assert manager.create_user("alice", "alice-password-1")
+    assert manager.is_configured is True
+    monkeypatch.setattr(auth_module, "_DEFAULT_AUTH_MANAGER", manager)
+    alice_gen = manager.get_user_created_stamp("alice")
+    assert isinstance(alice_gen, float)
+
+    store = _sqlite_store(tmp_path)
+    caller = Caller(user="alice", kind="app")
+    kind = JobKind(name="status_test", version=1, placements=(Placement.THREAD,))
+
+    cases = [
+        # (name, raw_input, expected_current, expected_with_alice_gen, expected_with_none, extra_gen_checks)
+        ("explicit_null", {"objective": "x", "options": {"owner_created": None}}, False, 0, 0, []),
+        ("options_absent", {"objective": "x"}, True, 1, 1, []),
+        ("options_null", {"objective": "x", "options": None}, True, 1, 1, []),
+        ("options_empty", {"objective": "x", "options": {}}, True, 1, 1, []),
+        ("non_numeric_string", {"objective": "x", "options": {"owner_created": "not-a-float"}}, False, 0, 0, [(0.0, 0)]),
+        ("numeric_string", {"objective": "x", "options": {"owner_created": str(alice_gen)}}, False, 0, 0, []),
+        ("bool_true", {"objective": "x", "options": {"owner_created": True}}, False, 0, 0, [(1.0, 0)]),
+        ("bool_false", {"objective": "x", "options": {"owner_created": False}}, False, 0, 0, [(0.0, 0)]),
+        ("mismatched_float", {"objective": "x", "options": {"owner_created": alice_gen - 10.0}}, False, 0, 0, []),
+        ("matching_float", {"objective": "x", "options": {"owner_created": alice_gen}}, True, 1, 0, []),
+        ("matching_int", {"objective": "x", "options": {"owner_created": int(alice_gen)}}, alice_gen == int(alice_gen),
+         1 if alice_gen == int(alice_gen) else 0, 0, [(float(int(alice_gen)), 1)]),
+    ]
+
+    for name, raw_input, expected_current, expected_alice, expected_none, extra_checks in cases:
+        with store._transaction() as db:
+            db.execute(delete(ExecutionJob))
+        job, _ = store.start(kind, caller, JobInput(objective="x"))
+        with store._transaction() as db:
+            row = db.get(ExecutionJob, job.id)
+            row.input = raw_input
+        loaded = store.load(job.id)
+        assert loaded is not None, name
+        assert loaded.owner_is_current() is expected_current, name
+        assert store.active_count(caller, alice_gen) == expected_alice, name
+        assert store.active_count(caller, None) == expected_none, name
+        for test_gen, expected_count in extra_checks:
+            assert store.active_count(caller, test_gen) == expected_count, f"{name} gen={test_gen}"
+
+
+def test_status_endpoint_excludes_explicit_null_owner_created_under_configured_auth(tmp_path, monkeypatch):
+    import core.auth as auth_module
+    from src import tool_approvals
+    from src.execution.job import Placement
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(tool_approvals, "tool_approval_store", tool_approvals.ToolApprovalStore())
+    manager = auth_module.AuthManager(str(tmp_path / "auth.json"))
+    assert manager.create_user("alice", "alice-password-1")
+    assert manager.is_configured is True
+    monkeypatch.setattr(auth_module, "_DEFAULT_AUTH_MANAGER", manager)
+    alice_gen = manager.get_user_created_stamp("alice")
+    assert isinstance(alice_gen, float)
+
+    store = _sqlite_store(tmp_path)
+    caller = Caller(user="alice", kind="app")
+    kind = JobKind(name="group_turn_test", version=1, placements=(Placement.LOOP,))
+
+    # Simulate a job written with explicit JSON {"owner_created": null} in auth-disabled mode.
+    stale_job, _ = store.start(kind, caller, JobInput(objective="old", options={"owner_created": None}))
+    assert stale_job.owner_is_current() is False
+    assert store.get(stale_job.id, caller) is None
+
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_alice(request, call_next):
+        request.state.current_user = "alice"
+        request.state.owner_created = alice_gen
+        return await call_next(request)
+
+    app.include_router(setup_job_routes(job_store=store))
+    client = TestClient(app)
+
+    r1 = client.get("/api/jobs/status")
+    assert r1.status_code == 200
+    assert r1.json()["active_jobs"] == 0
+
+    # A job stamped with Alice's current generation is counted.
+    store.start(kind, caller, JobInput(objective="current", options={"owner_created": alice_gen}))
+    r2 = client.get("/api/jobs/status")
+    assert r2.status_code == 200
+    assert r2.json()["active_jobs"] == 1
+
