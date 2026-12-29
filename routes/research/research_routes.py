@@ -31,7 +31,7 @@ from src.research_jobs import (
     DELIVER_SUMMARY, RESEARCH_ACCOUNT_ID, RESEARCH_OWNER_CREATED_HEADER,
     _valid_account_id, admitted_research_account_id, finished_research_ids_for_account,
     research_identity_matches,
-    research_start_account, research_subject_has_jobs,
+    research_start_account, research_subject_has_jobs, research_subject_has_report_artifact,
 )
 from src.deep_research import (
     DEFAULT_MIN_ROUNDS,
@@ -678,7 +678,11 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             raise HTTPException(404, "Research not found")
         if decision != "unlink":
             return {"deleted": False}
-        if research_subject_has_jobs(session_id) or _stored_report_account(json_path) != account_id:
+        if (
+            research_subject_has_jobs(session_id)
+            or research_subject_has_report_artifact(session_id, json_path.name)
+            or _stored_report_account(json_path) != account_id
+        ):
             return {"deleted": False}
         try:
             json_path.unlink()

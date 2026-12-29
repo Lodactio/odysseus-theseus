@@ -172,6 +172,20 @@ def research_subject_has_jobs(subject: str) -> bool:
         return db.query(ExecutionJob.id).filter(ExecutionJob.subject == subject).first() is not None
 
 
+def research_subject_has_report_artifact(subject: str, location: str) -> bool:
+    """True while a task-level report artifact still names this report file."""
+    from core.database import ExecutionArtifact, ExecutionTask, SessionLocal
+
+    with SessionLocal() as db:
+        return db.query(ExecutionArtifact.id).join(
+            ExecutionTask, ExecutionArtifact.task_id == ExecutionTask.id,
+        ).filter(
+            ExecutionTask.kind == RESEARCH_KIND.name,
+            ExecutionTask.subject == subject,
+            ExecutionArtifact.location == location,
+        ).first() is not None
+
+
 def _require_access(owner: str, model: str) -> None:
     from core.auth import get_auth_manager
     from src.model_policy import require_model_allowed_for_owner

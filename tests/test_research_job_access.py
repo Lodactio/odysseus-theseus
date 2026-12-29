@@ -786,6 +786,64 @@ def test_delete_refuses_a_report_whose_account_does_not_match(job_database, tmp_
         assert db.query(database.ExecutionJob).count() == 1
 
 
+def test_delete_keeps_report_referenced_by_task_level_artifact(
+    job_database, tmp_path, monkeypatch,
+):
+    import asyncio
+    import json
+    from contextlib import nullcontext
+    from routes.research import research_routes
+
+    generation, account_id = 7.0, ADA_REPORT_ID
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(research_routes, "DEEP_RESEARCH_DIR", str(tmp_path))
+    monkeypatch.setattr(research_routes, "get_current_user", lambda request: request.state.current_user)
+    monkeypatch.setattr(research_routes, "_auth_disabled", lambda: False)
+    monkeypatch.setattr(
+        research_routes, "admitted_research_account_id",
+        lambda _user, stamp: account_id if stamp == generation else None,
+    )
+    monkeypatch.setattr(research_routes, "account_lifecycle", lambda *_args: nullcontext())
+
+    async def run_inline(function, *args, **kwargs):
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(research_routes.asyncio, "to_thread", run_inline)
+    report_path = tmp_path / "rp-1.json"
+    report_path.write_text(
+        json.dumps({"owner": "ada", "research_account_id": account_id}),
+        encoding="utf-8",
+    )
+    task_id, artifact_id = _fence_hex(101), _fence_hex(102)
+    with job_database() as db:
+        db.add(database.ExecutionTask(
+            id=task_id, owner="ada", kind=RESEARCH_KIND.name,
+            subject="rp-1", objective="research report",
+        ))
+        db.flush()
+        db.add(database.ExecutionArtifact(
+            id=artifact_id, task_id=task_id, job_id=None, owner="ada",
+            kind="research_report", media_type="application/json", size=1,
+            sha256="a" * 64, location=report_path.name,
+        ))
+        db.commit()
+
+    router = research_routes.setup_research_routes(SimpleNamespace(_active_tasks={}))
+    route = next(
+        route.endpoint for route in router.routes
+        if getattr(route, "path", "") == "/api/research/{session_id}"
+        and "DELETE" in getattr(route, "methods", set())
+    )
+    request = SimpleNamespace(state=SimpleNamespace(
+        current_user="ada", owner_created=generation, api_token=False,
+    ))
+    assert asyncio.run(route(session_id="rp-1", request=request)) == {"deleted": False}
+    assert report_path.exists()
+    with job_database() as db:
+        assert db.get(database.ExecutionArtifact, artifact_id) is not None
+        assert db.get(database.ExecutionTask, task_id) is not None
+
+
 def test_active_and_status_hide_stale_same_name_cache(tmp_path, monkeypatch):
     manager, generation, _account_id = _ada_account(tmp_path, monkeypatch)
     client, handler = _delete_app(tmp_path, monkeypatch, generation, manager)
