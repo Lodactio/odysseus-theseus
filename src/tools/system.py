@@ -75,6 +75,8 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         if args.get("names_only") is True:
             eligible = sm.index_for(owner=owner)
             if not eligible:
+                if sm.load(owner=owner):
+                    return {"results": "No eligible skills available."}
                 return {"results": "No skills yet. Create one with action='add'."}
             lines = [
                 f"{s['name']} (draft)" if s.get("status") == SKILL_STATUS_DRAFT else s["name"]

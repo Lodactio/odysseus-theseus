@@ -213,3 +213,39 @@ def test_manage_skills_names_only_view_and_search_on_demand(tmp_path, monkeypatc
     )
     assert "error" not in search_res
     assert "multimodal-evidence" in search_res["results"]
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    (False, False),
+    (True, True),
+    ("false", False),
+    ("0", False),
+    ("off", False),
+    ("no", False),
+    ("true", True),
+    ("1", True),
+    (1, False),
+    (None, False),
+])
+def test_skill_auto_inject_enabled_fails_closed_on_strings(value, expected):
+    assert agent_loop._skill_auto_inject_enabled({"skill_auto_inject": value}) is expected
+
+
+def test_manage_skills_names_only_empty_vs_ineligible_drafts(monkeypatch, tmp_path):
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("routes.prefs_routes._load_for_user", lambda owner: {"auto_approve_skills": True})
+    empty_res = asyncio.run(do_manage_skills(json.dumps({"action": "list", "names_only": True}), owner="bob"))
+    assert empty_res["results"] == "No skills yet. Create one with action='add'."
+
+    manager = SkillsManager(str(tmp_path))
+    manager.add_skill(
+        name="bob-ineligible-draft",
+        description="Unvetted draft.",
+        procedure=["Step 1"],
+        source="learned",
+        status="draft",
+        confidence=0.4,
+        owner="bob",
+    )
+    ineligible_res = asyncio.run(do_manage_skills(json.dumps({"action": "list", "names_only": True}), owner="bob"))
+    assert ineligible_res["results"] == "No eligible skills available."

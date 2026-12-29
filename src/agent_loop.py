@@ -227,7 +227,12 @@ def _skill_auto_inject_enabled(prefs: Any) -> bool:
     """Whether automatic relevance-based skill procedure injection is opted in."""
     if not isinstance(prefs, dict):
         return _SKILL_AUTO_INJECT_DEFAULT
-    return bool(prefs.get("skill_auto_inject", _SKILL_AUTO_INJECT_DEFAULT))
+    raw = prefs.get("skill_auto_inject", _SKILL_AUTO_INJECT_DEFAULT)
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        return raw.strip().lower() in TRUTHY_VALUES
+    return False
 
 
 _TOOL_RETRIEVAL_TOP_K = 8
