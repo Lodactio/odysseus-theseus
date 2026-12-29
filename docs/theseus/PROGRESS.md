@@ -187,3 +187,27 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 ## 2026-12-26 — Review of December 23–25
 
 - [Three-day development review](validation/2026-12-25-three-day-development-review.md): the project owner's milestone note on responsiveness, mail, agent authority, memory, durable jobs and what comes next, under the theme "Foundation for Autonomous Work". Statuses were checked on GitHub on 2026-12-26; many of the fixes it lists as open have pull requests that are not merged yet.
+
+## 2026-12-29 — Chat context campaign *(in progress on branch `dev-chat-context`, PR #293, not yet promoted to `dev`)*
+
+> **Not shipped on `dev`.** Everything in this section lives on campaign branch `dev-chat-context` (PR [#293](https://github.com/Lodactio/odysseus-theseus/pull/293)) for [#291](https://github.com/Lodactio/odysseus-theseus/issues/291). It has not been promoted to `dev`, and `README.md` Differences intentionally omits it until promotion.
+
+Branch `dev-chat-context` started from `216dc871`, synced with `dev` at `b2f40741` (which includes [PR #296](https://github.com/Lodactio/odysseus-theseus/pull/296) / [#284](https://github.com/Lodactio/odysseus-theseus/issues/284) Slice 3 recovery), and reached `b063572e` before this documentation slice:
+
+- **C1 (audit & baseline fixtures):** mapped chat/agent/research context assembly and reconstructed sanitized fixtures in [2026-12-28-c1-chat-context-assembly.md](audits/2026-12-28-c1-chat-context-assembly.md) (`a3c65470`, `990392f5`, `a2db6abc`, `90ef6816`).
+- **C2 (paste, image & compaction):** shared history projection, non-destructive summary serialization, current-turn tool evidence retention through compaction, and keeping empty `_MarkedText('')` paste markers on image rehydration (`42b15f0d` / `f2b4f1a2`, `5f3ed768`, `438dc828`, `99650073`).
+- **C3 (context serialization & Research Discuss projection):** working design in [2026-12-28-context-serialization-design.md](audits/2026-12-28-context-serialization-design.md); typed `<Server Injected source="...">` / `<Server Task Input>` framing with delimiter escaping and idempotency, lossy-serialization rejection, ordered recovery controls, group task objective binding on the agent path, and Research Discuss untrusted projection preserving `research_spinoff_from` metadata on `manage_session('fork')` and webhook sync chat (`8f5fff75` / `58da427d`, `2bd67fcc`, `88d70cd2`, `ab782ef7`, `96f5f0e3`, `f5cd90bd`, `3a18f495`, `8551be2c`, `caa7b160`, `f4093cc9`, `51de15c3`, `86d5a852`, `5176a62a`, `891d9d95`, `16397687`, `92d213fc`, `494577dc`).
+- **C4 (document receipt):** `create_document` returns a producer exit code and records committed editor document evidence (`e274b460`).
+- **C5 (skill catalog & style scoping):** deduplicated skill catalog, task-scoped skill procedure guidance, and scoped email writing styles without the blanket preset-overriding policy (`72204552`, `98b68527`, `096c7214`, `34e7ebae`).
+- **C6 (CI inventory / `#284` coordination):** historical receipt xfail inventory reconciled alongside the `dev` sync (`8accbf54`, `16397687`).
+- **C7 (on-demand skills):** added per-user preference `skill_auto_inject` (default `false`, fail-closed parsing via `TRUTHY_VALUES`) and `manage_skills` `list` `names_only=true` (marking eligible drafts `(draft)` and distinguishing ineligible-only libraries); documented in [CONFIGURATION.md](CONFIGURATION.md#on-demand-skill-injection) (`84ca3621` / `422c172f`, `b063572e`). Earlier reverted deferral experiments are recorded in [2026-12-28-skill-discovery.md](audits/2026-12-28-skill-discovery.md).
+- **C8 (native tool schema surface probe):** added `scripts/evaluate_c8_tool_schema.py` and recorded single-endpoint 93-tool full vs compact findings (including the compact `create_document` validation failure) in [2026-12-28-c1-local-comparison.md](audits/2026-12-28-c1-local-comparison.md) (`f771bb9f`).
+- **C9 (owner-scoped context inspector):** expanded opt-in `context_record_full_text` snapshots (`original_history`, `offered_messages`, `latest_offered_messages`, `prepared_messages`, `rendered_messages`, redacted `request`, `search_queries`; see [CONFIGURATION.md](CONFIGURATION.md#runtime-behaviour)), stripped inline media, added later-round inspection, enforced strict wire role matching in `_Finder.find` (retaining Anthropic user-wrapped `tool_result` compatibility and serialized compaction summary attribution), and added `"current date and time"` and `"research report"` source labels (`13f1d2f5`, `87565050`, `3cf71bb5`, `f32b0989` / `74fc6f0a`, `32362d6d`, `2bd67fcc`).
+- **C10 (evaluation scripts & closed-answer check):** added `scripts/evaluate_c1_followup.py`, `scripts/evaluate_c1_chat_app.py`, and `--strict-answer` closed-answer comparison mode (`ad5e02ed`, `69874dc3` / `bca8b4cc`).
+
+Open / unverified before promotion:
+- `#278` shared-contract review (C5 security/policy gate).
+- Historical receipt xfail resolution (`#284` / C6 remains inventoried).
+- C8 broader live evaluation beyond the single-run synthetic schema probe.
+- C10 live cross-model/cross-provider runs (including `--strict-answer` against a live endpoint).
+- C11 combined validation gate and owner promotion approval for PR [#293](https://github.com/Lodactio/odysseus-theseus/pull/293).
