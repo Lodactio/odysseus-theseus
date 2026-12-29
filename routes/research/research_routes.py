@@ -12,6 +12,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from core.account_operations import AccountBusy, account_lifecycle
 from core.middleware import INTERNAL_TOOL_USER
 from src.endpoint_resolver import resolve_endpoint
 from src.auth_helpers import _auth_disabled, get_current_user
@@ -264,6 +265,13 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             return _find_owned_research_path(session_id, user) is not None
         except HTTPException:
             return False
+
+    def _guarded_read(user, generation, operation):
+        try:
+            with account_lifecycle(user, generation):
+                return operation()
+        except AccountBusy as exc:
+            raise HTTPException(404, "No research found for this session") from exc
 
     def _require_owned_or_active_research_path(session_id: str, user: str) -> Path | None:
         """Validate ownership once and return the completed on-disk path.
@@ -706,8 +714,13 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
     @router.get('/api/research/chat-jobs/{chat_id}')
     async def chat_research_jobs(chat_id: str, request: Request):
         user = _require_user(request)
+        generation = getattr(request.state, "owner_created", None)
         delivery = getattr(request.app.state, 'background_tool_jobs', None)
-        return {'jobs': delivery.list_for_chat(chat_id, user) if delivery else []}
+        jobs = await asyncio.to_thread(
+            _guarded_read, user, generation,
+            lambda: delivery.list_for_chat(chat_id, user) if delivery else [],
+        )
+        return {'jobs': jobs}
 
     @router.get("/api/research/events/{session_id}")
     async def research_events(session_id: str, request: Request, after: int = Query(default=0, ge=0)):
@@ -716,8 +729,12 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         Pass the last number seen as ``after``. The numbers go on after a restart.
         """
         user = _require_user(request)
+        generation = getattr(request.state, "owner_created", None)
         _validate_session_id(session_id)
-        events = research_handler.events_after(session_id, after, user)
+        events = await asyncio.to_thread(
+            _guarded_read, user, generation,
+            lambda: research_handler.events_after(session_id, after, user),
+        )
         if events is None:
             raise HTTPException(404, "No research found for this session")
         return events
@@ -726,16 +743,15 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
     async def research_stream(session_id: str, request: Request):
         """SSE stream of research progress events."""
         user = _require_user(request)
+        generation = getattr(request.state, "owner_created", None)
         _validate_session_id(session_id)
-        if not _owns_in_memory(session_id, user):
-            raise HTTPException(404, "No research found for this session")
-        async def _generate():
-            last_payload = None
-            while not _shutdown.is_shutting_down():
+        def read_payload():
+            def read_owned():
+                if not _owns_in_memory(session_id, user):
+                    raise HTTPException(404, "No research found for this session")
                 status = research_handler.get_status(session_id)
                 if status is None:
-                    yield f"data: {json.dumps({'status': 'not_found'})}\n\n"
-                    return
+                    return json.dumps({'status': 'not_found'}), ""
                 st = status.get("status", "")
                 progress = status.get("progress", {})
                 payload = {
@@ -759,17 +775,34 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                         payload["action_trace"] = action_trace
                 except Exception:
                     pass
-                if payload != last_payload:
-                    last_payload = payload
-                    yield f"data: {json.dumps(payload)}\n\n"
+                final = None
                 if st != RESEARCH_STATUS_RUNNING:
                     final = {'status': st, 'final': True}
                     task = research_handler._active_tasks.get(session_id, {})
                     if st == RESEARCH_STATUS_ERROR and task.get("result"):
                         final['error'] = str(task["result"])[:500]
-                    yield f"data: {json.dumps(final)}\n\n"
+                return json.dumps(payload), json.dumps(final) if final is not None else None
+            return _guarded_read(user, generation, read_owned)
+
+        initial = await asyncio.to_thread(read_payload)
+
+        async def _generate():
+            last_payload = None
+            current = initial
+            while not _shutdown.is_shutting_down():
+                payload, final = current
+                if payload != last_payload:
+                    last_payload = payload
+                    yield f"data: {payload}\n\n"
+                if final is not None:
+                    if final:
+                        yield f"data: {final}\n\n"
                     return
                 await asyncio.sleep(_POLL_DELAY_SECONDS)
+                try:
+                    current = await asyncio.to_thread(read_payload)
+                except HTTPException:
+                    return
 
         return StreamingResponse(
             _generate(),

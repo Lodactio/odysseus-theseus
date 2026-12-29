@@ -54,6 +54,29 @@ def account_generation_is_current(owner, generation) -> bool:
 
 
 @contextlib.contextmanager
+def account_lifecycle(owner, generation):
+    """Serialize bounded account work against deletion, rename and recreation."""
+    from core.account_lifecycle import LifecycleBusy, owner_lifecycle
+    from core.auth import get_auth_manager
+    from src.owner_identity import auth_disabled
+
+    if generation is None and auth_disabled():
+        yield
+        return
+    try:
+        manager = get_auth_manager()
+        if generation is None and not manager.is_configured:
+            yield
+            return
+        with owner_lifecycle(manager.auth_path, owner):
+            if not account_generation_is_current(owner, generation):
+                raise AccountBusy("Account is no longer active")
+            yield
+    except LifecycleBusy as exc:
+        raise AccountBusy("Account lifecycle unavailable") from exc
+
+
+@contextlib.contextmanager
 def admitted_account_operation(owner):
     """Register background work for ``owner``; refuse while it drains."""
     key = _key(owner)
