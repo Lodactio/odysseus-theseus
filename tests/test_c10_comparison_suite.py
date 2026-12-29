@@ -1,10 +1,14 @@
 """Deterministic offline and mocked live-mode checks for the #291 C10 suite."""
 
+from email.message import Message
 import io
 import json
 from pathlib import Path
 import subprocess
 import sys
+import urllib.error
+import urllib.request
+import urllib.response
 from unittest.mock import patch
 
 import pytest
@@ -125,7 +129,12 @@ def test_live_mode_scores_strict_answers_without_leaking_model_content(monkeypat
                 "finish_reason": "stop",
                 "message": {"content": wrong_text, "reasoning_content": reasoning_leak},
             }],
-            "usage": {"prompt_tokens": 957, "completion_tokens": 22},
+            "usage": {
+                "prompt_tokens": 957,
+                "completion_tokens": 22,
+                "total_tokens": "PRIVATE_USAGE_CONTENT",
+                "extra": reasoning_leak,
+            },
         },
         {
             "choices": [{
@@ -151,6 +160,7 @@ def test_live_mode_scores_strict_answers_without_leaking_model_content(monkeypat
     assert wrong_text not in raw
     assert "PRIVATE_SENTINEL_ONE" not in raw
     assert reasoning_leak not in raw
+    assert "PRIVATE_USAGE_CONTENT" not in raw
 
     report = json.loads(raw)
     assert report["mode"] == "live_strict_probe"
@@ -170,6 +180,8 @@ def test_live_mode_scores_strict_answers_without_leaking_model_content(monkeypat
     assert all(isinstance(row["seconds"], float) for row in probe_rows)
     assert all(timeout == 45.0 for _, timeout in payloads)
     assert all(body["model"] == "mock/gemma-test" for body, _ in payloads)
+    assert probe_rows[0]["message_sha256"] != probe_rows[1]["message_sha256"]
+    assert report["request_parameters"]["timeout_seconds"] == 45
 
 
 @pytest.mark.parametrize("argv", [
@@ -181,6 +193,10 @@ def test_live_mode_scores_strict_answers_without_leaking_model_content(monkeypat
     ["--timeout", "0"],
     ["--timeout", "nan"],
     ["--timeout", "inf"],
+    ["--local-only"],
+    ["--local-only", "--url", "http://example.invalid:5001/v1/chat/completions", "--model", "m"],
+    ["--local-only", "--url", "http://user:secret@127.0.0.1:5001/v1/chat/completions", "--model", "m"],
+    ["--local-only", "--url", "http://127.0.0.1:5001/v1/chat/completions?query=x", "--model", "m"],
 ])
 def test_cli_rejects_invalid_flag_combinations(argv):
     proc = subprocess.run(
@@ -201,3 +217,26 @@ def test_redact_url_strips_userinfo_and_query():
     assert mod._redact_url("http://user:secret@127.0.0.1:5001/v1/chat/completions?token=abc#frag") == (
         "http://127.0.0.1:5001/v1/chat/completions"
     )
+
+
+def test_local_probe_rejects_redirect_without_opening_another_url(monkeypatch):
+    url = "http://127.0.0.1:5001/v1/chat/completions"
+    requests = []
+
+    def redirect(_self, request):
+        requests.append(request)
+        headers = Message()
+        headers["Location"] = "http://example.invalid/other"
+        response = urllib.response.addinfourl(io.BytesIO(), headers, request.full_url, code=302)
+        response.msg = "Found"
+        return response
+
+    monkeypatch.setenv("http_proxy", "http://example.invalid:8080")
+    monkeypatch.setenv("no_proxy", "")
+    monkeypatch.setattr(urllib.request.HTTPHandler, "http_open", redirect)
+    with pytest.raises(urllib.error.HTTPError) as error:
+        suite.run_live_strict_probe(url, "synthetic-model", local_only=True)
+
+    assert error.value.code == 302
+    assert [request.full_url for request in requests] == [url]
+    assert requests[0].has_proxy() is False
