@@ -34,6 +34,28 @@ async def test_verifier_keeps_task_request_and_actions_distinct(monkeypatch):
     assert "create a note" in wire[0]["content"] and "created note" in wire[0]["content"]
 
 
+def test_group_origin_binds_the_existing_auth_disabled_local_owner(monkeypatch):
+    from src import group_task_context
+
+    monkeypatch.setattr("src.owner_identity.auth_disabled", lambda: True)
+    local = group_task_context.group_origin_id(
+        owner="", owner_generation=None, turn_id="turn-1",
+        objective_digest="objective", caller_kind="human", workspace_digest="workspace",
+    )
+    named = group_task_context.group_origin_id(
+        owner="local", owner_generation=None, turn_id="turn-1",
+        objective_digest="objective", caller_kind="human", workspace_digest="workspace",
+    )
+    assert local != named
+
+    monkeypatch.setattr("src.owner_identity.auth_disabled", lambda: False)
+    with pytest.raises(ValueError, match="owner identity"):
+        group_task_context.group_origin_id(
+            owner="", owner_generation=None, turn_id="turn-1",
+            objective_digest="objective", caller_kind="human", workspace_digest="workspace",
+        )
+
+
 def test_minimal_prompt_keeps_original_authored_turns_and_multimodal_request():
     request = {"role": "user", "content": [
         {"type": "text", "text": "Describe this"},
