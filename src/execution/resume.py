@@ -101,6 +101,13 @@ def build_resume_snapshot(
     events = _dedupe_ordered_events(raw_events, after_event_id=cursor)
     latest_seq = events[-1]["id"] if events else max(cursor, int(job.event_number or 0))
     progress = {**_load_task_progress(store, job.task_id), **dict(job.progress or {})}
+    # Group approval cards require a live, owner/session-checked admission.
+    # Only the group endpoint can present them. Never offer a historical ID.
+    if job.kind == "group_turn":
+        for payload in [progress, *(item["data"] for item in events)]:
+            if payload.get("event") == "approval_required":
+                payload.clear()
+                payload["event"] = "approval_history"
     pending_approvals = _extract_pending_approvals(progress)
 
     return {

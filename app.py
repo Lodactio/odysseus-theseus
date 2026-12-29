@@ -1447,6 +1447,9 @@ async def _startup_event():
     _startup_tasks.append(app.state.background_tool_delivery_task)
     app.state.research_recovery_task = asyncio.create_task(research_handler.run_recovery())
     _startup_tasks.append(app.state.research_recovery_task)
+    from src.group_jobs import run_recovery as recover_groups
+    app.state.group_recovery_task = asyncio.create_task(recover_groups())
+    _startup_tasks.append(app.state.group_recovery_task)
     if upload_cleanup_func:
         upload_cleanup_task = asyncio.create_task(upload_cleanup_func())
     # Always-on monitor that auto-continues the agent when a background bash
@@ -1695,7 +1698,7 @@ async def _shutdown_event():
         await asyncio.to_thread(worker_supervisor.compute.shutdown)
     except Exception as e:
         logger.warning(f"Worker shutdown error: {e}")
-    for name in ('background_tool_delivery_task', 'research_recovery_task'):
+    for name in ('background_tool_delivery_task', 'research_recovery_task', 'group_recovery_task'):
         background_task = getattr(app.state, name, None)
         if background_task:
             background_task.cancel()
