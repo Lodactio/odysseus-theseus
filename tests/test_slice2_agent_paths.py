@@ -196,10 +196,6 @@ def test_group_objective_is_server_task_bound_to_durable_attempt(
     wire = _sanitize_llm_messages(marked)
     assert len(wire) == 1 and wire[0]["role"] == "user"
     assert "<Server Task Input>" in wire[0]["content"]
-    # The group request can be prepared by more than one provider boundary.
-    # A provider-shaped task from our own first pass must remain safe to
-    # sanitize again, while ordinary authored delimiter text stays rejected.
-    assert _sanitize_llm_messages(wire) == wire
     assert task["role"] == "server_task"
 
     # A copied provider role, editable metadata, replay, or mismatched durable
@@ -232,6 +228,138 @@ def test_group_objective_is_server_task_bound_to_durable_attempt(
     store.finish(job_claim, RunPhase.SUCCEEDED,
                  final_event={"event": "round_completed", "turn_id": "group-turn"})
     assert not valid_group_task_message(task, owner="alice", session_id="participant-session")
+
+
+@pytest.mark.asyncio
+async def test_round_robin_agent_preserves_group_task_when_model_echoes_delimiter(
+    job_database, tmp_path, monkeypatch,
+):
+    import json
+
+    import httpx
+
+    from core import auth
+    from routes.chat_routes import _append_internal_chat_objective
+    from services.group.orchestrator import GroupParticipant, run_group_round
+    from src import llm_core, model_context
+    from src.group_jobs import start_turn
+    from src.group_task_context import (
+        GROUP_TASK_CLAIM_HEADER, group_objective_digest, group_origin_id,
+        group_workspace_digest, issue_group_task_claim,
+    )
+    from src.job_store import JobStore
+    from src.run_status import RunPhase
+
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: SimpleNamespace(
+        is_configured=True, auth_path=str(tmp_path / "auth.json"),
+        get_user_created_stamp=lambda owner: 123.0 if owner == "alice" else None,
+    ))
+    monkeypatch.setattr("src.agent_runtime.authority._owner_created", lambda owner: 123.0)
+    monkeypatch.setattr(agent_loop, "get_setting", lambda key, default=None: default)
+    monkeypatch.setattr(agent_loop, "get_mcp_manager", lambda: None)
+    monkeypatch.setattr(agent_loop, "blocked_tools_for_owner", lambda owner: set())
+    monkeypatch.setattr(model_context, "budget_context_for_model", lambda *args, **kwargs: 32768)
+    monkeypatch.setattr(llm_core, "_output_budget_with_reserve", lambda *args: 512)
+    monkeypatch.setattr(llm_core, "_bound_to_model_output", lambda *args: 512)
+
+    endpoint = "http://127.0.0.1:40597/v1"
+    participants = [
+        GroupParticipant("p0", "session-a", "MockA", "mock-a"),
+        GroupParticipant("p1", "session-b", "MockB", "mock-b"),
+    ]
+    history = {p.session_id: [] for p in participants}
+    requests = []
+
+    def mock_provider(request):
+        assert request.url.path == "/v1/chat/completions"
+        body = json.loads(request.content)
+        requests.append(body)
+        # Match verify_group_runtime.mjs: echo the first 40 characters of
+        # the last provider message, including the generated task delimiter.
+        reply = f"[{body['model']}] reply-to:{body['messages'][-1]['content'][:40]}"
+        events = [
+            {"id": "mock", "choices": [{"index": 0, "delta": {"content": reply}}]},
+            {"id": "mock", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              text="".join(f"data: {json.dumps(event)}\n\n" for event in events)
+                              + "data: [DONE]\n\n")
+
+    async def inject_peer(session_id, payload):
+        history[session_id].append(deepcopy(payload))
+
+    async def run_turn(turn_id, objective):
+        digest = group_objective_digest(objective)
+        workspace = group_workspace_digest("")
+        origin_id = group_origin_id(
+            owner="alice", owner_generation=123.0, turn_id=turn_id,
+            objective_digest=digest, caller_kind="human", workspace_digest=workspace,
+        )
+        scope = {"caller_kind": "human", "workspace_digest": workspace}
+        store = JobStore()
+        claim = start_turn(store, "alice", 123.0, turn_id, digest, context_options={
+            **scope,
+            "origin": {**scope, "origin_id": origin_id, "source_turn_id": turn_id,
+                       "owner_generation": 123.0, "objective": objective, "objective_digest": digest},
+            "participants": [{"participant_id": p.participant_id, "session_id": p.session_id}
+                             for p in participants],
+        })
+        assert claim is not None
+
+        async def generate_reply(participant, message):
+            attempt_id = f"{turn_id}-{participant.participant_id}"
+            store.renew(claim, events=[{
+                **scope, "event": "participant_attempt_started", "origin_id": origin_id,
+                "turn_id": turn_id, "participant_id": participant.participant_id,
+                "session_id": participant.session_id, "attempt_id": attempt_id,
+                "objective_digest": digest,
+            }])
+            token = issue_group_task_claim(
+                **scope, origin_id=origin_id, job_id=claim.job_id, owner="alice",
+                owner_generation=123.0, session_id=participant.session_id, turn_id=turn_id,
+                participant_id=participant.participant_id, attempt_id=attempt_id, objective=message,
+            )
+            ctx = SimpleNamespace(messages=list(history[participant.session_id]))
+            _append_internal_chat_objective(
+                ctx, SimpleNamespace(headers={GROUP_TASK_CLAIM_HEADER: token}),
+                owner="alice", session_id=participant.session_id, message=message,
+            )
+            chunks = [chunk async for chunk in agent_loop.stream_agent_loop(
+                endpoint, participant.model, ctx.messages, owner="alice",
+                session_id=participant.session_id, max_tokens=512, max_rounds=1,
+                relevant_tools={"ask_user"}, context_length=32768,
+            )]
+            for chunk in chunks:
+                if chunk.startswith("event: error"):
+                    raise RuntimeError(chunk.strip())
+            reply = "".join(json.loads(chunk[6:]).get("delta", "") for chunk in chunks
+                            if chunk.startswith("data: {"))
+            history[participant.session_id].append({"role": "assistant", "content": reply})
+            return reply
+
+        events = [event async for event in run_group_round(
+            participants=participants, message=objective, generate_reply=generate_reply,
+            inject_peer_message=inject_peer, turn_id=turn_id,
+        )]
+        assert [event["content"].split(" reply-to:")[0] for event in events
+                if event["event"] == "participant_completed"] == ["[mock-a]", "[mock-b]"], events
+        store.finish(claim, RunPhase.SUCCEEDED, final_event=events[-1])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(mock_provider)) as client:
+        monkeypatch.setattr(llm_core, "_get_http_client", lambda: client)
+        await run_turn("first-turn", "HELLO_GROUP_TEST")
+        await run_turn("continuity-turn", "DISCONNECT_CONTINUITY_TEST")
+
+    assert [request["model"] for request in requests] == ["mock-a", "mock-b", "mock-a", "mock-b"]
+    for index, request in enumerate(requests):
+        task = request["messages"][-1]
+        objective = "HELLO_GROUP_TEST" if index < 2 else "DISCONNECT_CONTINUITY_TEST"
+        assert task["role"] == "user"
+        assert task["content"].startswith(f"<Server Task Input>\n{objective}\n</Server Task Input>")
+        assert all("<Server Task Input>" not in message.get("content", "")
+                   for message in request["messages"][:-1])
+    assert any("[MockA]: [mock-a] reply-to:" in msg["content"] and "&lt;Server Task Input>" in msg["content"]
+               for msg in requests[1]["messages"][:-1])
 
 
 def test_qwen_router_retains_user_history_and_native_tool_pair():

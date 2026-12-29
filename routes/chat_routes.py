@@ -53,7 +53,7 @@ from src.foreground_model_routing import (
     resolve_foreground_model_policy,
 )
 from src.session_search import search_session_messages
-from src.prompt_security import untrusted_context_message
+from src.prompt_security import quote_provider_delimiters, untrusted_context_message
 from src.research_jobs import DELIVER_REPLY
 from core.exceptions import SessionNotFoundError
 from src.auth_helpers import (
@@ -168,10 +168,17 @@ def _append_internal_chat_objective(ctx, request, *, owner, session_id, message)
         },
         "_server_group_task_origin": origin,
     }
-    ctx.messages.append(task_message)
     routed = getattr(ctx, "route_messages", None)
-    if routed is not None and routed is not ctx.messages:
-        routed.append(task_message)
+    histories = [ctx.messages] if routed is None or routed is ctx.messages else [ctx.messages, routed]
+    for history in histories:
+        # Prior assistant replies can echo a provider wrapper. Quote those
+        # literals on the request copy and leave stored replies intact.
+        for index, item in enumerate(history):
+            if item.get("role") == "assistant" and isinstance(item.get("content"), str):
+                content = quote_provider_delimiters(item["content"])
+                if content != item["content"]:
+                    history[index] = {**item, "content": content}
+        history.append(task_message)
 
 
 def _received_context_metadata(ctx) -> dict:

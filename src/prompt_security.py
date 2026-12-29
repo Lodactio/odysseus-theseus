@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict
 
 
@@ -14,6 +15,16 @@ REFERENCE_CONTEXT_HEADER = "User or workspace reference context follows."
 
 GUARD_OPEN = "<<<UNTRUSTED_SOURCE_DATA>>>"
 GUARD_CLOSE = "<<<END_UNTRUSTED_SOURCE_DATA>>>"
+
+SERVER_INJECTED_DELIMITER = re.compile(r"<\s*/?\s*server\s+injected(?=[\s/>])", re.IGNORECASE)
+SERVER_TASK_DELIMITER = re.compile(r"<\s*/?\s*server\s+task\s+input(?=[\s/>])", re.IGNORECASE)
+
+
+def quote_provider_delimiters(text: str) -> str:
+    """Keep boundary tags quoted by a model inert when its reply is reused."""
+    for pattern in (SERVER_INJECTED_DELIMITER, SERVER_TASK_DELIMITER):
+        text = pattern.sub(lambda match: "&lt;" + match[0][1:], text)
+    return text
 
 
 def context_for_following_user(message: Dict[str, Any]) -> Dict[str, Any]:
