@@ -38,6 +38,9 @@ UNTRUSTED_ESCAPED = "&lt;&lt;&lt;UNTRUSTED_SOURCE_DATA&gt;&gt;&gt;"
 SERVER_INJECTED_OPEN = "<Server Injected"
 PROMPT_SAFETY_POLICY_MARKER = "Prompt-safety policy"
 DEFAULT_TIMEOUT_SECONDS = 120.0
+STRICT_PROBE_SAMPLING = {"temperature": 0, "seed": 42, "max_tokens": 512}
+REPORTED_TOKEN_COUNTS = ("prompt_tokens", "completion_tokens", "total_tokens")
+FINISH_REASONS = ("stop", "length", "tool_calls", "content_filter", "function_call")
 
 
 def _content_text(content) -> str:
@@ -224,8 +227,36 @@ def _redact_url(url: str) -> str:
     return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
 
 
-def run_live_strict_probe(url: str, model: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> dict:
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _is_local_probe_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        return (
+            parsed.scheme == "http"
+            and parsed.port is not None
+            and parsed.netloc == f"127.0.0.1:{parsed.port}"
+            and parsed.port > 0
+            and parsed.path == "/v1/chat/completions"
+            and url == parsed.geturl()
+            and not (parsed.query or parsed.fragment)
+        )
+    except ValueError:
+        return False
+
+
+def run_live_strict_probe(
+    url: str, model: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS, local_only: bool = False
+) -> dict:
     """Run the opt-in strict closed-answer probe without printing raw model text."""
+    urlopen = urllib.request.urlopen
+    if local_only:
+        if not _is_local_probe_url(url):
+            raise ValueError("Expected a direct IPv4 loopback chat completion URL")
+        urlopen = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect()).open
     baseline = _load_json(BASELINE_FIXTURE)
     candidate = _load_json(CANDIDATE_FIXTURE)
     results = []
@@ -235,27 +266,34 @@ def run_live_strict_probe(url: str, model: str, *, timeout: float = DEFAULT_TIME
         body = json.dumps({
             "model": model,
             "messages": messages,
-            "temperature": 0,
-            "seed": 42,
-            "max_tokens": 512,
+            **STRICT_PROBE_SAMPLING,
         }).encode("utf-8")
         request = urllib.request.Request(
             url, data=body, headers={"Content-Type": "application/json"}
         )
         start = time.monotonic()
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urlopen(request, timeout=timeout) as response:
             result = json.load(response)
         elapsed = round(time.monotonic() - start, 2)
         choice = result["choices"][0]
         finish_reason = choice.get("finish_reason")
         content = choice.get("message", {}).get("content") or ""
+        usage = result.get("usage")
+        if isinstance(usage, dict):
+            usage = {
+                key: usage[key] for key in REPORTED_TOKEN_COUNTS
+                if type(usage.get(key)) is int and usage[key] >= 0
+            }
+        else:
+            usage = None
         results.append({
             "case": name,
             "roles": [m["role"] for m in messages],
             "has_u2063": any(U2063 in _content_text(m.get("content")) for m in messages),
             "correct_choice": c1_probe.strict_answer_is_correct(finish_reason, content),
-            "finish_reason": finish_reason,
-            "usage": result.get("usage"),
+            "finish_reason": finish_reason if finish_reason in FINISH_REASONS else "unreported_or_other",
+            "usage": usage,
+            "message_sha256": hashlib.sha256(_canonical_bytes(messages)).hexdigest(),
             "seconds": elapsed,
         })
     return {
@@ -265,6 +303,7 @@ def run_live_strict_probe(url: str, model: str, *, timeout: float = DEFAULT_TIME
         "url": _redact_url(url),
         **_git_status_info(),
         "strict_probe": results,
+        "request_parameters": {**STRICT_PROBE_SAMPLING, "timeout_seconds": timeout},
         "offline_summary": build_offline_report(),
     }
 
@@ -292,11 +331,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_TIMEOUT_SECONDS,
         help="HTTP timeout in seconds for opt-in live probe (default: 120).",
     )
+    parser.add_argument(
+        "--local-only",
+        action="store_true",
+        help="Require a direct IPv4 loopback chat completions URL, with proxies and redirects disabled.",
+    )
     args = parser.parse_args(argv)
     if args.offline and (args.url is not None or args.model is not None):
         parser.error("--offline cannot be combined with --url or --model")
     if (args.url is not None or args.model is not None) and not (args.url and args.model):
         parser.error("--url and --model must both be non-empty and supplied together")
+    if args.local_only and (not args.url or not _is_local_probe_url(args.url)):
+        parser.error("--local-only requires http://127.0.0.1:<port>/v1/chat/completions")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be a finite positive number")
     return args
@@ -305,7 +351,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.url and args.model:
-        report = run_live_strict_probe(args.url, args.model, timeout=args.timeout)
+        report = run_live_strict_probe(
+            args.url, args.model, timeout=args.timeout, local_only=args.local_only
+        )
     else:
         report = build_offline_report()
     print(json.dumps(report, indent=2, sort_keys=True))
