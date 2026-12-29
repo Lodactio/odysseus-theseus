@@ -2,6 +2,10 @@
   "version": 1,
   "modules": [
     {
+      "source": "features/jobs/index.js",
+      "deployment": "js/jobStatus.js"
+    },
+    {
       "source": "shared/actionMenuOrder.js",
       "deployment": "js/actionMenuOrder.js"
     },

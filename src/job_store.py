@@ -270,6 +270,52 @@ class JobStore:
             ).order_by(ExecutionJob.created_at.desc()).first()
             return _job(row) if row else None
 
+    def active_count(self, caller: Caller, owner_created: Optional[float]) -> int:
+        """Count only current work. Expired claims await server recovery."""
+        from sqlalchemy import func
+        from src.run_status import WAITING_PHASES
+
+        filters = [
+            ExecutionJob.owner == caller.user,
+            or_(ExecutionJob.phase == RunPhase.QUEUED.value,
+                ExecutionJob.phase.in_([p.value for p in WAITING_PHASES]),
+                and_(ExecutionJob.phase == RunPhase.RUNNING.value,
+                     ExecutionJob.claim_expires_at > utcnow_naive())),
+        ]
+        if owner_created is not None:
+            filters.append(ExecutionJob.created_at >= datetime.fromtimestamp(
+                owner_created, timezone.utc).replace(tzinfo=None))
+        with self._transaction() as db:
+            if db.get_bind().dialect.name == "sqlite":
+                generation = ExecutionJob.input["options"]["owner_created"].as_float()
+                generation_type = func.json_type(ExecutionJob.input, "$.options.owner_created")
+                # Only a missing key is unstamped; explicit JSON null, strings,
+                # and booleans must fail closed instead of coercing in SQLite.
+                if owner_created is not None:
+                    matches_owner = or_(
+                        generation_type.is_(None),
+                        and_(generation_type.in_(("integer", "real")), generation == owner_created),
+                    )
+                else:
+                    matches_owner = generation_type.is_(None)
+                return db.scalar(
+                    select(func.count()).select_from(ExecutionJob).where(*filters, matches_owner)
+                )
+            count = 0
+            for raw_input in db.scalars(select(ExecutionJob.input).where(*filters)):
+                options = raw_input.get("options") if isinstance(raw_input, Mapping) else None
+                if not isinstance(options, Mapping) or "owner_created" not in options:
+                    count += 1
+                    continue
+                stamped = options["owner_created"]
+                if (
+                    owner_created is not None
+                    and type(stamped) in (int, float)
+                    and stamped == owner_created
+                ):
+                    count += 1
+            return count
+
     def for_chat(self, chat_id: str, caller: Caller, delivery: str) -> list[Job]:
         with self._transaction() as db:
             chat = db.get(database.Session, chat_id)

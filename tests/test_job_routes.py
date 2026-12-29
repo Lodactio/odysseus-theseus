@@ -135,3 +135,44 @@ def test_job_resume_works_with_auth_disabled_and_rejects_when_enabled(monkeypatc
     r_on = TestClient(_make_app(None, store)).get("/api/jobs/j-local/resume?last_event_id=0")
     assert r_on.status_code == 401
 
+
+def test_job_status_fails_closed_when_account_lifecycle_is_busy(monkeypatch):
+    from contextlib import contextmanager
+    import routes.job_routes as job_routes
+    from core.account_operations import AccountBusy
+
+    class _StatusStore(_FakeStore):
+        def __init__(self):
+            super().__init__({}, {})
+            self.called = False
+
+        def active_count(self, caller: Caller, owner_created: Optional[float]) -> int:
+            self.called = True
+            return 3
+
+    store = _StatusStore()
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def _attach_user(request, call_next):
+        request.state.current_user = "alice"
+        request.state.owner_created = 123.0
+        return await call_next(request)
+
+    app.include_router(setup_job_routes(job_store=store))  # type: ignore[arg-type]
+
+    @contextmanager
+    def _busy(owner, generation):
+        assert owner == "alice"
+        assert generation == 123.0
+        raise AccountBusy("Account is no longer active")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(job_routes, "account_lifecycle", _busy)
+    resp = TestClient(app).get("/api/jobs/status")
+    assert resp.status_code == 404
+    assert resp.json() == {"detail": "Job status unavailable"}
+    assert "active_jobs" not in resp.text
+    assert "pending_approvals" not in resp.text
+    assert store.called is False
+
