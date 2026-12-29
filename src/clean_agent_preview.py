@@ -4227,9 +4227,11 @@ def _rehydrate_recent_image(message, metadata, owner, *, max_images=_MODEL_IMAGE
     handler = get_upload_handler()
     if handler is None:
         return 'no_upload_handler'
-    text = message.get('content') or ''
-    # str() would drop what a pasted turn carries.
-    blocks = [{'type': 'text', 'text': text if isinstance(text, str) else str(text)}]
+    text = message.get('content')
+    # `or ''` and str() would drop an empty _MarkedText carrying paste provenance.
+    if not isinstance(text, str):
+        text = str(text or '')
+    blocks = [{'type': 'text', 'text': text}]
     used = 0
     for item in attachments[:max_images]:
         if not isinstance(item, dict):
