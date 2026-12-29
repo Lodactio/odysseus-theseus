@@ -52,31 +52,54 @@ export function shiftRanges(ranges, before, after) {
   return merge(out);
 }
 
-/** The ranges of `segments`, in order, where they appear in `text`. */
-export function rangesOf(text, segments) {
-  const out = [];
-  let from = 0;
-  for (const segment of segments || []) {
-    const part = lines(segment);
-    const at = part ? text.indexOf(part, from) : -1;
-    if (at < 0) continue;
-    out.push([at, at + part.length]);
-    from = at + part.length;
-  }
-  return out;
-}
-
 export function segmentsOf(text, ranges) {
   const value = lines(text);
   return (ranges || []).map(([start, end]) => value.slice(start, end)).filter(Boolean);
 }
 
-/** Ranges of `value` as offsets into `sent`, which is a trimmed part of it. */
+/** Ranges of `value` as offsets into `sent`, which is `value` with parts left out. */
 export function rangesWithin(ranges, value, sent) {
+  const whole = lines(value);
   const part = lines(sent);
-  const at = lines(value).indexOf(part);
-  if (at < 0 || !part) return [];
-  return merge(ranges.map(([start, end]) => [Math.max(0, start - at), Math.min(part.length, end - at)]));
+  if (!part || !ranges?.length) return [];
+  const at = whole.indexOf(part);
+  if (at >= 0) {
+    return merge(ranges.map(([start, end]) => [Math.max(0, start - at), Math.min(part.length, end - at)]));
+  }
+  // Something was left out of the middle: line the two up character by character.
+  const kept = [];
+  let next = 0;
+  for (let i = 0; i < whole.length; i += 1) {
+    kept.push(next);
+    if (whole[i] === part[next]) next += 1;
+  }
+  kept.push(next);
+  // If they do not line up, none of it can be shown to be typed.
+  if (next < part.length) return [[0, part.length]];
+  return merge(ranges.map(([start, end]) => [kept[start] ?? next, kept[end] ?? next]));
+}
+
+/** Join queued messages, each trimmed, keeping every paste where it lands. */
+export function joinMessages(items, separator = '\n\n') {
+  const texts = [];
+  const pasted = [];
+  let at = 0;
+  for (const item of items) {
+    const text = lines(item.message).trim();
+    if (!text) continue;
+    for (const [start, end] of item.pasted || []) pasted.push([start + at, end + at]);
+    texts.push(text);
+    at += text.length + separator.length;
+  }
+  return { message: texts.join(separator), pasted };
+}
+
+/** Ranges of `value` that a message remembered as `value` trimmed had. */
+function recalled(value) {
+  const whole = lines(value);
+  const key = whole.trim();
+  const at = whole.indexOf(key);
+  return (remembered.get(key) || []).map(([start, end]) => [start + at, end + at]);
 }
 
 export function nothingTyped(text, ranges) {
@@ -85,11 +108,12 @@ export function nothingTyped(text, ranges) {
   return !rest.trim();
 }
 
-export function rememberPasted(text, segments) {
+export function rememberPasted(text, ranges) {
   const key = lines(text).trim();
-  if (!key || !segments?.length) return;
+  const kept = rangesWithin(ranges, text, key);
+  if (!kept.length) return;
   remembered.delete(key);
-  remembered.set(key, [...segments]);
+  remembered.set(key, kept);
   if (remembered.size > REMEMBERED) remembered.delete(remembered.keys().next().value);
 }
 
@@ -104,10 +128,6 @@ export function pasteRecorder(textarea) {
   // Earlier states, so undo and redo bring their marks back.
   const states = new Map();
 
-  const withRemembered = () => {
-    const known = remembered.get(value.trim());
-    return known ? merge([...ranges, ...rangesOf(value, known)]) : ranges;
-  };
   const sync = () => {
     const next = textarea.value;
     if (next === value) return;
@@ -125,7 +145,7 @@ export function pasteRecorder(textarea) {
   const takeScripted = () => {
     if (textarea.value === value) return;
     sync();
-    ranges = withRemembered();
+    ranges = merge([...ranges, ...recalled(value)]);
   };
   // Whether the next input event is something the person did.
   let announced = false;
@@ -160,14 +180,13 @@ export function pasteRecorder(textarea) {
       takeScripted();
       return rangesWithin(ranges, value, sent);
     },
-    segments() {
-      takeScripted();
-      return segmentsOf(value, ranges);
-    },
-    /** Mark `segments` in the text the textarea holds now. */
-    restore(segments) {
+    /** Mark, in the text the textarea holds now, what was pasted in `text`. */
+    restore(text, saved) {
       value = textarea.value;
-      ranges = rangesOf(value, segments);
+      const key = lines(text).trim();
+      const at = lines(value).indexOf(key);
+      ranges = at < 0 || !key ? []
+        : rangesWithin(saved, text, key).map(([start, end]) => [start + at, end + at]);
     },
   };
   recorders.set(textarea, recorder);

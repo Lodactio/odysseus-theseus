@@ -4221,7 +4221,9 @@ def _rehydrate_recent_image(message, metadata, owner, *, max_images=_MODEL_IMAGE
     handler = get_upload_handler()
     if handler is None:
         return 'no_upload_handler'
-    blocks = [{'type': 'text', 'text': str(message.get('content') or '')}]
+    text = message.get('content') or ''
+    # str() would drop what a pasted turn carries.
+    blocks = [{'type': 'text', 'text': text if isinstance(text, str) else str(text)}]
     used = 0
     for item in attachments[:max_images]:
         if not isinstance(item, dict):
@@ -4335,6 +4337,32 @@ def _turn_context(messages):
     return memory, attached
 
 
+class _MarkedText(str):
+    """A pasted turn as the model reads it, carrying what its author typed.
+
+    The model's rows have no metadata, and two turns can read the same, so the
+    typed words travel with the text itself.
+    """
+
+    typed = ''
+
+
+def _with_typed(content, message):
+    """``content`` for the model, marked when ``message`` holds pasted text."""
+    if not message_metadata(message).get(PASTED_KEY):
+        return content
+    if isinstance(content, list):
+        blocks = list(content)
+        for index, block in enumerate(blocks):
+            if isinstance(block, dict) and block.get('type') == 'text':
+                blocks[index] = {**block, 'text': _with_typed(block.get('text') or '', message)}
+                break
+        return blocks
+    marked = _MarkedText(content or '')
+    marked.typed = request_text(message)
+    return marked
+
+
 def conversation(history_session, messages, *, owner=None, diagnostics=None,
                  context_tokens=0, typed_only=False):
     """Retain complete native call/result groups from server-owned turn metadata.
@@ -4361,7 +4389,8 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
             # Never size/trim history with raw base64 image data. The metadata
             # is the durable source and is owner-checked below after whole-turn
             # trimming has selected the retained conversation window.
-            groups.append([{'role': 'user', 'content': _conversation_user_text(content), '_attachment_metadata': metadata or {}}])
+            groups.append([{'role': 'user', 'content': _with_typed(_conversation_user_text(content), item),
+                            '_attachment_metadata': metadata or {}}])
         elif role == 'assistant' and groups:
             from src.background_tool_jobs import background_result_context
             groups[-1].extend(background_result_context(metadata))
@@ -4389,7 +4418,7 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
     current_text = read(current) if current else ''
     if current and (not groups or groups[-1][0].get('content') != current_text or len(groups[-1]) > 1):
         groups.append([{'role': 'user', 'content': current_text if typed_only
-                        else current.get('content', '')}])
+                        else _with_typed(current.get('content', ''), current)}])
     # Preserve a small reference projection before whole-turn trimming can
     # discard a large search result. Never scan older unrelated topics.
     from src.turn_contract import result_reference_followup
@@ -4448,29 +4477,17 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
     return memory_context + [m for group in groups for m in group]
 
 
-def _first_text(content):
-    """A row's own words: a rehydrated image row adds blocks after them."""
-    if isinstance(content, list):
-        content = next((block.get('text') for block in content
-                        if isinstance(block, dict) and block.get('type') == 'text'), '')
-    return str(content or '').strip()
-
-
-def typed_user_rows(rows, history_session, messages):
-    """``rows`` with pasted text removed from user turns, for the router.
-
-    The model's rows carry no metadata, so marked turns are found by their text.
-    """
-    typed = {}
-    for item in [*(getattr(history_session, 'history', None) or []), *(messages or [])]:
-        if message_metadata(item).get(PASTED_KEY):
-            content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
-            typed[_first_text(_conversation_user_text(content))] = request_text(item)
-    if not typed:
-        return rows
-    return [{**row, 'content': typed[_first_text(row.get('content'))]}
-            if row.get('role') == 'user' and _first_text(row.get('content')) in typed else row
-            for row in rows]
+def typed_user_rows(rows):
+    """``rows`` with pasted text removed from user turns, for the router."""
+    out = []
+    for row in rows:
+        content = row.get('content')
+        if isinstance(content, list):
+            # A rehydrated image row adds blocks after the turn's own words.
+            content = next((block.get('text') for block in content
+                            if isinstance(block, dict) and block.get('type') == 'text'), None)
+        out.append({**row, 'content': content.typed} if isinstance(content, _MarkedText) else row)
+    return out
 
 
 def event(value):
@@ -6835,7 +6852,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     # Router error/timeout keeps the normal menu this round.
                     from src.tool_schemas import FUNCTION_TOOL_SCHEMAS as _SPEC_SURFACE
                     _drv = spec_driver_pick(
-                        typed_user_rows(history, history_session, messages),
+                        typed_user_rows(history),
                         disabled_tools, direct_user_text)
                     if _drv is not None:
                         _drv_choice = _drv.get('choice')

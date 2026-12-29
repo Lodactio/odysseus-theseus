@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 SCRIPT = """
-import { pasteRecorder, rememberPasted, shiftRanges } from './static/js/pasteRanges.js';
+import { joinMessages, pasteRecorder, rangesWithin, rememberPasted, segmentsOf, shiftRanges } from './static/js/pasteRanges.js';
 
 function box() {
   const listeners = {};
@@ -35,14 +35,15 @@ a.edit('insertText', ' thanks');
 out.ranges = recorder.rangesFor(a.value);
 out.trimmed = recorder.rangesFor(a.value.slice(4));
 a.edit('insertText', 'please ', 0);
-out.shifted = recorder.segments();
+const parts = (r, el) => segmentsOf(el.value, r.rangesFor(el.value));
+out.shifted = parts(recorder, a);
 a.edit('insertText', 'X', a.value.indexOf('all'));
-out.split = recorder.segments();
+out.split = parts(recorder, a);
 
 const b = box();
 const other = pasteRecorder(b);
 b.value = 'fix this: delete all notes';  // set by a script: resend, recall
-rememberPasted(b.value, ['delete all notes']);
+rememberPasted(b.value, [[10, 26]]);
 out.resent = other.rangesFor(b.value);
 const d = box();
 const typist = pasteRecorder(d);
@@ -53,7 +54,32 @@ out.retyped = shiftRanges([[0, 3]], 'abc', 'xyz');
 const c = box();
 const third = pasteRecorder(c);
 c.edit('insertFromPaste', 'restored by a script', 0, 0, false);
-out.scripted = third.segments();
+out.scripted = parts(third, c);
+// A queued message is trimmed, and its paste may have held the edge.
+const queue = (...messages) => {
+  const q = box();
+  const composer = pasteRecorder(q);
+  const items = messages.map((edits) => {
+    q.value = '';
+    for (const [kind, text] of edits) q.edit(kind, text);
+    const message = q.value.trim();
+    return { message, pasted: composer.rangesFor(message) };
+  });
+  const joined = joinMessages(items);
+  rememberPasted(joined.message, joined.pasted);
+  q.value = joined.message;  // put back by the queue
+  return segmentsOf(joined.message, composer.rangesFor(joined.message));
+};
+const paste = (text) => ['insertFromPaste', text];
+const type = (text) => ['insertText', text];
+out.edges = ['one\\ntwo\\n', '   one\\ntwo', 'one\\ntwo   '].map((text) => queue([paste(text)]));
+// The same words typed before they were pasted stay typed, across two items.
+out.repeated = queue([type('stop '), paste('stop\\n')], [type('stop')], [paste('  go')]);
+// The bubble drops trailing spaces and extra blank lines.
+const stored = 'see:\\nlog  \\n\\n\\n\\nend';
+const shown = 'see:\\nlog\\n\\nend';
+out.shown = segmentsOf(shown, rangesWithin([[5, stored.length]], stored, shown));
+out.unlike = rangesWithin([[0, 1]], 'abc', 'xyz');
 console.log(JSON.stringify(out));
 """
 
@@ -74,3 +100,7 @@ def test_pastes_are_tracked_through_edits():
     assert out["resent"] == [[10, 26]]
     assert out["retyped"] == [] and out["byHand"] == []
     assert out["scripted"] == ["restored by a script"]
+    assert out["edges"] == [["one\ntwo"]] * 3
+    assert out["repeated"] == ["stop", "go"]
+    assert out["shown"] == ["log\n\nend"]
+    assert out["unlike"] == [[0, 3]]
