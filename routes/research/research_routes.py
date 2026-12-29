@@ -679,13 +679,31 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                 ):
                     return ("keep", None)
 
-                tombstone = live_path.with_name(
-                    f".{live_path.name}.{uuid.uuid4().hex}.tombstone"
-                )
+                tombstone = None
+                for _attempt in range(8):
+                    candidate = live_path.with_name(
+                        f".{live_path.name}.{uuid.uuid4().hex}.tombstone"
+                    )
+                    try:
+                        descriptor = os.open(
+                            candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600,
+                        )
+                    except FileExistsError:
+                        continue
+                    except OSError:
+                        return ("rename-failed", None)
+                    try:
+                        os.close(descriptor)
+                    except OSError:
+                        return ("rename-failed", candidate)
+                    tombstone = candidate
+                    break
+                if tombstone is None:
+                    return ("rename-failed", None)
                 try:
                     os.replace(live_path, tombstone)
                 except OSError:
-                    return ("rename-failed", None)
+                    return ("rename-failed", tombstone)
                 return ("detached", tombstone)
 
         try:
@@ -694,12 +712,25 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             raise HTTPException(404, "Research not found") from exc
         if decision == "deny":
             raise HTTPException(404, "Research not found")
+        if decision == "rename-failed":
+            if tombstone is not None:
+                try:
+                    tombstone.unlink()
+                except OSError:
+                    logger.warning(
+                        "Research deletion left a tombstone reservation for %s",
+                        session_id,
+                    )
+            return {"deleted": False}
         if decision != "detached":
             return {"deleted": False}
         try:
             tombstone.unlink()
         except OSError:
-            return {"deleted": False}
+            logger.warning(
+                "Research report %s was detached but tombstone cleanup failed",
+                session_id,
+            )
         return {"deleted": True}
 
     # ------------------------------------------------------------------

@@ -952,8 +952,36 @@ def test_report_delete_fails_closed_when_atomic_detachment_fails(
     assert list(tmp_path.glob(".*.tombstone")) == []
 
 
-def test_report_delete_reports_tombstone_cleanup_failure(
+def test_report_detachment_does_not_overwrite_an_existing_tombstone_name(
     job_database, tmp_path, monkeypatch,
+):
+    from types import SimpleNamespace
+    from routes.research import research_routes
+
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
+    report_path = tmp_path / "rp-1.json"
+    report_path.write_text(
+        '{"owner":"ada","research_account_id":"%s"}' % account_id,
+        encoding="utf-8",
+    )
+    occupied = tmp_path / ".rp-1.json.occupied.tombstone"
+    occupied.write_text("keep existing tombstone", encoding="utf-8")
+    client, _handler = _delete_app(tmp_path, monkeypatch, generation, manager)
+    ids = iter(("occupied", "fresh"))
+    monkeypatch.setattr(
+        research_routes.uuid, "uuid4", lambda: SimpleNamespace(hex=next(ids)),
+    )
+
+    response = client.delete("/api/research/rp-1")
+
+    assert response.json() == {"deleted": True}
+    assert not report_path.exists()
+    assert occupied.read_text(encoding="utf-8") == "keep existing tombstone"
+    assert not (tmp_path / ".rp-1.json.fresh.tombstone").exists()
+
+
+def test_report_delete_reports_tombstone_cleanup_failure(
+    job_database, tmp_path, monkeypatch, caplog,
 ):
     from routes.research import research_routes
 
@@ -976,9 +1004,10 @@ def test_report_delete_reports_tombstone_cleanup_failure(
     monkeypatch.setattr(Path, "unlink", fail_tombstone_cleanup)
     response = client.delete("/api/research/rp-1")
 
-    assert response.json() == {"deleted": False}
+    assert response.json() == {"deleted": True}
     assert not report_path.exists()
     assert len(tombstones) == 1 and tombstones[0].exists()
+    assert "tombstone cleanup failed" in caplog.text
 
 
 def test_delete_keeps_report_referenced_by_task_level_artifact(
