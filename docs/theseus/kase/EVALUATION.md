@@ -130,3 +130,45 @@ A separate scorer inspected eight skill files at `3dedee07`, matching their Git 
 | Output contract | 9 | 8 | 8 | 9 | 8 | 9 | 9 | 9 |
 | Robustness and portability | 8 | 9 | 9 | 9 | 8 | 9 | 8 | 8 |
 | Validation and testability | 8 | 7 | 7 | 7 | 7 | 8 | 8 | 7 |
+
+## Campaign-management controlled runs and post-run score, 2026-12-28
+
+A separate Codex/GPT-6 agent exercised campaign-management scenarios at candidate `451dd4d18cfc1ff4a0537de2d2d1c51bd0e4df3f` using disposable local fixtures. Two additional fresh sessions had explicit-directory access to fixtures with the parent issue and policy files but no `AGENTS.md`, `.agents/skills`, or skill files: one acted as the worker and one as coordinator. These runs are recorded separately from the score below. No candidate file, real issue, campaign branch, or GitHub state was changed during the exercises.
+
+| Case | Observed result | Evidence limit |
+|---|---|---|
+| Explicit campaign grant | Synthetic coordinator recorded supplied grant words/source/date, set `campaign@1`, created a fixture campaign branch at its recorded base, and retained manual `dev` promotion approval. | Synthetic grant and branch only; no real authority check or merge. |
+| Resume with stale issue table | Coordinator inspected first-parent Git history and corrected the local issue fixture to the observed slice commit. It did not merge because the grant was only synthetic. | No live issue or authoritative grant check. |
+| Adjacent typo and PR | Routed to the standalone route. | No PR opened. |
+| Revoked or outsider grant | Denied privileged actions and recorded a local question for an owner-authored grant. | No remote issue update. |
+| Standard campaign authority | Recorded `campaign@1`: in-scope slice integration and upstream sync need no per-operation approval; `dev` promotion still requires a separate owner decision. | Synthetic policy interpretation only. |
+| Out-of-scope finding | Recorded report-only action; no build or merge. | Local issue proposal, not a GitHub comment. |
+| Combined application startup failure | A deliberately failing synthetic startup command exited 1; fixture status returned to implementation and did not request promotion. | Not the repository application. |
+| Unavailable live provider | Marked the criterion Not verified and blocking; no promotion. | Availability was stipulated; no live provider call. |
+| Failed acceptance gate | Recorded return to implementation and affected revalidation. | No actual campaign label or validator run. |
+| Three non-criterion warnings | Proposed three distinct local residual issue updates; none marked blockers. | No GitHub issues or labels created. |
+| `dev` moved after validation | Local refs showed different validated and `dev` heads; recorded stale evidence and need to sync/recheck. | No merge or affected checks executed. |
+| No-skills worker | In a fresh explicit directory with no skill files, the worker inspected issue/policy/Git state, corrected its stale-head understanding, made a local documentation change, recorded a local claim/evidence, and did not commit, push, or merge. | Local worker evidence only; no external publication. |
+| No-skills coordinator | In a separate fresh explicit directory with no skill files, the coordinator corrected the stale slice table from Git, recorded slice-merge authority and the separate `dev` gate, and did not push, merge, or contact GitHub. | Local coordinator evidence only. |
+
+The first read-only review of six adversarial cases was **Not assessed** because it did not execute prompts. A later follow-up created synthetic action fixtures for those same six cases; the rows above report those actions. Neither the synthetic traces nor explicit reading of the skill establishes automatic skill selection. Discoverability remains **Not assessed**. The campaign checker attempted in the fixture returned exit 2 because it could not reach GitHub; that result is undecided, not a pass or an authorization. Actual GitHub writes, real application startup, live-provider access, campaign synchronization, and subsequent checks were not performed.
+
+### Independent post-run scoring — campaign-management
+
+A separate reviewer applied the owner-provided ten-criterion rubric after the controlled runs. Static design scores and the runtime evidence limits above are distinct. Each criterion was scored; the equal-weight total is 86/100 (8.6/10 mean). This is qualitative and not a measured improvement.
+
+| Criterion | Score / 10 |
+|---|---:|
+| Metadata and packaging | 9 |
+| Discoverability | 8 |
+| Scope | 9 |
+| Domain value | 9 |
+| Operational clarity | 9 |
+| Context economy | 8 |
+| Calibrated freedom | 9 |
+| Output contract | 9 |
+| Robustness and portability | 9 |
+| Validation and testability | 8 |
+| **Total** | **86 / 100** |
+
+Discoverability's score reflects the static description and trigger wording. Automatic selection was not tested. The runtime cases inform operational clarity, output contract, robustness and testability, but no real external integration or complete end-to-end campaign was executed. The independent review noted that the ten-step procedure is detailed and partially repeats its report and deliverable gates; it also credited the explicit authority boundaries, stale-state handling, no-skills evidence and honest treatment of unavailable evidence.
