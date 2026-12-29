@@ -36,3 +36,6 @@ def test_chat_stream_start_research_passes_owner():
         assert "account_id" in kwarg_names, (
             f"start_research call at line {call.lineno} is missing account_id= keyword argument"
         )
+        assert "owner_created" in kwarg_names, (
+            f"start_research call at line {call.lineno} is missing owner_created= keyword argument"
+        )

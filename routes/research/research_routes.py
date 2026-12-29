@@ -882,6 +882,7 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                 caller_kind=caller_kind,
                 repeat_key=body.repeat_key,
                 account_id=account_id,
+                owner_created=generation,
             )
         except ExecutionError as e:
             raise HTTPException(400 if e.code is ErrorCode.INVALID_REQUEST else 404, e.message)

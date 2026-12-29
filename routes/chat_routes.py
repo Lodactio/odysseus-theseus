@@ -4253,6 +4253,7 @@ def setup_chat_routes(
                             prior_urls=_prior_urls,
                             owner=_user,
                             chat_id=session,
+                            owner_created=_generation,
                             # The report is saved to the chat when it is ready, also
                             # after a restart. An incognito chat keeps nothing.
                             delivery=None if incognito else DELIVER_REPLY,

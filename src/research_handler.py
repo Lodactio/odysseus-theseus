@@ -519,14 +519,22 @@ class ResearchHandler:
             entry[RESEARCH_ACCOUNT_ID] = options[RESEARCH_ACCOUNT_ID]
         return entry
 
-    def _prior_artifact(self, session_id: str, owner: str) -> Optional[ArtifactRef]:
+    def _prior_artifact(
+        self, session_id: str, owner: str, account_id: Optional[str] = None,
+    ) -> Optional[ArtifactRef]:
         """The saved report that this research continues, as an artifact."""
         path = _research_json_path(session_id)
         try:
             body = path.read_bytes()
-            if (json.loads(body).get("owner") or "") != owner:
+            report = json.loads(body)
+            stored_id = (
+                report.get(RESEARCH_ACCOUNT_ID)
+                if RESEARCH_ACCOUNT_ID in report else None
+            )
+            expected_id = account_id if account_id is not None else ""
+            if not research_identity_matches(report.get("owner"), stored_id, expected_id):
                 return None
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, TypeError):
             return None
         return self.jobs.adopt_artifact(
             RESEARCH_KIND.name, session_id, _report_artifact(body, owner), path.name)
@@ -555,6 +563,7 @@ class ResearchHandler:
         caller_kind: CallerKind = CallerKind.APP,
         repeat_key: Optional[str] = None,
         account_id: Optional[str] = None,
+        owner_created: Optional[float] = None,
     ) -> dict:
         """Start research as a background job. Returns task info dict.
 
@@ -575,52 +584,78 @@ class ResearchHandler:
                 "Research requires the hyphenated active account UUID.",
             )
         owner = owner or ""
-        previous = self._prior_artifact(session_id, owner) if prior_report else None
-        job, created = self.jobs.start(
-            RESEARCH_KIND,
-            Caller(owner, caller_kind, {"research.run"}, chat_id),
-            JobInput(
-                objective=query,
-                inputs=(item_ref(ARTIFACT, previous.id, previous.sha256),) if previous else (),
-                expected_output="A sourced report in Markdown",
-                prerequisites=("model", "web_search"),
-                options={
-                    # No headers: they hold the API key. A resumed run looks the
-                    # endpoint up again (resolve_model_access).
-                    "endpoint": endpoint_identity(llm_endpoint),
-                    "model": llm_model,
-                    "max_time": max_time,
-                    "hard_timeout": hard_timeout,
-                    "max_rounds": max_rounds,
-                    "min_rounds": min_rounds,
-                    "search_provider": search_provider,
-                    "category": category,
-                    "extraction_timeout": extraction_timeout,
-                    "extraction_concurrency": extraction_concurrency,
-                    **(
-                        {RESEARCH_ACCOUNT_ID: account_id}
-                        if account_id is not None else {}
-                    ),
-                },
-            ),
-            subject=session_id, repeat_key=repeat_key, delivery=delivery,
-        )
-        if created:
-            # Only one research per session: the new one replaces the old one.
-            self.cancel_research(session_id)
-            entry = self._active_tasks[session_id] = self._entry_for(job)
-            claim = self._claim(job, llm_endpoint, llm_model)
-            if claim is not None:
-                self._launch(job, claim, entry, (llm_endpoint, llm_model, llm_headers), {
-                    "prior_report": prior_report,
-                    "prior_findings": prior_findings,
-                    "prior_urls": prior_urls,
-                })
-        return {
-            "session_id": job.subject,
-            "status": _STATUS_OF_PHASE.get(job.phase, RESEARCH_STATUS_ERROR),
-            "query": job.input.objective,
-        }
+
+        def _start():
+            previous = (
+                self._prior_artifact(session_id, owner, account_id)
+                if prior_report else None
+            )
+            job, created = self.jobs.start(
+                RESEARCH_KIND,
+                Caller(owner, caller_kind, {"research.run"}, chat_id),
+                JobInput(
+                    objective=query,
+                    inputs=(item_ref(ARTIFACT, previous.id, previous.sha256),) if previous else (),
+                    expected_output="A sourced report in Markdown",
+                    prerequisites=("model", "web_search"),
+                    options={
+                        # No headers: they hold the API key. A resumed run looks the
+                        # endpoint up again (resolve_model_access).
+                        "endpoint": endpoint_identity(llm_endpoint),
+                        "model": llm_model,
+                        "max_time": max_time,
+                        "hard_timeout": hard_timeout,
+                        "max_rounds": max_rounds,
+                        "min_rounds": min_rounds,
+                        "search_provider": search_provider,
+                        "category": category,
+                        "extraction_timeout": extraction_timeout,
+                        "extraction_concurrency": extraction_concurrency,
+                        **(
+                            {RESEARCH_ACCOUNT_ID: account_id}
+                            if account_id is not None else {}
+                        ),
+                    },
+                ),
+                subject=session_id, repeat_key=repeat_key, delivery=delivery,
+            )
+            if created:
+                # Only one research per session: the new one replaces the old one.
+                self.cancel_research(session_id)
+                entry = self._active_tasks[session_id] = self._entry_for(job)
+                claim = self._claim(job, llm_endpoint, llm_model)
+                if claim is not None:
+                    self._launch(job, claim, entry, (llm_endpoint, llm_model, llm_headers), {
+                        "prior_report": prior_report,
+                        "prior_findings": prior_findings,
+                        "prior_urls": prior_urls,
+                    })
+            return {
+                "session_id": job.subject,
+                "status": _STATUS_OF_PHASE.get(job.phase, RESEARCH_STATUS_ERROR),
+                "query": job.input.objective,
+            }
+
+        if account_id is None:
+            return _start()
+
+        from core.account_operations import AccountBusy, account_lifecycle
+        from src.research_jobs import admitted_research_account_id
+        try:
+            with account_lifecycle(owner, owner_created):
+                if admitted_research_account_id(owner, owner_created) != account_id:
+                    raise ExecutionError(
+                        ErrorCode.NOT_ALLOWED,
+                        "Research is not available for this account.",
+                    )
+                # Keep report read/adoption and the resulting job write inside the
+                # same lifecycle admission as deletion's artifact-reference check.
+                return _start()
+        except AccountBusy as exc:
+            raise ExecutionError(
+                ErrorCode.NOT_ALLOWED,
+                "Research is not available for this account.",
+            ) from exc
 
     def _claim(self, job: Job, endpoint: str, model: str) -> Optional[Claim]:
         return self.jobs.claim(

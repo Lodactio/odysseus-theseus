@@ -850,6 +850,88 @@ def test_delete_keeps_a_report_another_job_still_needs(job_database, tmp_path, m
         assert db.query(database.ExecutionJob).count() == 2
 
 
+def test_report_start_artifact_adoption_serializes_with_delete(
+    job_database, tmp_path, monkeypatch,
+):
+    import threading
+    from contextlib import contextmanager
+    from core import account_operations
+
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
+    report_path = _save_report(
+        tmp_path, "rp-start-race", owner="ada", query="prior", result="prior report",
+        **{RESEARCH_ACCOUNT_ID: account_id},
+    )
+    client, handler = _delete_app(tmp_path, monkeypatch, generation, manager)
+    handler._legacy_engine = None
+    monkeypatch.setattr(handler, "_claim", lambda *_args, **_kwargs: None)
+
+    adoption_entered, release_adoption, delete_guard_entered, delete_done = (
+        threading.Event() for _ in range(4)
+    )
+    actual_prior = handler._prior_artifact
+
+    def pause_before_adoption(session_id, owner, active_account_id=None):
+        adoption_entered.set()
+        assert release_adoption.wait(5)
+        return actual_prior(session_id, owner, active_account_id)
+
+    handler._prior_artifact = pause_before_adoption
+    actual_guard = account_operations.account_lifecycle
+    guard_entries = 0
+    guard_entries_lock = threading.Lock()
+
+    @contextmanager
+    def observed_guard(owner, active_generation):
+        nonlocal guard_entries
+        with guard_entries_lock:
+            guard_entries += 1
+            if guard_entries == 2:
+                delete_guard_entered.set()
+        with actual_guard(owner, active_generation):
+            yield
+
+    monkeypatch.setattr(account_operations, "account_lifecycle", observed_guard)
+    from routes.research import research_routes
+    monkeypatch.setattr(research_routes, "account_lifecycle", observed_guard)
+
+    result = {}
+
+    def start():
+        result["started"] = handler.start_research(
+            "rp-start-race", "continue", URL, "m", owner="ada",
+            prior_report="prior report", account_id=account_id,
+            owner_created=generation,
+        )
+
+    start_thread = threading.Thread(target=start)
+    start_thread.start()
+    try:
+        assert adoption_entered.wait(5)
+
+        def delete():
+            result["delete_response"] = client.delete("/api/research/rp-start-race")
+            delete_done.set()
+
+        delete_thread = threading.Thread(target=delete)
+        delete_thread.start()
+        assert delete_guard_entered.wait(5)
+        assert not delete_done.wait(0.05)
+    finally:
+        release_adoption.set()
+        start_thread.join(10)
+        if "delete_thread" in locals():
+            delete_thread.join(10)
+
+    assert not start_thread.is_alive()
+    assert "started" in result
+    assert "delete_response" in result
+    assert result["delete_response"].json() == {"deleted": False}
+    assert report_path.exists()
+    job = JobStore().latest(RESEARCH_KIND.name, "rp-start-race", Caller("ada", CallerKind.APP))
+    assert job is not None and len(job.input.inputs) == 1
+
+
 def test_delete_refuses_a_report_whose_account_does_not_match(job_database, tmp_path, monkeypatch):
     manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
     _stamped_job(account_id)
@@ -1407,19 +1489,38 @@ def test_spinoff_refuses_to_persist_snapshot_after_deletion_wins_gap(tmp_path, m
 
 
 def test_start_research_stamps_only_a_canonical_account_id(job_database, monkeypatch, tmp_path):
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
     monkeypatch.setattr(rh, "RESEARCH_DATA_DIR", tmp_path)
     handler = rh.ResearchHandler.__new__(rh.ResearchHandler)
     handler._active_tasks = {}
     handler._legacy_engine = None
     monkeypatch.setattr(handler, "_launch", lambda *args, **kwargs: None)
-    handler.start_research("rp-stamp", "q", URL, "m", owner="ada", account_id=ADA_REPORT_ID)
+    handler.start_research(
+        "rp-stamp", "q", URL, "m", owner="ada", account_id=account_id,
+        owner_created=generation,
+    )
     job = JobStore().latest(RESEARCH_KIND.name, "rp-stamp", Caller("ada", CallerKind.APP))
-    assert job.input.options[RESEARCH_ACCOUNT_ID] == ADA_REPORT_ID
+    assert job.input.options[RESEARCH_ACCOUNT_ID] == account_id
     report = handler._report_data({
         **handler._entry_for(job), "status": "done", "result": "body",
     })
-    assert report[RESEARCH_ACCOUNT_ID] == ADA_REPORT_ID
+    assert report[RESEARCH_ACCOUNT_ID] == account_id
     assert report["owner"] == "ada"
+
+    # A same-name report from an earlier account generation is not adopted.
+    _save_report(
+        tmp_path, "rp-old-account", owner="ada", query="old query", result="old body",
+        **{RESEARCH_ACCOUNT_ID: BOB_REPORT_ID},
+    )
+    handler.start_research(
+        "rp-old-account", "continue", URL, "m", owner="ada", prior_report="old body",
+        account_id=account_id, owner_created=generation,
+    )
+    old_report_job = JobStore().latest(
+        RESEARCH_KIND.name, "rp-old-account", Caller("ada", CallerKind.APP),
+    )
+    assert old_report_job.input.inputs == ()
+
     handler.start_research("rp-plain", "q", URL, "m", owner="ada")
     plain = JobStore().latest(RESEARCH_KIND.name, "rp-plain", Caller("ada", CallerKind.APP))
     assert RESEARCH_ACCOUNT_ID not in plain.input.options
@@ -1431,6 +1532,30 @@ def test_start_research_stamps_only_a_canonical_account_id(job_database, monkeyp
         handler.start_research("rp-bad", "q", URL, "m", owner="ada", account_id="not-a-uuid")
     assert refused.value.code is ErrorCode.INVALID_REQUEST
     assert JobStore().latest(RESEARCH_KIND.name, "rp-bad", Caller("ada", CallerKind.APP)) is None
+
+
+def test_start_research_refuses_a_stale_generation_before_adopting_report(
+    job_database, monkeypatch, tmp_path,
+):
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
+    monkeypatch.setattr(rh, "RESEARCH_DATA_DIR", tmp_path)
+    _save_report(
+        tmp_path, "rp-stale", owner="ada", query="prior", result="private",
+        **{RESEARCH_ACCOUNT_ID: account_id},
+    )
+    handler = rh.ResearchHandler.__new__(rh.ResearchHandler)
+    handler._active_tasks = {}
+    handler._legacy_engine = None
+    monkeypatch.setattr(handler, "_launch", lambda *args, **kwargs: None)
+    manager.get_user_created_stamp = lambda _owner: generation + 1
+
+    with pytest.raises(ExecutionError) as refused:
+        handler.start_research(
+            "rp-stale", "continue", URL, "m", owner="ada", prior_report="private",
+            account_id=account_id, owner_created=generation,
+        )
+    assert refused.value.code is ErrorCode.NOT_ALLOWED
+    assert JobStore().latest(RESEARCH_KIND.name, "rp-stale", Caller("ada", CallerKind.APP)) is None
 
 
 @pytest.mark.asyncio
