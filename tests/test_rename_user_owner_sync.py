@@ -60,7 +60,7 @@ def rename_endpoint(monkeypatch, tmp_path):
     monkeypatch.setattr(ar, "DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
     monkeypatch.setattr(ar, "SKILLS_DIR", str(tmp_path / "skills"))
 
-    am = MagicMock()
+    am = MagicMock(auth_path=str(tmp_path / "auth.json"))
     am.is_admin.return_value = True
     am.get_username_for_token.return_value = "admin"
     am.users = {"alice": {}}
@@ -90,7 +90,7 @@ def _request(
     )
 
 
-def _auth_manager_for_rollback_test(monkeypatch, tmp_path):
+def _real_auth_manager(monkeypatch, tmp_path):
     import core.auth as auth_mod
 
     monkeypatch.setattr(auth_mod, "_hash_password", lambda password: f"hash:{password}")
@@ -260,16 +260,32 @@ def test_rename_no_deep_research_dir_does_not_crash(rename_endpoint):
     assert res["ok"] is True
 
 
-def test_rename_updates_active_research_task_owner(rename_endpoint):
-    endpoint, _am, tmp_path = rename_endpoint
+def test_rename_updates_active_research_task_owner(rename_endpoint, monkeypatch):
+    _, _, tmp_path = rename_endpoint
 
+    from core import auth
+    from routes import auth_routes
     from routes.research_routes import setup_research_routes
     from src.research_handler import ResearchHandler
+    from src.research_jobs import RESEARCH_ACCOUNT_ID
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(auth_routes, "_purge_unclaimed_data", lambda *a, **k: None)
+    am = _real_auth_manager(monkeypatch, tmp_path)
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: am)
+    endpoint = _route(auth_routes.setup_auth_routes(am), "rename_user")
+    admin_token = am.create_session_trusted("admin")
+    assert am.create_user("carol", "pw-123456")
+    generation = am.get_user_created_stamp("alice")
+    account_id = am.signed_in_account_id("alice", generation)
+    carol_id = am.signed_in_account_id("carol", am.get_user_created_stamp("carol"))
+    assert generation is not None and account_id and carol_id
 
     rh = ResearchHandler.__new__(ResearchHandler)
     rh._active_tasks = {
         "alice-task": {
             "owner": "Alice",
+            RESEARCH_ACCOUNT_ID: account_id,
             "status": "running",
             "query": "q",
             "progress": {},
@@ -277,6 +293,7 @@ def test_rename_updates_active_research_task_owner(rename_endpoint):
         },
         "carol-task": {
             "owner": "carol",
+            RESEARCH_ACCOUNT_ID: carol_id,
             "status": "running",
             "query": "q2",
             "progress": {},
@@ -287,10 +304,11 @@ def test_rename_updates_active_research_task_owner(rename_endpoint):
     endpoint(
         "alice",
         SimpleNamespace(username="alice2"),
-        _request(tmp_path, research_handler=rh),
+        _request(tmp_path, token=admin_token, research_handler=rh),
     )
 
     assert rh._active_tasks["alice-task"]["owner"] == "alice2"
+    assert am.signed_in_account_id("alice2", generation) == account_id
     assert rh._active_tasks["carol-task"]["owner"] == "carol"
 
     router = setup_research_routes(rh)
@@ -300,14 +318,15 @@ def test_rename_updates_active_research_task_owner(rename_endpoint):
     )
 
     alice2 = asyncio.run(active(
-        SimpleNamespace(state=SimpleNamespace(current_user="alice2")),
-    ))
-    alice = asyncio.run(active(
-        SimpleNamespace(state=SimpleNamespace(current_user="alice")),
+        SimpleNamespace(state=SimpleNamespace(current_user="alice2", owner_created=generation)),
     ))
 
     assert [item["session_id"] for item in alice2["active"]] == ["alice-task"]
-    assert alice["active"] == []
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(active(
+            SimpleNamespace(state=SimpleNamespace(current_user="alice", owner_created=generation)),
+        ))
+    assert exc.value.status_code == 404
 
 
 def test_research_handler_rename_owner_canonicalizes_new_owner():
@@ -383,7 +402,7 @@ def test_rename_research_respects_custom_data_dir(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "routes.prefs_routes", pr)
     monkeypatch.setattr(ar, "DEEP_RESEARCH_DIR", str(custom_dr))
 
-    am = MagicMock()
+    am = MagicMock(auth_path=str(tmp_path / "auth.json"))
     am.is_admin.return_value = True
     am.get_username_for_token.return_value = "admin"
     am.users = {"alice": {}}
@@ -600,7 +619,7 @@ def test_owner_migration_failure_rolls_back_auth_rename(monkeypatch, tmp_path):
     db = _force_sql_owner_migration_failure(monkeypatch)
     # The database double fails the migration; the new name has no leftovers.
     monkeypatch.setattr(ar, "_purge_unclaimed_data", lambda *a, **k: None)
-    am = _auth_manager_for_rollback_test(monkeypatch, tmp_path)
+    am = _real_auth_manager(monkeypatch, tmp_path)
     admin_token = am.create_session_trusted("admin")
     alice_token = am.create_session_trusted("alice")
     endpoint = _route(ar.setup_auth_routes(am), "rename_user")
@@ -629,7 +648,7 @@ def test_self_rename_owner_migration_failure_rolls_back_auth_session(monkeypatch
     db = _force_sql_owner_migration_failure(monkeypatch)
     # The database double fails the migration; the new name has no leftovers.
     monkeypatch.setattr(ar, "_purge_unclaimed_data", lambda *a, **k: None)
-    am = _auth_manager_for_rollback_test(monkeypatch, tmp_path)
+    am = _real_auth_manager(monkeypatch, tmp_path)
     admin_token = am.create_session_trusted("admin")
     endpoint = _route(ar.setup_auth_routes(am), "rename_user")
 
@@ -683,7 +702,7 @@ def test_rejected_rename_does_not_mutate_files(monkeypatch, tmp_path):
     (skill_dir / "SKILL.md").write_text(_SKILL_MD.format(owner="alice"), encoding="utf-8")
 
     # Auth rejects the rename (reserved name, race, etc.).
-    am = MagicMock()
+    am = MagicMock(auth_path=str(tmp_path / "auth.json"))
     am.is_admin.return_value = True
     am.get_username_for_token.return_value = "admin"
     am.users = {"alice": {}}

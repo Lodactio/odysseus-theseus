@@ -1747,26 +1747,26 @@ def test_spinoff_oauth_refresh_failure_releases_account_lifecycle_guard(
         provider_auth_id="auth-ada", cached_models='["gpt-5"]', hidden_models=None,
     )
     refresh_calls = []
+    fallback_calls = []
 
     def timed_out(_auth_id, owner=None):
         assert owner == "ada"
         refresh_calls.append(owner)
         raise failure
 
+    def resolve_fallback(prefix, owner=None):
+        fallback_calls.append((prefix, owner))
+        return research_routes._resolve_endpoint_runtime(endpoint, owner=owner, model="gpt-5")
+
     monkeypatch.setattr("src.chatgpt_subscription.resolve_runtime_credentials", timed_out)
-    monkeypatch.setattr(
-        research_routes, "resolve_endpoint",
-        lambda _prefix, owner=None: research_routes._resolve_endpoint_runtime(
-            endpoint, owner=owner, model="gpt-5",
-        ),
-    )
     client, sessions = _spinoff_oauth_client(
-        monkeypatch, generation, account_id, research_routes.resolve_endpoint,
+        monkeypatch, generation, account_id, resolve_fallback,
     )
 
     response = client.post("/api/research/spinoff/rp-refresh")
 
     assert response.status_code == 400
+    assert fallback_calls == [("chat", "ada"), ("research", "ada"), ("utility", "ada")]
     assert refresh_calls
     assert sessions.created == []
     with account_operations.account_lifecycle("ada", generation):

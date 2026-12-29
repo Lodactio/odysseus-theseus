@@ -60,6 +60,42 @@ def _subproc_env(data_dir: Path) -> dict[str, str]:
     return env
 
 
+def _run_ticket_race(env: dict[str, str], worker_code: str, *args: str) -> list[dict]:
+    workers = []
+    try:
+        # Each import runs database startup. Wait for it before starting the
+        # next process, then release all workers together for the store race.
+        for _ in range(8):
+            worker = subprocess.Popen(
+                [sys.executable, "-c", worker_code, *args],
+                cwd=_REPO_ROOT, env=env,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            workers.append(worker)
+            assert worker.stdout is not None
+            ready = worker.stdout.readline().strip()
+            if ready != "R":
+                detail = worker.stderr.read() if not ready and worker.stderr is not None else ready
+                pytest.fail(f"worker failed to ready: {detail}")
+
+        for worker in workers:
+            assert worker.stdin is not None
+            worker.stdin.write("GO\n")
+            worker.stdin.flush()
+
+        results = []
+        for worker in workers:
+            out, err = worker.communicate(timeout=15.0)
+            assert worker.returncode == 0, f"worker stderr={err}"
+            results.append(json.loads(out.strip()))
+        return results
+    finally:
+        for worker in workers:
+            if worker.poll() is None:
+                worker.kill()
+            worker.wait()
+
+
 def test_round_trip_fidelity_and_no_plaintext_token_in_sqlite(tmp_path: Path):
     store, db_file, engine = _make_isolated_store(tmp_path)
     try:
@@ -185,33 +221,7 @@ def test_cross_process_concurrent_consume_allows_exactly_one_winner(tmp_path: Pa
         "    got = consume_delegated_authority_ticket(ticket, owner='alice', session_id='s-race')\n"
         "sys.stdout.write(json.dumps({'won': got is not None}) + '\\n'); sys.stdout.flush()\n"
     )
-    workers = [
-        subprocess.Popen(
-            [sys.executable, "-c", worker_code, ticket],
-            cwd=_REPO_ROOT, env=env,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        for _ in range(8)
-    ]
-    try:
-        for w in workers:
-            assert w.stdout is not None
-            ready = w.stdout.readline().strip()
-            assert ready == "R", f"worker failed to ready: {w.stderr.read() if w.stderr else ''}"
-        # Release all 8 workers together.
-        for w in workers:
-            assert w.stdin is not None
-            w.stdin.write("GO\n")
-            w.stdin.flush()
-        results = []
-        for w in workers:
-            out, err = w.communicate(timeout=15.0)
-            assert w.returncode == 0, f"worker stderr={err}"
-            results.append(json.loads(out.strip()))
-    finally:
-        for w in workers:
-            if w.poll() is None:
-                w.kill()
+    results = _run_ticket_race(env, worker_code, ticket)
 
     assert sum(1 for r in results if r["won"]) == 1, f"expected 1 winner, got {results}"
 
@@ -415,30 +425,7 @@ def test_cross_process_concurrent_issue_enforces_capacity_strictly(tmp_path: Pat
         "    sys.stdout.write(json.dumps({'ok': False}) + '\\n')\n"
         "sys.stdout.flush()\n"
     )
-    workers = [
-        subprocess.Popen(
-            [sys.executable, "-c", worker_code],
-            cwd=_REPO_ROOT, env=env,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        for _ in range(8)
-    ]
-    try:
-        for w in workers:
-            assert w.stdout is not None and w.stdout.readline().strip() == "R"
-        for w in workers:
-            assert w.stdin is not None
-            w.stdin.write("GO\n")
-            w.stdin.flush()
-        results = []
-        for w in workers:
-            out, err = w.communicate(timeout=15.0)
-            assert w.returncode == 0, f"stderr={err}"
-            results.append(json.loads(out.strip()))
-    finally:
-        for w in workers:
-            if w.poll() is None:
-                w.kill()
+    results = _run_ticket_race(env, worker_code)
 
     assert sum(1 for r in results if r["ok"]) == 2, f"expected 2 winners, got {results}"
 

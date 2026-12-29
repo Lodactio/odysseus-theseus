@@ -13,8 +13,12 @@ import inspect
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
+from core import auth
 from routes import chat_routes
 from routes import research_routes
+from src.research_jobs import RESEARCH_ACCOUNT_ID
 
 
 def _route_endpoint(router, path, method="GET"):
@@ -26,28 +30,40 @@ def _route_endpoint(router, path, method="GET"):
     raise AssertionError(f"{method} {path} not registered")
 
 
-def _req(user="alice"):
-    return SimpleNamespace(state=SimpleNamespace(current_user=user))
+@pytest.fixture
+def admitted_research_account(tmp_path, monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    manager = auth.AuthManager(str(tmp_path / "auth.json"))
+    assert manager.setup("alice", "AlicePass12345!")
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    generation = manager.get_user_created_stamp("alice")
+    account_id = manager.signed_in_account_id("alice", generation)
+    assert generation is not None and account_id
+    return SimpleNamespace(
+        state=SimpleNamespace(current_user="alice", owner_created=generation),
+    ), account_id
 
 
 # --- /api/research/status/<id> -------------------------------------------
 
-def test_research_status_returns_200_none_when_absent(tmp_path, monkeypatch):
+def test_research_status_returns_200_none_when_absent(tmp_path, monkeypatch, admitted_research_account):
+    request, _account_id = admitted_research_account
     monkeypatch.setattr(research_routes, "DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
     handler = MagicMock()
     handler._active_tasks = {}
     router = research_routes.setup_research_routes(handler)
     endpoint = _route_endpoint(router, "/api/research/status/{session_id}")
 
-    out = asyncio.run(endpoint(session_id="sess-abc", request=_req()))
+    out = asyncio.run(endpoint(session_id="sess-abc", request=request))
 
     assert out == {"status": "none"}
 
 
-def test_research_status_returns_status_when_present(tmp_path, monkeypatch):
+def test_research_status_returns_status_when_present(tmp_path, monkeypatch, admitted_research_account):
+    request, account_id = admitted_research_account
     monkeypatch.setattr(research_routes, "DEEP_RESEARCH_DIR", str(tmp_path / "deep_research"))
     handler = MagicMock()
-    handler._active_tasks = {"sess-abc": {"owner": "alice"}}
+    handler._active_tasks = {"sess-abc": {"owner": "alice", RESEARCH_ACCOUNT_ID: account_id}}
     handler.get_status.return_value = {"status": "running", "progress": {"phase": "searching"}}
     handler.get_source_state.return_value = None
     handler.get_source_coverage.return_value = None
@@ -56,7 +72,7 @@ def test_research_status_returns_status_when_present(tmp_path, monkeypatch):
     router = research_routes.setup_research_routes(handler)
     endpoint = _route_endpoint(router, "/api/research/status/{session_id}")
 
-    out = asyncio.run(endpoint(session_id="sess-abc", request=_req()))
+    out = asyncio.run(endpoint(session_id="sess-abc", request=request))
 
     assert out["status"] == "running"
 
