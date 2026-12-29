@@ -57,7 +57,7 @@ An independent auditor applied the same ten-criterion Agent Skill Evaluation Rub
 | Criterion | v1.0 | v1.1 | Independent rationale |
 |---|---:|---:|---|
 | Metadata and packaging | 9 | 9 | Valid frontmatter; name and description within limits; installation untested. |
-| Discoverability | 8 | 9 | Adds hunt language and domain, operational and presentation scope; negative trigger for ordinary feature work. |
+| Discoverability | Not assessed | 9 | Adds hunt language and domain, operational and presentation scope; negative trigger for ordinary feature work. |
 | Scope | 9 | 9 | Scoped audit or authorized repair only. |
 | Domain value | 8 | 9 | Broad literal/contract taxonomy, semantic grouping and remedies beyond named constants. |
 | Operational clarity | 8 | 9 | Coverage accounting, trace process and explicit handling of unavailable evidence. |
@@ -155,12 +155,12 @@ The first read-only review of six adversarial cases was **Not assessed** because
 
 ### Independent post-run scoring — campaign-management
 
-A separate reviewer applied the owner-provided ten-criterion rubric after the controlled runs. Static design scores and the runtime evidence limits above are distinct. Each criterion was scored; the equal-weight total is 86/100 (8.6/10 mean). This is qualitative and not a measured improvement.
+A separate reviewer applied the owner-provided ten-criterion rubric after the controlled runs. Static design scores and runtime evidence limits above are distinct. Nine dimensions were scored; discoverability is Not assessed because automatic skill selection was not tested. No aggregate is calculated, as the rubric requires all dimensions to be scored. Scores are qualitative, not measured improvement.
 
 | Criterion | Score / 10 |
 |---|---:|
 | Metadata and packaging | 9 |
-| Discoverability | 8 |
+| Discoverability | Not assessed |
 | Scope | 9 |
 | Domain value | 9 |
 | Operational clarity | 9 |
@@ -169,6 +169,5 @@ A separate reviewer applied the owner-provided ten-criterion rubric after the co
 | Output contract | 9 |
 | Robustness and portability | 9 |
 | Validation and testability | 8 |
-| **Total** | **86 / 100** |
 
-Discoverability's score reflects the static description and trigger wording. Automatic selection was not tested. The runtime cases inform operational clarity, output contract, robustness and testability, but no real external integration or complete end-to-end campaign was executed. The independent review noted that the ten-step procedure is detailed and partially repeats its report and deliverable gates; it also credited the explicit authority boundaries, stale-state handling, no-skills evidence and honest treatment of unavailable evidence.
+Discoverability remains Not assessed: the static description is clear, but automatic selection telemetry was unavailable. The runtime cases inform operational clarity, output contract, robustness and testability, but no real external integration or complete end-to-end campaign was executed. The independent review noted that the ten-step procedure is detailed and partially repeats its report and deliverable gates; it also credited the explicit authority boundaries, stale-state handling, no-skills evidence and honest treatment of unavailable evidence.
