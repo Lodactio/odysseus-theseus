@@ -63,6 +63,8 @@ class _GroupTurnExecution:
 
     owner: str
     turn_id: str
+    objective_digest: str = ""
+    caller_kind: str = "human"
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     status: Literal["running", "completed", "cancelled", "failed"] = "running"
     events: list[tuple[int, dict[str, Any]]] = field(default_factory=list)
@@ -73,6 +75,7 @@ class _GroupTurnExecution:
         default_factory=set
     )
     tickets: dict[str, str] = field(default_factory=dict)
+    participant_attempts: dict[str, int] = field(default_factory=dict)
     active_runs: dict[str, tuple[str, str]] = field(default_factory=dict)
     task: Optional[asyncio.Task[None]] = None
     finished_at: Optional[float] = None
@@ -287,9 +290,24 @@ def setup_group_routes(
         async def _generate(participant: GroupParticipant, message: str) -> str:
             if cancel_event.is_set():
                 return ""
+            from src.group_task_context import group_objective_digest
+            if group_objective_digest(message) != execution.objective_digest:
+                raise RuntimeError("group task objective changed during execution")
             ticket = execution.tickets.get(participant.participant_id, "")
             headers = _internal_headers(owner, authority_ticket=ticket)
-            form_data = {"message": message, "session": participant.session_id, **extra_form}
+            from src.group_task_context import GROUP_TASK_CLAIM_HEADER, issue_group_task_claim
+            attempt = execution.participant_attempts.get(participant.participant_id, 0) + 1
+            execution.participant_attempts[participant.participant_id] = attempt
+            headers[GROUP_TASK_CLAIM_HEADER] = issue_group_task_claim(
+                owner=owner,
+                session_id=participant.session_id,
+                turn_id=execution.turn_id,
+                participant_id=participant.participant_id,
+                attempt_id=f"{participant.participant_id}:{attempt}",
+                objective=message,
+                caller_kind=execution.caller_kind,
+            )
+            form_data = {**extra_form, "message": message, "session": participant.session_id}
             accumulated = ""
             async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT_SECONDS) as client:
                 async with client.stream(
@@ -312,6 +330,8 @@ def setup_group_routes(
                             run_id,
                         )
                     line_iter = resp.aiter_lines().__aiter__()
+                    current_event = ""
+                    stream_error_seen = False
                     line_task: Optional[asyncio.Task[str]] = None
                     cur_task = asyncio.current_task()
                     base_cancelling = cur_task.cancelling() if cur_task is not None else 0
@@ -333,7 +353,15 @@ def setup_group_routes(
                                 break
                             finally:
                                 line_task = None
-                            if not line or not line.startswith("data: "):
+                            if not line:
+                                current_event = ""
+                                continue
+                            if line.startswith("event: "):
+                                current_event = line[7:].strip().casefold()
+                                if current_event == "error":
+                                    stream_error_seen = True
+                                continue
+                            if not line.startswith("data: "):
                                 continue
                             if line == "data: [DONE]":
                                 break
@@ -343,6 +371,8 @@ def setup_group_routes(
                                 continue
                             if not isinstance(data, dict):
                                 continue
+                            if current_event == "error" or data.get("type") == "error" or data.get("error"):
+                                raise RuntimeError("participant chat request failed")
                             tool_ev = _tool_event_from_sse(
                                 data, turn_id=execution.turn_id, participant=participant
                             )
@@ -383,6 +413,8 @@ def setup_group_routes(
                                         and cur_task.cancelling() > base_cancelling
                                     ):
                                         raise
+                    if stream_error_seen:
+                        raise RuntimeError("participant chat request failed")
             return accumulated
 
         return _generate
@@ -496,7 +528,14 @@ def setup_group_routes(
         # Client-supplied capabilities/active_document/image_attachment claims are
         # never trusted here; only server-owned defaults are passed.
         is_internal = is_internal_tool_request(request)
-        execution = _GroupTurnExecution(owner=owner, turn_id=turn_id)
+        from src.group_task_context import group_objective_digest
+        caller_kind = "internal_tool" if is_internal else "human"
+        execution = _GroupTurnExecution(
+            owner=owner,
+            turn_id=turn_id,
+            objective_digest=group_objective_digest(req.message),
+            caller_kind=caller_kind,
+        )
         turns[turn_key] = execution
         try:
             if not is_internal:
@@ -564,6 +603,8 @@ def setup_group_routes(
                     for ticket in execution.tickets.values():
                         revoke_delegated_authority_ticket(ticket)
                     execution.tickets.clear()
+                    from src.group_task_context import revoke_group_task_claims
+                    revoke_group_task_claims(execution.turn_id)
                 finally:
                     execution.close_subscribers()
                     _prune_finished_turns()

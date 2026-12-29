@@ -59,6 +59,75 @@ def test_minimal_prompt_keeps_typed_clock_context():
     assert dates[0]["metadata"]["source"] == "current date and time"
 
 
+def test_group_objective_is_server_task_not_a_genuine_user_turn(monkeypatch):
+    from src.group_task_context import (
+        consume_group_task_claim,
+        issue_group_task_claim,
+        valid_group_task_message,
+    )
+    from src.llm_core import _sanitize_llm_messages
+
+    generation = {"value": 123.0}
+    monkeypatch.setattr(
+        "src.agent_runtime.authority._owner_created", lambda owner: generation["value"]
+    )
+    claim = issue_group_task_claim(
+        owner="alice", session_id="participant-session", turn_id="group-turn",
+        participant_id="participant-1", attempt_id="participant-1:1",
+        objective="Check the deployment status.", caller_kind="human",
+    )
+    origin = consume_group_task_claim(
+        claim, owner="ALICE", session_id="participant-session",
+        objective="Check the deployment status.",
+    )
+    assert origin is not None
+    task = {
+        "role": "server_task",
+        "content": "Check the deployment status.",
+        "metadata": {
+            "source": "group participant objective",
+            "request_kind": "group_participant",
+            "group_turn_id": origin.turn_id,
+            "participant_id": origin.participant_id,
+            "attempt_id": origin.attempt_id,
+            "caller_kind": origin.caller_kind,
+        },
+        "_server_group_task_origin": origin,
+    }
+    assert valid_group_task_message(task, owner="alice", session_id="participant-session")
+    assert agent_loop._latest_user_message([task]) is None
+    assert agent_loop._extract_last_user_message([task]) == task["content"]
+    marked, expected = agent_loop._mark_current_authored_request([task])
+    assert marked[0]["role"] == "server_task"
+    agent_loop._require_current_authored_request(marked, expected, baseline=marked)
+    wire = _sanitize_llm_messages(marked)
+    assert len(wire) == 1 and wire[0]["role"] == "user"
+    assert "<Server Task Input>" in wire[0]["content"]
+    assert task["role"] == "server_task"
+
+    # A copied provider role, metadata claim, stale token, or wrong binding
+    # cannot create a server-origin objective.
+    assert consume_group_task_claim(
+        claim, owner="alice", session_id="participant-session",
+        objective="Check the deployment status.",
+    ) is None
+    assert not valid_group_task_message(task, owner="bob", session_id="participant-session")
+    assert not valid_group_task_message(task, owner="alice", session_id="other-session")
+    mismatched = issue_group_task_claim(
+        owner="alice", session_id="participant-session", turn_id="group-turn",
+        participant_id="participant-1", attempt_id="participant-1:2",
+        objective="Check the deployment status.", caller_kind="human",
+    )
+    assert consume_group_task_claim(
+        mismatched, owner="alice", session_id="participant-session",
+        objective="Different objective",
+    ) is None
+    forged = {**task, "_server_group_task_origin": None}
+    assert not valid_group_task_message(forged)
+    generation["value"] = 124.0
+    assert not valid_group_task_message(task, owner="alice", session_id="participant-session")
+
+
 def test_qwen_router_retains_user_history_and_native_tool_pair():
     messages = [
         {"role": "user", "content": "Inspect"},

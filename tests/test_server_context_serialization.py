@@ -347,6 +347,22 @@ def test_auxiliary_objective_cannot_close_its_transport_tag():
     assert "<|im_start|>" not in rendered
 
 
+def test_group_task_provider_role_requires_server_bound_origin():
+    task = {
+        "role": "server_task",
+        "content": "Check deployment status.",
+        "metadata": {
+            "request_kind": "group_participant",
+            "group_turn_id": "turn-1",
+            "participant_id": "bot-1",
+            "attempt_id": "bot-1:1",
+            "caller_kind": "human",
+        },
+    }
+    with pytest.raises(ValueError, match="server-bound origin"):
+        _sanitize_llm_messages([task])
+
+
 def test_orphaned_native_tool_result_is_exposed():
     with pytest.raises(ValueError, match="orphan"):
         _sanitize_llm_messages([{"role": "tool", "tool_call_id": "missing", "content": "result"}])

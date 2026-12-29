@@ -593,8 +593,11 @@ def _is_direct_user_message(message: Dict) -> bool:
 
 
 def _latest_user_index(convo_msgs: List[Dict]) -> int:
+    from src.group_task_context import valid_group_task_message
+
     for index in range(len(convo_msgs) - 1, -1, -1):
-        if _is_direct_user_message(convo_msgs[index]):
+        if (_is_direct_user_message(convo_msgs[index])
+                or valid_group_task_message(convo_msgs[index], check_generation=False)):
             return index
     # Preserve the historical fallback for callers that only supply
     # synthetic context and no direct user turn.
@@ -792,8 +795,8 @@ def trim_for_context(
         # answers.
         if estimate_tokens(current_tail) > tail_budget:
             latest_user = next(
-                (m for m in convo_msgs[latest_user_idx:] if _is_direct_user_message(m)),
-                next((m for m in current_tail if m.get("role") == "user"), current_tail[0]),
+                (m for m in convo_msgs[latest_user_idx:] if _is_direct_request(m)),
+                next((m for m in current_tail if m.get("role") in ("user", "server_task")), current_tail[0]),
             )
             trailing_clocks = [m for m in convo_msgs[latest_user_idx:]
                                if m is not latest_user and m.get("role") == "server_context" and _is_clock(m)]
@@ -877,7 +880,11 @@ def _is_tool_output(message: Dict) -> bool:
 
 
 def _is_direct_request(message: Dict) -> bool:
-    """A user message that is the request itself, not context or a correction."""
+    """A user request or bound internal objective, never ordinary context."""
+    from src.group_task_context import valid_group_task_message
+
+    if valid_group_task_message(message, check_generation=False):
+        return True
     if message.get("role") != "user":
         return False
     if message.get("_harness_control") or message.get("_agent_injected"):

@@ -582,14 +582,70 @@ def test_internal_tool_request_cannot_submit_user_approval():
     require_user_approval_request(_fake_request(current_user="alice"))
 
 
-def test_participant_failure_isolation_and_ticket_cleanup():
-    captured_tickets: dict[str, str] = {}
-    app = FastAPI()
+def test_group_origin_bridge_appends_only_bound_nonconversational_task(monkeypatch):
+    from fastapi import HTTPException
+    from routes.chat_routes import _append_internal_chat_objective
+    from src.group_task_context import GROUP_TASK_CLAIM_HEADER, issue_group_task_claim
 
-    @app.middleware("http")
-    async def _attach_user(request, call_next):
-        request.state.current_user = "alice"
-        return await call_next(request)
+    monkeypatch.setattr("src.agent_runtime.authority._owner_created", lambda owner: 123.0)
+    objective = "Check deployment status."
+    token = issue_group_task_claim(
+        owner="alice", session_id="s1", turn_id="g1", participant_id="p1",
+        attempt_id="p1:1", objective=objective, caller_kind="human",
+    )
+    request = SimpleNamespace(headers={GROUP_TASK_CLAIM_HEADER: token})
+    ctx = SimpleNamespace(messages=[], route_messages=[])
+    _append_internal_chat_objective(
+        ctx, request, owner="alice", session_id="s1", message=objective,
+    )
+    assert len(ctx.messages) == len(ctx.route_messages) == 1
+    task = ctx.messages[0]
+    assert task["role"] == "server_task"
+    assert task["metadata"]["request_kind"] == "group_participant"
+    assert task["metadata"]["group_turn_id"] == "g1"
+    assert task["metadata"]["caller_kind"] == "human"
+    assert task["content"] == objective
+    assert task is ctx.route_messages[0]
+    assert not any(message.get("role") == "user" for message in ctx.messages)
+
+    with pytest.raises(HTTPException) as exc_info:
+        _append_internal_chat_objective(
+            ctx, request, owner="alice", session_id="s1", message=objective,
+        )
+    assert exc_info.value.status_code == 403
+
+    internal_objective = "Summarize the participant updates."
+    internal_claim = issue_group_task_claim(
+        owner="alice", session_id="s1", turn_id="g2", participant_id="p1",
+        attempt_id="p1:1", objective=internal_objective, caller_kind="internal_tool",
+    )
+    internal_ctx = SimpleNamespace(messages=[], route_messages=[])
+    _append_internal_chat_objective(
+        internal_ctx,
+        SimpleNamespace(headers={GROUP_TASK_CLAIM_HEADER: internal_claim}),
+        owner="alice", session_id="s1", message=internal_objective,
+    )
+    assert internal_ctx.messages[0]["role"] == "server_task"
+    assert internal_ctx.messages[0]["metadata"]["trusted"] is False
+    assert internal_ctx.messages[0]["metadata"]["tool_gate_untrusted"] is True
+    from src.tool_capabilities import ToolRunSecurityContext
+    security = ToolRunSecurityContext()
+    security.observe_messages(internal_ctx.messages)
+    assert security.external_untrusted_context_seen is True
+    assert security.prompt_external_untrusted_seen is True
+
+
+def test_participant_failure_isolation_and_ticket_cleanup(monkeypatch):
+    captured_tickets: dict[str, str] = {}
+    captured_origins: dict[str, str] = {}
+    monkeypatch.setattr("src.agent_runtime.authority._owner_created", lambda owner: 123.0)
+    monkeypatch.setattr("routes.group_routes._require_owner", lambda request: "alice")
+    monkeypatch.setattr("routes.group_routes.is_internal_tool_request", lambda request: False)
+
+    def _authority(_request, _message, *, owner, session_id, **_kwargs):
+        return _grant_authority(owner, session_id, ("bash",))
+
+    monkeypatch.setattr("routes.group_routes.request_authority_for_http", _authority)
 
     class _MixedStream:
         def __init__(self, status_code: int, lines: list[str]):
@@ -619,36 +675,53 @@ def test_participant_failure_isolation_and_ticket_cleanup():
         def stream(self, method, url, data=None, headers=None):
             sid = data["session"]
             captured_tickets[sid] = headers.get(AUTHORITY_TICKET_HEADER, "")
+            from src.group_task_context import GROUP_TASK_CLAIM_HEADER
+            captured_origins[sid] = headers.get(GROUP_TASK_CLAIM_HEADER, "")
             if sid == "s0":
-                return _MixedStream(500, [])
-            return _MixedStream(200, [f'data: {{"type": "done", "content": "ok-{sid}"}}'])
+                # chat_stream reports a pre-model failure as an SSE error on
+                # HTTP 200. It must not be mistaken for an empty completion.
+                return _MixedStream(200, [
+                    "event: error",
+                    'data: {"error":"agent request has no genuine user message","status":500}',
+                    "",
+                    "data: [DONE]",
+                ])
+            return _MixedStream(200, [
+                f'data: {{"delta": "ok-{sid}"}}',
+                "data: [DONE]",
+            ])
 
         async def post(self, *args, **kwargs):
             return SimpleNamespace(status_code=200)
 
-    app.include_router(setup_group_routes())
-    client = TestClient(app)
+    router = setup_group_routes()
+    endpoint = next(route.endpoint for route in router.routes if route.path == "/api/group/turns")
+    request = _fake_request(current_user="alice")
+    from routes.group_routes import GroupTurnCreate
+
+    async def _run_route():
+        response = await endpoint(request, GroupTurnCreate(
+            participants=[
+                {"participant_id": "p0", "session_id": "s0"},
+                {"participant_id": "p1", "session_id": "s1"},
+            ],
+            message="check status",
+            mode="round_robin",
+            shuffle=False,
+        ))
+        chunks = [chunk async for chunk in response.body_iterator]
+        return response.status_code, "".join(chunks)
 
     with patch("routes.group_routes.httpx.AsyncClient", _MixedClient):
-        r = client.post(
-            "/api/group/turns",
-            json={
-                "participants": [
-                    {"participant_id": "p0", "session_id": "s0"},
-                    {"participant_id": "p1", "session_id": "s1"},
-                ],
-                "message": "check status",
-                "mode": "round_robin",
-                "shuffle": False,
-            },
-        )
-    assert r.status_code == 200
-    events = _parse_sse(r.text)
+        status_code, sse_text = asyncio.run(_run_route())
+    assert status_code == 200
+    events = _parse_sse(sse_text)
     failed = [e for e in events if e["event"] == "participant_failed"]
     completed = [e for e in events if e["event"] == "round_completed"]
     assert len(failed) == 1 and failed[0]["participant_id"] == "p0"
     assert len(completed) == 1 and completed[0]["completed_count"] == 1
     assert completed[0]["failed_count"] == 1
+    assert captured_origins["s0"] and captured_origins["s1"]
     with _tickets_lock():
         assert _DELEGATED_TICKETS == {}
 
