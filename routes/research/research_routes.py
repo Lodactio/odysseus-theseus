@@ -1061,6 +1061,14 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
             result = research_handler.get_result(session_id)
             sources = research_handler.get_sources(session_id) or []
             query = ""
+            ep_url, ep_model, ep_headers = "", "", {}
+            try:
+                src_sess = session_manager.get_session(session_id)
+                ep_url = src_sess.endpoint_url or ""
+                ep_model = src_sess.model or ""
+                ep_headers = dict(src_sess.headers or {})
+            except KeyError:
+                pass
             if path is not None:
                 try:
                     disk = json.loads(path.read_text(encoding="utf-8"))
@@ -1071,62 +1079,55 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                     query = disk.get("query", "") or ""
                 except Exception as e:
                     logger.warning(f"Could not read research JSON for spinoff: {e}")
-            return account_id, result, sources, query
+            return account_id, result, sources, query, ep_url, ep_model, ep_headers
 
-        snapshot_account_id, result, sources, query = await asyncio.to_thread(
+        (
+            snapshot_account_id, result, sources, query,
+            ep_url, ep_model, ep_headers,
+        ) = await asyncio.to_thread(
             _guarded_research, user, generation, read_snapshot,
         )
 
         if not result:
             raise HTTPException(404, "No research result available for this session")
 
+        # Endpoint resolution can query the database; finish it before taking
+        # the second lifecycle guard. The guarded callback below revalidates
+        # the snapshot's UUID before it writes the derived session.
+        def _merge(r_url, r_model, r_headers):
+            nonlocal ep_url, ep_model, ep_headers
+            if not ep_url and r_url:
+                ep_url = r_url
+            if not ep_model and r_model:
+                ep_model = r_model
+            if not ep_headers and r_headers:
+                ep_headers = dict(r_headers)
+
+        if not ep_url or not ep_model:
+            _merge(*resolve_endpoint("chat", owner=user))
+        if not ep_url or not ep_model:
+            _merge(*resolve_endpoint("research", owner=user))
+        if not ep_url or not ep_model:
+            _merge(*resolve_endpoint("utility", owner=user))
+        if not ep_url or not ep_model:
+            # Last resort: this user's enabled endpoint, plus legacy shared rows.
+            from src.database import SessionLocal
+            db = SessionLocal()
+            try:
+                ep = _owned_enabled_endpoint(db, user)
+                if ep:
+                    resolved = _resolve_endpoint_runtime(ep, owner=user)
+                    if resolved:
+                        _merge(*resolved)
+            finally:
+                db.close()
+
+        if not ep_url or not ep_model:
+            raise HTTPException(400, "No endpoint configured — add one in Settings first")
+
         def create_spinoff(account_id):
             if account_id != snapshot_account_id:
                 raise HTTPException(404, "No research found for this session")
-
-            # Revalidate the generation before creating a new session from the
-            # snapshot. If deletion won the gap after the report read, this
-            # second guarded operation refuses to persist the old account's data.
-            # Inherit endpoint/model/headers from the source session when possible.
-            ep_url, ep_model, ep_headers = "", "", {}
-            try:
-                src_sess = session_manager.get_session(session_id)
-                ep_url = src_sess.endpoint_url or ""
-                ep_model = src_sess.model or ""
-                ep_headers = dict(src_sess.headers or {})
-            except KeyError:
-                pass
-
-            def _merge(r_url, r_model, r_headers):
-                nonlocal ep_url, ep_model, ep_headers
-                if not ep_url and r_url:
-                    ep_url = r_url
-                if not ep_model and r_model:
-                    ep_model = r_model
-                if not ep_headers and r_headers:
-                    ep_headers = dict(r_headers)
-
-            if not ep_url or not ep_model:
-                _merge(*resolve_endpoint("chat", owner=user))
-            if not ep_url or not ep_model:
-                _merge(*resolve_endpoint("research", owner=user))
-            if not ep_url or not ep_model:
-                _merge(*resolve_endpoint("utility", owner=user))
-            if not ep_url or not ep_model:
-                # Last resort: this user's enabled endpoint, plus legacy shared rows.
-                from src.database import SessionLocal
-                db = SessionLocal()
-                try:
-                    ep = _owned_enabled_endpoint(db, user)
-                    if ep:
-                        resolved = _resolve_endpoint_runtime(ep, owner=user)
-                        if resolved:
-                            _merge(*resolved)
-                finally:
-                    db.close()
-
-            if not ep_url or not ep_model:
-                raise HTTPException(400, "No endpoint configured — add one in Settings first")
 
             new_sid = str(uuid.uuid4())
             title_query = (query or "research").strip()

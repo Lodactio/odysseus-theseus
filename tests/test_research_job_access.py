@@ -1215,6 +1215,7 @@ def test_report_snapshot_reads_are_inside_account_lifecycle_guard(
             self.created = None
 
         def get_session(self, _session_id):
+            assert guard_state["held"]
             raise KeyError(_session_id)
 
         def create_session(self, **_kwargs):
@@ -1294,9 +1295,13 @@ def test_report_snapshot_reads_are_inside_account_lifecycle_guard(
         handler.get_result = lambda _sid: None
         handler.get_sources = lambda _sid: []
     if endpoint == "spinoff":
+        def resolve_without_guard(*_args, **_kwargs):
+            assert not guard_state["held"]
+            return "http://endpoint/v1", "model", {}
+
         monkeypatch.setattr(
             "routes.research.research_routes.resolve_endpoint",
-            lambda *_args, **_kwargs: ("http://endpoint/v1", "model", {}),
+            resolve_without_guard,
         )
 
     router = research_routes.setup_research_routes(
