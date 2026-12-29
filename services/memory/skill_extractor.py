@@ -12,7 +12,8 @@ import logging
 from typing import Optional
 
 from core.account_operations import AccountBusy
-from src.llm_timeouts import quick_llm_timeout
+from src.llm_timeouts import background_llm_timeout
+from src.prompt_security import untrusted_context_message
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,30 @@ def _has_duplicate_title(skills, title: str) -> bool:
         if isinstance(existing, str) and existing.lower() == wanted:
             return True
     return False
+
+
+def _build_extraction_messages(prompt: str, conversation: str) -> list[dict]:
+    """Frame the flattened transcript as untrusted auxiliary task input."""
+    context_msg = untrusted_context_message(
+        "transcript",
+        f"Conversation:\n{conversation}",
+        provenance_origin="external",
+        arm_tool_gate=True,
+    )
+    context_msg["metadata"]["association"] = "auxiliary_task_input"
+    return [
+        {"role": "system", "content": prompt},
+        {
+            "role": "server_task",
+            "content": "",
+            "metadata": {
+                "source": "auxiliary task input",
+                "provenance_origin": "skill_extractor",
+                "request_kind": "auxiliary",
+            },
+        },
+        context_msg,
+    ]
 
 
 def _extract_json_object(text: str) -> Optional[dict]:
@@ -205,22 +230,20 @@ async def maybe_extract_skill(
         conversation = "\n".join(conv_lines)
 
         prompt = SKILL_EXTRACT_PROMPT.format(rounds=round_count, tool_count=tool_count)
+        timeout = background_llm_timeout(_EXTRACTION_TIMEOUT_SECONDS, endpoint_url)
 
         import time as _time
         _t0 = _time.monotonic()
         logger.debug(
-            "[skill-extract] calling LLM (endpoint=%s, ctx=%d msgs, timeout=30s)",
-            endpoint_url, len(recent),
+            "[skill-extract] calling LLM (endpoint=%s, ctx=%d msgs, timeout=%.1fs)",
+            endpoint_url, len(recent), timeout,
         )
         response = await llm_call_async(
             endpoint_url,
             model,
-            [
-                {"role": "system", "content": prompt},
-                {"role": "user", "content": f"Conversation:\n{conversation}"},
-            ],
+            _build_extraction_messages(prompt, conversation),
             headers=headers,
-            timeout=quick_llm_timeout(_EXTRACTION_TIMEOUT_SECONDS, endpoint_url),
+            timeout=timeout,
             reasoning_effort=effort_for_call(endpoint_url, model, owner, session),
         )
         logger.debug(
