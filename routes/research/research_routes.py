@@ -1111,12 +1111,17 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
                 if not resolved_headers and r_headers:
                     resolved_headers = dict(r_headers)
 
+            def _merge_endpoint(prefix):
+                resolution = resolve_endpoint(prefix, owner=user)
+                if resolution is not None:
+                    _merge(*resolution)
+
             if not resolved_url or not resolved_model:
-                _merge(*resolve_endpoint("chat", owner=user))
+                _merge_endpoint("chat")
             if not resolved_url or not resolved_model:
-                _merge(*resolve_endpoint("research", owner=user))
+                _merge_endpoint("research")
             if not resolved_url or not resolved_model:
-                _merge(*resolve_endpoint("utility", owner=user))
+                _merge_endpoint("utility")
             if not resolved_url or not resolved_model:
                 # Last resort: this user's enabled endpoint, plus legacy shared rows.
                 from src.database import SessionLocal
