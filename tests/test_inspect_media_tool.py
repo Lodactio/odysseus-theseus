@@ -2066,7 +2066,16 @@ def test_new_browser_snapshot_retires_prior_dom_and_same_batch_states():
 
     assert messages[0]["content"].startswith("[Prior private-browser DOM state retired")
     assert "superseded by the newest page snapshot" in messages[2]["content"]
-    assert messages[3]["content"] == "newest DOM with refs"
+    newest = messages[3]
+    assert newest["tool_call_id"] == "snap"
+    assert newest["metadata"]["trusted"] is False
+    assert newest["metadata"]["tool_gate_untrusted"] is True
+    assert newest["content"].splitlines()[1:] == [
+        "<<<UNTRUSTED_SOURCE_DATA>>>",
+        "Source: private_browser",
+        "newest DOM with refs",
+        "<<<END_UNTRUSTED_SOURCE_DATA>>>",
+    ]
 
 
 def test_visual_evidence_window_is_bounded_with_explicit_override(monkeypatch):
