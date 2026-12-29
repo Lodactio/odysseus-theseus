@@ -22241,6 +22241,12 @@ async def stream_agent_loop(
         _direct_low_signal = False
     if not _contract_allows_early_completion(turn_contract):
         _direct_low_signal = False
+    if _direct_turn.get("role") == "server_task":
+        # A validated group objective is an internal task request even when
+        # its text is intentionally short. The casual chat path strips
+        # server_task messages from its authored-history payload, leaving an
+        # empty prompt and preventing the group participant from completing.
+        _direct_low_signal = False
     if exact_approval is not None:
         # An approval continuation is a control-plane request to execute the
         # sealed action before any model round. Its restored query may be a
