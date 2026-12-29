@@ -1101,11 +1101,19 @@ class ResearchHandler:
     def is_running(self, session_id: str) -> bool:
         return (self._active_tasks.get(session_id) or {}).get("status") == RESEARCH_STATUS_RUNNING
 
-    def events_after(self, session_id: str, number: int, owner: str) -> Optional[dict]:
+    def events_after(
+        self, session_id: str, number: int, owner: str, account_id: str,
+    ) -> Optional[dict]:
         """Saved progress events after ``number``, for a reader that catches up."""
         caller = Caller(owner, CallerKind.APP)
         job = self.jobs.latest(RESEARCH_KIND.name, session_id, caller)
         if job is None:
+            return None
+        options = job.input.options if isinstance(job.input.options, dict) else {}
+        stored_id = options.get(RESEARCH_ACCOUNT_ID) if RESEARCH_ACCOUNT_ID in options else None
+        if account_id and not _valid_account_id(account_id):
+            return None
+        if account_id and stored_id != account_id:
             return None
         events = self.jobs.events_after(job.id, number, caller)
         return {

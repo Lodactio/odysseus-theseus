@@ -283,11 +283,13 @@ def test_research_stream_terminates_when_account_is_deleted(job_database, tmp_pa
     assert "private" in result["payloads"][0]
 
 
-@pytest.mark.xfail(strict=True, reason="research jobs do not bind the originating account generation")
 def test_recreated_account_cannot_read_unstamped_research_job(job_database, tmp_path, monkeypatch):
     """A same-name replacement must not inherit a prior account's events."""
+    import asyncio
     from core import auth
+    from fastapi import HTTPException
     from routes.research import research_routes
+    from starlette.requests import Request
 
     monkeypatch.setenv("AUTH_ENABLED", "true")
     manager = auth.AuthManager(str(tmp_path / "auth.json"))
@@ -305,18 +307,41 @@ def test_recreated_account_cannot_read_unstamped_research_job(job_database, tmp_
     assert generation != old_generation
     handler = rh.ResearchHandler.__new__(rh.ResearchHandler)
     handler._active_tasks = {}
-    app = FastAPI()
+    handler.__dict__["_job_store"] = store
+    async def run_inline(function, *args, **kwargs):
+        return function(*args, **kwargs)
 
-    @app.middleware("http")
-    async def identify(request, call_next):
-        request.state.current_user = "ada"
-        request.state.owner_created = generation
-        return await call_next(request)
+    monkeypatch.setattr(research_routes.asyncio, "to_thread", run_inline)
+    router = research_routes.setup_research_routes(handler)
+    route = next(
+        route.endpoint for route in router.routes
+        if getattr(route, "path", "") == "/api/research/events/{session_id}"
+    )
+    request = Request({
+        "type": "http", "method": "GET", "path": "/api/research/events/rp-1",
+        "headers": [], "server": ("testserver", 80), "scheme": "http",
+        "query_string": b"", "client": ("testclient", 123), "root_path": "",
+    })
+    request.state.current_user = "ada"
+    request.state.owner_created = generation
+    request.state.api_token = False
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(route(session_id="rp-1", request=request))
+    assert caught.value.status_code == 404
 
-    app.include_router(research_routes.setup_research_routes(handler))
-    response = TestClient(app).get("/api/research/events/rp-1")
-    assert response.status_code == 404
-    assert "private" not in response.text
+
+def test_events_after_requires_the_current_job_account_uuid(job_database):
+    store = JobStore()
+    claim = store.claim(_job(account_id=ADA_REPORT_ID), "r")
+    store.renew(claim, events=[{"phase": "planning", "query": "private"}])
+    handler = rh.ResearchHandler.__new__(rh.ResearchHandler)
+    handler.__dict__["_job_store"] = store
+
+    current = handler.events_after("rp-1", 0, "ada", ADA_REPORT_ID)
+    stale = handler.events_after("rp-1", 0, "ada", BOB_REPORT_ID)
+    assert current is not None
+    assert current["events"] == [{"number": 1, "phase": "planning", "query": "private"}]
+    assert stale is None
 
 
 _FENCE_ACCOUNT = "0ce7b7d8-285e-4e51-a1b0-8f1e2c21db1c"

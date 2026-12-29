@@ -872,8 +872,10 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         generation = getattr(request.state, "owner_created", None)
         _validate_session_id(session_id)
         events = await asyncio.to_thread(
-            _guarded_read, user, generation,
-            lambda: research_handler.events_after(session_id, after, user),
+            _guarded_research, user, generation,
+            lambda account_id: research_handler.events_after(
+                session_id, after, user, account_id,
+            ),
         )
         if events is None:
             raise HTTPException(404, "No research found for this session")
