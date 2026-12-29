@@ -68,7 +68,7 @@ server_env="/proc/$server_pid/environ"
 [[ $server_cwd == "$server_dir" ]] && grep -Fzxq -- "HOME=$server_dir" "$server_env" \
     && grep -Fzxq -- "THESEUS_C10_SERVER_DIR=$server_dir" "$server_env" \
     || fail 'Launch the tagged C10 server with the supplied private directory as its cwd and HOME.'
-listeners=$(ss -Hltnp "sport = :$port")
+listeners=$(ss -Hltnp "sport = :$port") || fail 'Failed to inspect listening sockets with ss.'
 read -r _ _ _ local_address _ owners <<< "$listeners"
 [[ $listeners != *$'\n'* && $local_address == "127.0.0.1:$port" && $owners == *"pid=$server_pid,"* ]] \
     || fail 'Expected one listener on the chosen port, bound to 127.0.0.1 and owned by the supplied PID.'
@@ -76,7 +76,12 @@ read -r _ _ _ local_address _ owners <<< "$listeners"
 umask 077
 result_dir=$(mktemp -d -- "$output_dir/c10-live.XXXXXXXX")
 probe_home=$(mktemp -d -- /tmp/theseus-c10.XXXXXXXX)
-trap 'rmdir -- "$probe_home"' EXIT
+cleanup() {
+    local rc=$?
+    rmdir -- "$probe_home" 2>/dev/null || true
+    return "$rc"
+}
+trap cleanup EXIT
 if env -i HOME="$probe_home" XDG_CONFIG_HOME="$probe_home" XDG_CACHE_HOME="$probe_home" \
     XDG_DATA_HOME="$probe_home" TMPDIR="$probe_home" PATH=/usr/bin:/bin \
     python3 -IB "$root/scripts/evaluate_c10_suite.py" --local-only \
