@@ -349,3 +349,143 @@ def test_the_context_package_needs_no_feature_code():
         " and not m.startswith(('src.context', 'src.execution', 'src.information'))])")
     result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, check=True)
     assert result.stdout.strip() == "[]"
+
+
+# ── Role attribution and source labels ──
+
+def _build_manifest(prepared, wire_messages, *, run_id="run-1"):
+    from src.context.builder import RunState, view_of
+    from src.context.types import Target
+
+    state = RunState(run_id, ContextRequest(
+        purpose=Purpose.CHAT_REPLY,
+        caller=Caller(user="ada", kind=CallerKind.APP, chat_id="chat-1"),
+    ))
+    views = [view_of(m) for m in prepared]
+    state.offer(views)
+    state.prepared = views
+    body = json.dumps({"model": "m", "messages": wire_messages}).encode()
+    manifest, _trace, _payload = state.build("m-1", body, 1.0, Target())
+    return manifest
+
+
+def test_identical_user_and_assistant_text_maps_to_matching_roles():
+    repeated = "Please repeat this exact sentence verbatim."
+    prepared = [
+        {"role": "user", "content": repeated, "metadata": {"_db_id": "u1"}},
+        {"role": "assistant", "content": repeated, "metadata": {"_db_id": "a1"}},
+    ]
+    wire_messages = [
+        {"role": "user", "content": repeated},
+        {"role": "assistant", "content": repeated},
+    ]
+
+    manifest = _build_manifest(prepared, wire_messages)
+    by_id = {item.ref.id: item for item in manifest.items}
+    assert manifest.left_out == ()
+    assert by_id["u1"].parts == (0,)
+    assert manifest.parts[by_id["u1"].parts[0]].role == "user"
+    assert by_id["a1"].parts == (1,)
+    assert manifest.parts[by_id["a1"].parts[0]].role == "assistant"
+
+
+def test_missing_assistant_or_tool_is_not_attributed_to_wrong_role():
+    repeated = "Shared text across different roles in one request."
+    # Assistant repeats user text, but only the user message is on the wire.
+    manifest = _build_manifest(
+        [
+            {"role": "user", "content": repeated, "metadata": {"_db_id": "u1"}},
+            {"role": "assistant", "content": repeated, "metadata": {"_db_id": "a1"}},
+        ],
+        [{"role": "user", "content": repeated}],
+    )
+    assert [item.ref.id for item in manifest.items] == ["u1"]
+    assert [item.ref.id for item in manifest.left_out] == ["a1"]
+
+    # Tool result shares text with a user message and call_id with assistant,
+    # but no tool wire part is present (checks call_ids and find_text fallback).
+    manifest_tool = _build_manifest(
+        [
+            {"role": "assistant", "content": "Calling tool.", "tool_calls": [
+                {"id": "call-1", "type": "function", "function": {"name": "ping", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call-1", "content": repeated},
+            {"role": "user", "content": repeated, "metadata": {"_db_id": "u2"}},
+        ],
+        [
+            {"role": "assistant", "content": "Calling tool.", "tool_calls": [
+                {"id": "call-1", "type": "function", "function": {"name": "ping", "arguments": "{}"}}]},
+            {"role": "user", "content": repeated},
+        ],
+    )
+    assert [item.ref.kind for item in manifest_tool.left_out] == ["tool_result"]
+
+    # Empty tool result must not match assistant tool_call sharing the same call_id.
+    manifest_empty_tool = _build_manifest(
+        [
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "call-2", "type": "function", "function": {"name": "noop", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call-2", "content": ""},
+        ],
+        [{"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call-2", "type": "function", "function": {"name": "noop", "arguments": "{}"}}]}],
+    )
+    assert [item.ref.kind for item in manifest_empty_tool.left_out] == ["tool_result"]
+
+    # Image-only assistant message must not match a user image message.
+    img = {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}
+    manifest_img = _build_manifest(
+        [
+            {"role": "user", "content": [img], "metadata": {"_db_id": "u3"}},
+            {"role": "assistant", "content": [img], "metadata": {"_db_id": "a3"}},
+        ],
+        [{"role": "user", "content": [img]}],
+    )
+    assert [item.ref.id for item in manifest_img.items] == ["u3"]
+    assert [item.ref.id for item in manifest_img.left_out] == ["a3"]
+
+
+def test_anthropic_tool_result_in_user_part_still_matches():
+    manifest = _build_manifest(
+        [
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "toolu_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "toolu_1", "content": "found 42"},
+        ],
+        [
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {}}]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "found 42"}]},
+        ],
+    )
+    assert manifest.left_out == ()
+    by_kind = {item.ref.kind: item for item in manifest.items}
+    assert by_kind["message"].parts == (0,)
+    assert by_kind["tool_result"].parts == (1,)
+
+
+def test_datetime_context_source_label_is_preserved_in_metadata_only_records(store):
+    from src.llm_core import _sanitize_llm_messages
+    from src.user_time import current_datetime_context_message
+
+    recorder = Recorder(store, redact=context_records.recorder.redact)
+    request = ContextRequest(
+        purpose=Purpose.CHAT_REPLY,
+        caller=Caller(user="ada", kind=CallerKind.APP, chat_id="chat-1"),
+    )
+    dt_msg = current_datetime_context_message()
+    user_msg = {"role": "user", "content": "What day is it tomorrow?", "metadata": {"_db_id": "u-dt"}}
+    prepared = [dt_msg, user_msg]
+    rendered = _sanitize_llm_messages(prepared)
+
+    run = recorder.run(request, save_text=False)
+    run.offer(prepared)
+    run.begin("chat")
+    run.prepared(prepared)
+    run.sent(SimpleNamespace(content=json.dumps({"model": "m", "messages": rendered}).encode()))
+    assert recorder.flush(10)
+
+    loaded = store.load("ada", _ids(store)[0])
+    assert loaded["full_text"] is None
+    sources = {item["source"] for item in loaded["manifest"]["items"] if item["ref"]["kind"] == "context"}
+    assert sources == {"current date and time"}

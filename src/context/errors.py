@@ -3,4 +3,3 @@
 
 class ProviderSerializationError(ValueError):
     """A safe, static incompatibility description produced by an adapter."""
-

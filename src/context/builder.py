@@ -36,7 +36,8 @@ _SOURCE_NAMES = frozenset({
     "active editor document", "active email reader", "agents.md",
     "available skills index", "backend runtime context", "background job output",
     "client runtime context", "completed background research",
-    "current chat uploaded files", "document writing style", "email writing style",
+    "current chat uploaded files", "current date and time",
+    "document writing style", "email writing style",
     "injected research context", "integrations", "internal tool request",
     "mcp tools", "persona memory", "prefetched search context",
     "previous turn source references", "recent tool context",
@@ -426,9 +427,22 @@ class _Finder:
         yield from range(self.last, len(self.parts))
         yield from range(0, self.last)
 
-    def find_text(self, text: str) -> Optional[int]:
+    @staticmethod
+    def _role_matches(view: View, part: wire.ReadPart) -> bool:
+        if part.role == view.role:
+            return True
+        # Anthropic encodes tool results as tool_result blocks on a user message.
+        if view.role == "tool" and part.role == "user" and bool(view.call_ids):
+            return any(call_id in part.call_ids for call_id in view.call_ids)
+        return False
+
+    def find_text(self, text: str, *, role: Optional[str] = None) -> Optional[int]:
         for index in self._order():
-            if any(text in sent for sent in self.parts[index].texts):
+            part = self.parts[index]
+            if role is not None and part.role != role:
+                continue
+            if any(text in sent for sent in part.texts):
+                self.last = index
                 return index
         return None
 
@@ -440,6 +454,8 @@ class _Finder:
         for index in self._order():
             part = self.parts[index]
             if view.role == "server_context":
+                if self.prepared is not None and part.role not in {"user", "assistant", "tool"}:
+                    continue
                 rendered = "\n".join(part.texts)
                 if self.prepared is not None:
                     authored = [item.text for item in self.prepared
@@ -465,6 +481,8 @@ class _Finder:
                     self.last = index
                     return index
                 continue
+            if not self._role_matches(view, part):
+                continue
             if view.call_ids:
                 # Some providers get tool arguments in another form, so the
                 # call's ID decides.
@@ -479,5 +497,5 @@ class _Finder:
                 return index
         # Responses-style requests carry no call IDs.
         if view.call_ids and texts:
-            return self.find_text(texts[0])
+            return self.find_text(texts[0], role=view.role)
         return None
