@@ -47,6 +47,22 @@ def _extract_pending_approvals(progress: dict[str, Any]) -> list[dict[str, Any]]
     return []
 
 
+def build_status_summary(store: JobStore, caller: Caller, owner_created: Optional[float]) -> dict:
+    """Counts only. Never reconstruct a live tool card from a persisted event."""
+    from src.tool_approvals import tool_approval_store
+
+    active = store.active_count(caller, owner_created)
+    # ADR 0004: the supported deployment has one app owning live approvals.
+    # Checkpoint and replay data are historical, even when they contain IDs.
+    pending = tool_approval_store.pending_count_for(
+        caller.user, owner_created=owner_created)
+    return {
+        "active_jobs": active,
+        "pending_approvals": pending,
+        "poll_after_ms": DEFAULT_FALLBACK_POLL_MS if active or pending else MAX_FALLBACK_POLL_MS,
+    }
+
+
 def _poll_after_ms(*, finished: bool, has_pending_approval: bool) -> Optional[int]:
     if finished:
         return None

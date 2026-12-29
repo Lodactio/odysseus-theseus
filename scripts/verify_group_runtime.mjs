@@ -504,6 +504,9 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
   let logs = [];
   let context = null;
   let bobContext = null;
+  let secondDevice = null;
+  const panelLoads = [];
+  const badge = '#tool-cookbook-btn .job-status-badge';
 
   const results = {};
   try {
@@ -909,6 +912,17 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       assert.equal(bobLogin.ok(), true, `${label}: bob login failed: ${bobLogin.status()}`);
 
       telemetry.resetSlow();
+      // A clean browser profile and a separate session cookie. Don't inherit
+      // any storage, task history or service worker precache from device A.
+      secondDevice = await browser.newContext({ serviceWorkers: 'block' });
+      const observer = await secondDevice.newPage();
+      observer.on('request', req => {
+        if (/\/cookbook(?:Running)?\.js$/.test(new URL(req.url()).pathname)) panelLoads.push(req.url());
+      });
+      const secondLogin = await observer.request.post(`${baseUrl}/api/auth/login`, {
+        data: { username: 'alice', password: 'disposable-test-password-123' },
+      });
+      assert.ok(secondLogin.ok());
       const crossTurnId = 'grp-rt-cross-cancel';
       await page.evaluate(
         ({ baseUrl, sA, crossTurnId }) => {
@@ -933,6 +947,12 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       assert.equal(telemetry.slowStreamStarted, true, `${label}: cross-cancel slow stream never started`);
       assert.ok(telemetry.slowTicksEmitted >= 1, `${label}: cross-cancel slow stream emitted no ticks before cancel`);
 
+      await observer.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+      await observer.waitForFunction(selector => document.querySelector(selector)?.title.includes('active job'),
+        badge, { timeout: 5000 });
+      assert.equal(await observer.evaluate(() => localStorage.getItem('cookbook-tasks')), null);
+      const bobSummary = await bobPage.request.get(`${baseUrl}/api/jobs/status?owner=alice`);
+      assert.equal((await bobSummary.json()).active_jobs, 0);
       const bobResume = await bobPage.request.get(`${baseUrl}/api/group/turns/${continuityTurnId}/resume?last_event_id=0`);
       assert.equal(bobResume.status(), 404, `${label}: bob resuming alice's turn must return 404`);
       const bobCancel = await bobPage.request.post(`${baseUrl}/api/group/turns/${crossTurnId}/cancel`);
@@ -955,6 +975,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
         telemetry.slowTicksEmitted < SLOW_MAX_TICKS,
         `${label}: alice cancel stream ran to completion (${telemetry.slowTicksEmitted} ticks)`,
       );
+      await observer.waitForFunction(selector => document.querySelector(selector)?.hidden, badge);
       results.adversarial_cross_user_cancel = `PASS (bob=404, stream_alive, alice=200, ticks=${telemetry.slowTicksEmitted}/${SLOW_MAX_TICKS})`;
     }
 
@@ -1019,6 +1040,13 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     assert.equal(denyIsolation.mockBCards, 0, `${label}: approval card leaked into mock-b bubble`);
     results.dom_participant_isolation = 'PASS (mock-a=1, mock-b=0)';
 
+    if (authEnabled) {
+      await secondDevice.pages()[0].waitForFunction(selector =>
+        document.querySelector(selector)?.title.includes('pending approval'), badge, { timeout: 25000 });
+      const bobSummary = await bobContext.request.get(`${baseUrl}/api/jobs/status`);
+      assert.equal((await bobSummary.json()).pending_approvals, 0);
+    }
+
     const denyBtn = denyCard.getByRole('button', { name: 'Deny' });
     const denyApproveBtn = denyCard.getByRole('button', { name: 'Allow once' });
     await denyBtn.click();
@@ -1028,6 +1056,11 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     assert.equal(fs.existsSync(denyProbe), false, `${label}: denied bash command unexpectedly created ${denyProbe}`);
     await page.evaluate(() => window.__grpSendPromise);
     assert.equal(await page.evaluate(() => window.__grpSendErr), null, `${label}: B1 sendMessage errored`);
+    if (authEnabled) {
+      await secondDevice.pages()[0].waitForFunction(selector => document.querySelector(selector)?.hidden, badge);
+      assert.deepEqual(panelLoads, []);
+      results.cross_device_status = 'PASS (active, cancelled, pending, denied, isolated, lazy)';
+    }
     results.dom_approval_deny = 'PASS (Denied., buttons_disabled, probe_absent)';
 
     // B2. Allow once flow in a fresh group session + actual bash execution + continuation + direct replay rejection (409)
@@ -1575,6 +1608,7 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     console.error('--- App logs (tail) ---\n' + logs.join('').slice(-2000));
     throw err;
   } finally {
+    if (secondDevice) await secondDevice.close().catch(() => {});
     if (bobContext) {
       await bobContext.close().catch(() => {});
     }

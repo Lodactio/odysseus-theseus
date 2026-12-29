@@ -11,13 +11,14 @@ import json
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from core.account_operations import AccountBusy, account_lifecycle
 from src.auth_helpers import require_user
 from src.execution.caller import Caller
 from src.execution.resume import (
     DEFAULT_FALLBACK_POLL_MS,
+    build_status_summary,
     build_resume_snapshot,
     cancel_job_idempotent,
 )
@@ -43,6 +44,19 @@ def setup_job_routes(job_store: Optional[JobStore] = None) -> APIRouter:
                 return operation(*args, **kwargs)
         except AccountBusy:
             return None
+
+    @router.get("/status")
+    async def job_status(request: Request):
+        """Reauthenticate each refresh, including after browser suspension."""
+        caller = _require_caller(request)
+        generation = getattr(request.state, "owner_created", None)
+        summary = await asyncio.to_thread(
+            guarded, caller.user, generation, build_status_summary,
+            store, caller, generation
+        )
+        if summary is None:
+            raise HTTPException(404, "Job status unavailable")
+        return JSONResponse(summary, headers={"Cache-Control": "private, no-store"})
 
     @router.get("/{job_id}/resume")
     async def resume_job(

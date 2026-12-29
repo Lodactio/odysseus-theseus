@@ -4357,3 +4357,18 @@
     animation: none;
   }
 }
+
+/* Separate from the panel's own local task notifications. */
+.job-status-badge:not([hidden]) {
+  color: var(--bg);
+  background: var(--fg);
+  border-radius: 1em;
+  padding: 0 .4em;
+  font-size: 11px;
+  line-height: 1.4;
+}
+#rail-cookbook .job-status-badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
