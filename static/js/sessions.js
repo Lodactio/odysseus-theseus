@@ -2221,6 +2221,15 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
       _pendingMaterializePromise = null;
     }
     _clearHistoryPager();
+    // Detach any active group SSE reader before awaiting the next session's history.
+    if (prevSessionId !== id && window.groupModule?.isActive?.()) {
+      if (window.groupModule.detachGroup) {
+        window.groupModule.detachGroup();
+      } else {
+        window.groupModule.stopGroup?.();
+      }
+      if (window._syncGroupIndicator) window._syncGroupIndicator(false);
+    }
     // Re-archive peeked session when navigating away
     _checkPeekCleanup(id);
     // Clear any leftover document text selection so it doesn't bleed into the new chat
@@ -2471,9 +2480,16 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
       // Hide model picker for group sessions
       const _mpw = document.getElementById('model-picker-wrap');
       if (_mpw) _mpw.style.display = 'none';
+      if (window.groupModule.reconnectTurn) {
+        window.groupModule.reconnectTurn().catch(() => {});
+      }
     } else if (window.groupModule && window.groupModule.isActive()) {
-      // Switching away from group session — deactivate
-      window.groupModule.stopGroup();
+      // Switching away from group session — detach subscriber only (never cancel server run)
+      if (window.groupModule.detachGroup) {
+        window.groupModule.detachGroup();
+      } else {
+        window.groupModule.stopGroup();
+      }
       if (window._syncGroupIndicator) window._syncGroupIndicator(false);
     }
 
@@ -2599,10 +2615,15 @@ export function createDirectChat(url, modelId, endpointId, opts = {}) {
   if (window.chatModule && window.chatModule.detachCurrentStream) {
     window.chatModule.detachCurrentStream(currentSessionId);
   }
-  // Stop an active GROUP chat too — otherwise its in-flight parallel/round-robin
-  // streams keep rendering into the brand-new chat (abort the group's fetches).
+  // Detach an active GROUP chat's local SSE reader — never cancel the server-owned turn.
   if (window.groupModule && window.groupModule.isActive && window.groupModule.isActive()) {
-    try { window.groupModule.stopGroup(); } catch {}
+    try {
+      if (window.groupModule.detachGroup) {
+        window.groupModule.detachGroup();
+      } else {
+        window.groupModule.stopGroup();
+      }
+    } catch {}
     if (window._syncGroupIndicator) window._syncGroupIndicator(false);
   }
 

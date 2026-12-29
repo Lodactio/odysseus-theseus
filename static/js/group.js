@@ -19,7 +19,14 @@ let _abortControllers = [];
 let _mode = 'round-robin';    // 'parallel' or 'round-robin'
 let _roundRobinIdx = 0;
 let _parentSessionId = null;
+let _activeTurnId = null;
+let _lastEventId = 0;
+let _streaming = false;
+let _subscriberEpoch = 0;
+let _activeBubbles = new Map();
 const GROUP_STATE_KEY = 'odysseus-group-state';
+const GROUP_SESSIONS_STATE_KEY = 'odysseus-group-state-by-session';
+const _MAX_STORED_GROUP_STATES = 20;
 
 export function init(apiBase) {
   API_BASE = apiBase;
@@ -593,6 +600,10 @@ export async function startGroup(models, parentSessionId) {
   _models = models;
   _active = true;
   _roundRobinIdx = 0;
+  _activeTurnId = null;
+  _lastEventId = 0;
+  _streaming = false;
+  _activeBubbles = new Map();
   _participantSessions = [];
 
   // Create a real parent session for persistence
@@ -694,14 +705,92 @@ export async function startGroup(models, parentSessionId) {
   }
 }
 
-export function stopGroup() {
+function _syncStreamingUi(streaming) {
+  const sendBtn = document.querySelector('.send-btn');
+  if (!sendBtn) return;
+  if (streaming) {
+    sendBtn.dataset.mode = 'streaming';
+    sendBtn.title = 'Stop generation';
+    if (window._odysseusBtnIcons?.stop) {
+      sendBtn.innerHTML = window._odysseusBtnIcons.stop;
+    }
+  } else if (sendBtn.dataset.mode === 'streaming') {
+    sendBtn.dataset.mode = 'idle';
+    sendBtn.title = 'Send to group';
+    if (window._odysseusBtnIcons?.send) {
+      sendBtn.innerHTML = window._odysseusBtnIcons.send;
+    }
+  }
+}
+
+function _abortLocalSubscribers() {
+  _subscriberEpoch += 1;
   _abortControllers.forEach(ac => { if (ac) ac.abort(); });
   _abortControllers = [];
+  _streaming = false;
+  _syncStreamingUi(false);
+}
+
+/**
+ * Detach browser SSE readers when navigating away or switching presets.
+ * NEVER sends POST /cancel — server-owned execution continues running and can
+ * be reconnected when returning to this group session.
+ */
+export function detachGroup() {
+  const hadParent = _parentSessionId;
+  const wasActive = _active;
+  _abortLocalSubscribers();
+  if (hadParent && wasActive) {
+    _saveState();
+  }
+  _active = false;
+  _activeTurnId = null;
+  _lastEventId = 0;
+  _activeBubbles = new Map();
+}
+
+/**
+ * Deactivate group mode in this browser tab without cancelling any server-owned
+ * group execution. Only cancelTurn() sends POST /api/group/turns/{id}/cancel.
+ */
+export function stopGroup() {
+  const oldParent = _parentSessionId;
+  _abortLocalSubscribers();
   _active = false;
   _models = [];
   _participantSessions = [];
+  _activeTurnId = null;
+  _lastEventId = 0;
+  _activeBubbles = new Map();
   localStorage.removeItem(GROUP_STATE_KEY);
+  if (oldParent) {
+    _removeSessionState(oldParent);
+  }
 }
+
+/**
+ * Explicitly cancel the active server-owned group turn.
+ * This is the ONLY function in group.js permitted to call POST /cancel.
+ */
+export async function cancelTurn(turnId = _activeTurnId) {
+  const tid = turnId || _activeTurnId;
+  _abortLocalSubscribers();
+  _activeTurnId = null;
+  _saveState();
+  if (!tid) return false;
+  try {
+    const resp = await fetch(`${API_BASE}/api/group/turns/${encodeURIComponent(tid)}/cancel`, {
+      method: 'POST',
+      credentials: 'same-origin',
+    });
+    return resp.ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+export function isStreaming() { return _streaming; }
+export function getActiveTurnId() { return _activeTurnId; }
 
 // ── Send Message ─────────────────────────────────────
 
@@ -723,6 +812,303 @@ export async function sendMessage(msg) {
   await _sendServerTurn(msg, box);
 }
 
+function _ensureParticipantBubble(participantId, bubbles, box, turnId = _activeTurnId) {
+  let wrap = bubbles.get(participantId);
+  if (wrap && wrap.isConnected) return wrap;
+  if (box && turnId && participantId) {
+    const existing = Array.from(box.querySelectorAll('.msg-group')).find(
+      (el) => el.dataset.groupTurnId === String(turnId)
+        && el.dataset.groupParticipantId === String(participantId),
+    );
+    if (existing) {
+      bubbles.set(participantId, existing);
+      return existing;
+    }
+  }
+  const idx = Number(String(participantId || '').replace(/^p/, ''));
+  const model = _models[idx];
+  if (!model || !box) return null;
+  wrap = _createGroupBubble(model, box);
+  if (turnId) wrap.dataset.groupTurnId = String(turnId);
+  if (participantId) wrap.dataset.groupParticipantId = String(participantId);
+  bubbles.set(participantId, wrap);
+  uiModule.scrollHistory();
+  return wrap;
+}
+
+function _hasApprovalCard(box, approvalId) {
+  if (!box || !approvalId) return false;
+  const target = String(approvalId);
+  return Array.from(box.querySelectorAll('.agent-tool-approval')).some(
+    (el) => el.dataset.approvalId === target,
+  );
+}
+
+function _hasUnresolvedApprovals(box) {
+  return Boolean(box && box.querySelector('.agent-tool-approval button:not(:disabled)'));
+}
+
+function _applyGroupEvent(ev, bubbles, box, { allowParentPersist = true, turnId = null } = {}) {
+  if (!ev || typeof ev !== 'object') return;
+  const bubbleTurnId = ev.turn_id || turnId || _activeTurnId;
+  if (ev.event === 'participant_started') {
+    _ensureParticipantBubble(ev.participant_id, bubbles, box, bubbleTurnId);
+  } else if (ev.event === 'participant_completed') {
+    const wrap = _ensureParticipantBubble(ev.participant_id, bubbles, box, bubbleTurnId);
+    const idx = Number(String(ev.participant_id || '').replace(/^p/, ''));
+    const model = _models[idx];
+    if (wrap) {
+      if (wrap._spinner) { wrap._spinner.destroy(); delete wrap._spinner; }
+      if (wrap.dataset.groupCompleted === '1') return;
+      wrap.dataset.groupCompleted = '1';
+      const bodyEl = wrap.querySelector('.body');
+      const text = String(ev.content || '');
+      wrap.dataset.raw = text;
+      if (model) wrap.dataset.groupModel = model.mid;
+      if (bodyEl) {
+        if (text) {
+          const replyEl = document.createElement('div');
+          replyEl.className = 'group-reply-text';
+          replyEl.innerHTML = markdownModule.processWithThinking(
+            markdownModule.squashOutsideCode(text)
+          );
+          const firstApproval = bodyEl.querySelector('.agent-tool-approval');
+          if (firstApproval) {
+            bodyEl.insertBefore(replyEl, firstApproval);
+          } else {
+            bodyEl.appendChild(replyEl);
+          }
+          if (window.hljs) wrap.querySelectorAll('pre code').forEach(b => window.hljs.highlightElement(b));
+          if (markdownModule.renderMermaid) markdownModule.renderMermaid(wrap);
+          wrap.appendChild(chatRenderer.createMsgFooter(wrap));
+        } else if (!bodyEl.querySelector('.agent-tool-approval, .agent-tool-event, .agent-tool-output, img')) {
+          const emptyEl = document.createElement('i');
+          emptyEl.style.opacity = '0.5';
+          emptyEl.textContent = '[No response]';
+          bodyEl.appendChild(emptyEl);
+        }
+      }
+      if (allowParentPersist && text && _parentSessionId && model) {
+        const gName = model._groupName || model.display;
+        fetch(`${API_BASE}/api/session/${encodeURIComponent(_parentSessionId)}/inject_messages`, {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messages: [{
+            role: 'assistant', content: text,
+            metadata: { group_model: gName, model: model.mid }
+          }]}),
+        }).catch(() => {});
+      }
+      uiModule.scrollHistory();
+    }
+  } else if (ev.event === 'tool_start') {
+    const wrap = _ensureParticipantBubble(ev.participant_id, bubbles, box, bubbleTurnId);
+    const bodyEl = wrap?.querySelector('.body');
+    if (bodyEl) {
+      const toolDiv = document.createElement('div');
+      toolDiv.className = 'agent-tool-event';
+      toolDiv.style.cssText = 'font-size:11px;opacity:0.6;padding:2px 0;font-family:monospace;';
+      const cmd = ev.command ? `: ${String(ev.command).substring(0, 60)}` : '';
+      toolDiv.textContent = `[tool] ${ev.tool || 'tool'}${cmd}`;
+      bodyEl.appendChild(toolDiv);
+      uiModule.scrollHistory();
+    }
+  } else if (ev.event === 'tool_output') {
+    const wrap = _ensureParticipantBubble(ev.participant_id, bubbles, box, bubbleTurnId);
+    const bodyEl = wrap?.querySelector('.body');
+    if (bodyEl) {
+      const outDiv = document.createElement('div');
+      outDiv.className = 'agent-tool-output';
+      outDiv.style.cssText = 'font-size:10px;opacity:0.5;padding:2px 0;font-family:monospace;max-height:60px;overflow:hidden;';
+      outDiv.textContent = String(ev.output || '').substring(0, 200);
+      bodyEl.appendChild(outDiv);
+      uiModule.scrollHistory();
+    }
+  } else if (ev.event === 'approval_required') {
+    if (ev.approval_id && _hasApprovalCard(box, ev.approval_id)) return;
+    const wrap = _ensureParticipantBubble(ev.participant_id, bubbles, box, bubbleTurnId);
+    const bodyEl = wrap?.querySelector('.body');
+    if (bodyEl) {
+      const aprDiv = document.createElement('div');
+      aprDiv.className = 'agent-tool-approval';
+      if (ev.approval_id) aprDiv.dataset.approvalId = String(ev.approval_id);
+      aprDiv.style.cssText = 'font-size:11px;color:var(--warn, var(--color-error));padding:6px 8px;margin:4px 0;border:1px solid var(--border);border-radius:6px;background:var(--card, transparent);';
+      const labelEl = document.createElement('div');
+      labelEl.style.cssText = 'font-style:italic;';
+      labelEl.textContent = `[Approval required] ${ev.tool || 'tool'}${ev.reason ? ` — ${ev.reason}` : ''}`;
+      aprDiv.appendChild(labelEl);
+      if (ev.approval_id && ev.session_id) {
+        const actionsEl = document.createElement('div');
+        actionsEl.style.cssText = 'display:flex;gap:8px;margin-top:6px;';
+        const statusEl = document.createElement('div');
+        statusEl.style.cssText = 'font-size:10px;opacity:0.8;margin-top:4px;';
+        const approveBtn = document.createElement('button');
+        approveBtn.type = 'button';
+        approveBtn.textContent = 'Allow once';
+        const denyBtn = document.createElement('button');
+        denyBtn.type = 'button';
+        denyBtn.textContent = 'Deny';
+        const submitDecision = async (decision) => {
+          approveBtn.disabled = true;
+          denyBtn.disabled = true;
+          statusEl.textContent = decision === 'deny' ? 'Denying...' : 'Approving...';
+          try {
+            const fd = new FormData();
+            fd.append('message', '');
+            fd.append('session', String(ev.session_id));
+            fd.append('tool_approval_id', String(ev.approval_id));
+            fd.append('tool_approval_decision', decision);
+            const resp = await fetch(`${API_BASE}/api/chat_stream`, {
+              method: 'POST',
+              body: fd,
+              credentials: 'same-origin',
+            });
+            if (!resp.ok) {
+              const errText = await resp.text().catch(() => '');
+              statusEl.textContent = `Decision failed (HTTP ${resp.status})${errText ? `: ${errText.substring(0, 120)}` : ''}`;
+              if (resp.status >= 500) {
+                approveBtn.disabled = false;
+                denyBtn.disabled = false;
+              }
+              return;
+            }
+            statusEl.textContent = decision === 'deny' ? 'Denied.' : 'Approved (running)...';
+            const reader = resp.body?.getReader?.();
+            if (reader) {
+              const decoder = new TextDecoder();
+              let buf = '';
+              let out = '';
+              while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                buf += decoder.decode(value, { stream: true });
+                const lines = buf.split('\n');
+                buf = lines.pop() || '';
+                for (const line of lines) {
+                  if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
+                  try {
+                    const data = JSON.parse(line.slice(6));
+                    if (typeof data.delta === 'string') out += data.delta;
+                    else if (typeof data.token === 'string') out += data.token;
+                    else if (typeof data.content === 'string') out = data.content;
+                  } catch { /* ignore malformed frame */ }
+                }
+              }
+              if (out) {
+                const resDiv = document.createElement('div');
+                resDiv.style.cssText = 'color:var(--fg);font-style:normal;margin-top:4px;white-space:pre-wrap;';
+                resDiv.textContent = out;
+                aprDiv.appendChild(resDiv);
+              }
+              if (decision !== 'deny') statusEl.textContent = 'Approved.';
+            }
+          } catch (err) {
+            statusEl.textContent = `Decision error: ${err?.message || 'network failure'}`;
+            approveBtn.disabled = false;
+            denyBtn.disabled = false;
+          }
+          uiModule.scrollHistory();
+        };
+        approveBtn.addEventListener('click', () => submitDecision('approve'));
+        denyBtn.addEventListener('click', () => submitDecision('deny'));
+        actionsEl.appendChild(approveBtn);
+        actionsEl.appendChild(denyBtn);
+        aprDiv.appendChild(actionsEl);
+        aprDiv.appendChild(statusEl);
+      }
+      bodyEl.appendChild(aprDiv);
+      uiModule.scrollHistory();
+    }
+  } else if (ev.event === 'generated_image' && ev.url) {
+    const json = ev;
+    const wrap = _ensureParticipantBubble(ev.participant_id, bubbles, box, bubbleTurnId);
+    const bodyEl = wrap?.querySelector('.body');
+    const safeImageUrl = chatRenderer.safeDisplayImageSrc(json.url);
+    if (bodyEl && safeImageUrl) {
+      const img = document.createElement('img');
+      img.src = safeImageUrl;
+      img.style.cssText = 'max-width:100%;border-radius:8px;margin:8px 0;';
+      img.loading = 'lazy';
+      bodyEl.appendChild(img);
+      uiModule.scrollHistory();
+    }
+  } else if (ev.event === 'participant_failed') {
+    const wrap = _ensureParticipantBubble(ev.participant_id, bubbles, box, bubbleTurnId);
+    if (wrap) {
+      if (wrap._spinner) { wrap._spinner.destroy(); delete wrap._spinner; }
+      const bodyEl = wrap.querySelector('.body');
+      if (bodyEl) {
+        bodyEl.innerHTML = `<i style="opacity:0.6;">[Error: ${uiModule.esc(ev.error || 'failed')}]</i>`;
+      }
+      uiModule.scrollHistory();
+    }
+  } else if (ev.event === 'round_completed' || ev.event === 'round_cancelled') {
+    bubbles.forEach((wrap) => {
+      if (wrap._spinner) { wrap._spinner.destroy(); delete wrap._spinner; }
+    });
+  }
+}
+
+async function _readSseStream(res, { ac, epoch, streamParentSessionId, bubbles, box, allowParentPersist, turnId = null }) {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let currentEventId = 0;
+  let sawTerminal = false;
+  const isStale = () => (
+    ac.signal.aborted
+    || !_active
+    || epoch !== _subscriberEpoch
+    || _parentSessionId !== streamParentSessionId
+  );
+  while (true) {
+    if (isStale()) {
+      try { await reader.cancel(); } catch (_) {}
+      break;
+    }
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (isStale()) {
+      try { await reader.cancel(); } catch (_) {}
+      break;
+    }
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (isStale()) break;
+      if (line.startsWith('id: ')) {
+        const rawId = line.slice(4).trim();
+        if (/^\d+$/.test(rawId)) {
+          currentEventId = Number(rawId);
+        }
+        continue;
+      }
+      if (!line.startsWith('data: ')) continue;
+      const frameEventId = currentEventId;
+      currentEventId = 0;
+      let ev;
+      try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+      if (frameEventId > _lastEventId) {
+        _lastEventId = frameEventId;
+        _saveState();
+      }
+      if (ev.turn_id && !_activeTurnId && _parentSessionId === streamParentSessionId) {
+        _activeTurnId = ev.turn_id;
+        _saveState();
+      }
+      if (ev.event === 'round_completed' || ev.event === 'round_cancelled') {
+        sawTerminal = true;
+      }
+      _applyGroupEvent(ev, bubbles, box, {
+        allowParentPersist,
+        turnId: ev.turn_id || turnId || _activeTurnId,
+      });
+    }
+  }
+  return sawTerminal;
+}
+
 async function _sendServerTurn(msg, box) {
   const participants = _models.map((m, i) => ({
     participant_id: `p${i}`,
@@ -732,19 +1118,26 @@ async function _sendServerTurn(msg, box) {
   })).filter(p => p.session_id);
   if (!participants.length) return;
 
+  // Detach any prior local subscriber without cancelling the server-owned turn.
+  _abortLocalSubscribers();
+
   const ac = new AbortController();
+  const epoch = _subscriberEpoch;
+  const streamParentSessionId = _parentSessionId;
   _abortControllers = [ac];
   const bubbles = new Map();
-  let turnId = null;
-  const onAbort = () => {
-    if (turnId) {
-      fetch(`${API_BASE}/api/group/turns/${encodeURIComponent(turnId)}/cancel`, {
-        method: 'POST',
-        credentials: 'same-origin',
-      }).catch(() => {});
-    }
-  };
-  ac.signal.addEventListener('abort', onAbort, { once: true });
+  _activeBubbles = bubbles;
+  _activeTurnId = null;
+  _lastEventId = 0;
+  _streaming = true;
+  _syncStreamingUi(true);
+
+  const isStale = () => (
+    ac.signal.aborted
+    || !_active
+    || epoch !== _subscriberEpoch
+    || _parentSessionId !== streamParentSessionId
+  );
 
   try {
     const bashToggle = document.getElementById('bash-toggle');
@@ -767,218 +1160,151 @@ async function _sendServerTurn(msg, box) {
       body: JSON.stringify(turnPayload),
       signal: ac.signal,
     });
+    if (isStale()) return;
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
-    turnId = res.headers.get('X-Group-Turn-Id');
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop();
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        let ev;
-        try { ev = JSON.parse(line.slice(6)); } catch { continue; }
-        if (ev.turn_id && !turnId) {
-          turnId = ev.turn_id;
-        }
-        if (ev.event === 'participant_started') {
-          const idx = Number(String(ev.participant_id || '').replace(/^p/, ''));
-          const model = _models[idx];
-          if (model && !bubbles.has(ev.participant_id)) {
-            bubbles.set(ev.participant_id, _createGroupBubble(model, box));
-            uiModule.scrollHistory();
-          }
-        } else if (ev.event === 'participant_completed') {
-          const wrap = bubbles.get(ev.participant_id);
-          const idx = Number(String(ev.participant_id || '').replace(/^p/, ''));
-          const model = _models[idx];
-          if (wrap) {
-            if (wrap._spinner) { wrap._spinner.destroy(); delete wrap._spinner; }
-            const bodyEl = wrap.querySelector('.body');
-            const text = String(ev.content || '');
-            wrap.dataset.raw = text;
-            if (model) wrap.dataset.groupModel = model.mid;
-            if (bodyEl) {
-              if (text) {
-                bodyEl.innerHTML = markdownModule.processWithThinking(
-                  markdownModule.squashOutsideCode(text)
-                );
-                if (window.hljs) wrap.querySelectorAll('pre code').forEach(b => window.hljs.highlightElement(b));
-                if (markdownModule.renderMermaid) markdownModule.renderMermaid(wrap);
-                wrap.appendChild(chatRenderer.createMsgFooter(wrap));
-              } else {
-                bodyEl.innerHTML = '<i style="opacity:0.5;">[No response]</i>';
-              }
-            }
-            if (text && _parentSessionId && model) {
-              const gName = model._groupName || model.display;
-              fetch(`${API_BASE}/api/session/${encodeURIComponent(_parentSessionId)}/inject_messages`, {
-                method: 'POST', credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ messages: [{
-                  role: 'assistant', content: text,
-                  metadata: { group_model: gName, model: model.mid }
-                }]}),
-              }).catch(() => {});
-            }
-            uiModule.scrollHistory();
-          }
-        } else if (ev.event === 'tool_start') {
-          const wrap = bubbles.get(ev.participant_id);
-          const bodyEl = wrap?.querySelector('.body');
-          if (bodyEl) {
-            const toolDiv = document.createElement('div');
-            toolDiv.className = 'agent-tool-event';
-            toolDiv.style.cssText = 'font-size:11px;opacity:0.6;padding:2px 0;font-family:monospace;';
-            const cmd = ev.command ? `: ${String(ev.command).substring(0, 60)}` : '';
-            toolDiv.textContent = `[tool] ${ev.tool || 'tool'}${cmd}`;
-            bodyEl.appendChild(toolDiv);
-            uiModule.scrollHistory();
-          }
-        } else if (ev.event === 'tool_output') {
-          const wrap = bubbles.get(ev.participant_id);
-          const bodyEl = wrap?.querySelector('.body');
-          if (bodyEl) {
-            const outDiv = document.createElement('div');
-            outDiv.className = 'agent-tool-output';
-            outDiv.style.cssText = 'font-size:10px;opacity:0.5;padding:2px 0;font-family:monospace;max-height:60px;overflow:hidden;';
-            outDiv.textContent = String(ev.output || '').substring(0, 200);
-            bodyEl.appendChild(outDiv);
-            uiModule.scrollHistory();
-          }
-        } else if (ev.event === 'approval_required') {
-          const wrap = bubbles.get(ev.participant_id);
-          const bodyEl = wrap?.querySelector('.body');
-          if (bodyEl) {
-            const aprDiv = document.createElement('div');
-            aprDiv.className = 'agent-tool-approval';
-            aprDiv.style.cssText = 'font-size:11px;color:var(--warn, var(--color-error));padding:6px 8px;margin:4px 0;border:1px solid var(--border);border-radius:6px;background:var(--card, transparent);';
-            const labelEl = document.createElement('div');
-            labelEl.style.cssText = 'font-style:italic;';
-            labelEl.textContent = `[Approval required] ${ev.tool || 'tool'}${ev.reason ? ` — ${ev.reason}` : ''}`;
-            aprDiv.appendChild(labelEl);
-            if (ev.approval_id && ev.session_id) {
-              const actionsEl = document.createElement('div');
-              actionsEl.style.cssText = 'display:flex;gap:8px;margin-top:6px;';
-              const statusEl = document.createElement('div');
-              statusEl.style.cssText = 'font-size:10px;opacity:0.8;margin-top:4px;';
-              const approveBtn = document.createElement('button');
-              approveBtn.type = 'button';
-              approveBtn.textContent = 'Allow once';
-              const denyBtn = document.createElement('button');
-              denyBtn.type = 'button';
-              denyBtn.textContent = 'Deny';
-              const submitDecision = async (decision) => {
-                approveBtn.disabled = true;
-                denyBtn.disabled = true;
-                statusEl.textContent = decision === 'deny' ? 'Denying...' : 'Approving...';
-                try {
-                  const fd = new FormData();
-                  fd.append('session', String(ev.session_id));
-                  fd.append('tool_approval_id', String(ev.approval_id));
-                  fd.append('tool_approval_decision', decision);
-                  const resp = await fetch(`${API_BASE}/api/chat_stream`, {
-                    method: 'POST',
-                    body: fd,
-                    credentials: 'same-origin',
-                  });
-                  if (!resp.ok) {
-                    const errText = await resp.text().catch(() => '');
-                    statusEl.textContent = `Decision failed (HTTP ${resp.status})${errText ? `: ${errText.substring(0, 120)}` : ''}`;
-                    if (resp.status >= 500) {
-                      approveBtn.disabled = false;
-                      denyBtn.disabled = false;
-                    }
-                    return;
-                  }
-                  statusEl.textContent = decision === 'deny' ? 'Denied.' : 'Approved (running)...';
-                  const reader = resp.body?.getReader?.();
-                  if (reader) {
-                    const decoder = new TextDecoder();
-                    let buf = '';
-                    let out = '';
-                    while (true) {
-                      const { value, done } = await reader.read();
-                      if (done) break;
-                      buf += decoder.decode(value, { stream: true });
-                      const lines = buf.split('\n');
-                      buf = lines.pop() || '';
-                      for (const line of lines) {
-                        if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
-                        try {
-                          const data = JSON.parse(line.slice(6));
-                          if (typeof data.delta === 'string') out += data.delta;
-                          else if (typeof data.token === 'string') out += data.token;
-                          else if (typeof data.content === 'string') out = data.content;
-                        } catch { /* ignore malformed frame */ }
-                      }
-                    }
-                    if (out) {
-                      const resDiv = document.createElement('div');
-                      resDiv.style.cssText = 'color:var(--fg);font-style:normal;margin-top:4px;white-space:pre-wrap;';
-                      resDiv.textContent = out;
-                      aprDiv.appendChild(resDiv);
-                    }
-                    if (decision !== 'deny') statusEl.textContent = 'Approved.';
-                  }
-                } catch (err) {
-                  statusEl.textContent = `Decision error: ${err?.message || 'network failure'}`;
-                  approveBtn.disabled = false;
-                  denyBtn.disabled = false;
-                }
-                uiModule.scrollHistory();
-              };
-              approveBtn.addEventListener('click', () => submitDecision('approve'));
-              denyBtn.addEventListener('click', () => submitDecision('deny'));
-              actionsEl.appendChild(approveBtn);
-              actionsEl.appendChild(denyBtn);
-              aprDiv.appendChild(actionsEl);
-              aprDiv.appendChild(statusEl);
-            }
-            bodyEl.appendChild(aprDiv);
-            uiModule.scrollHistory();
-          }
-        } else if (ev.event === 'generated_image' && ev.url) {
-          const json = ev;
-          const wrap = bubbles.get(ev.participant_id);
-          const bodyEl = wrap?.querySelector('.body');
-          const safeImageUrl = chatRenderer.safeDisplayImageSrc(json.url);
-          if (bodyEl && safeImageUrl) {
-            const img = document.createElement('img');
-            img.src = safeImageUrl;
-            img.style.cssText = 'max-width:100%;border-radius:8px;margin:8px 0;';
-            img.loading = 'lazy';
-            bodyEl.appendChild(img);
-            uiModule.scrollHistory();
-          }
-        } else if (ev.event === 'participant_failed') {
-          const wrap = bubbles.get(ev.participant_id);
-          if (wrap) {
-            if (wrap._spinner) { wrap._spinner.destroy(); delete wrap._spinner; }
-            const bodyEl = wrap.querySelector('.body');
-            if (bodyEl) {
-              bodyEl.innerHTML = `<i style="opacity:0.6;">[Error: ${uiModule.esc(ev.error || 'failed')}]</i>`;
-            }
-            uiModule.scrollHistory();
-          }
-        }
-      }
+    const headerTurnId = res.headers.get('X-Group-Turn-Id');
+    if (headerTurnId && !isStale()) {
+      _activeTurnId = headerTurnId;
+      _saveState();
     }
-    _saveState();
+    const sawTerminal = await _readSseStream(res, {
+      ac,
+      epoch,
+      streamParentSessionId,
+      bubbles,
+      box,
+      allowParentPersist: true,
+      turnId: _activeTurnId,
+    });
+    if (sawTerminal && !isStale()) {
+      if (!_hasUnresolvedApprovals(box)) {
+        _activeTurnId = null;
+        _lastEventId = 0;
+      }
+      _saveState();
+    }
   } catch (e) {
     if (e?.name !== 'AbortError') {
       console.warn('[group] server turn failed:', e);
       uiModule?.showError?.(`Group turn failed: ${e?.message || e}`);
     }
   } finally {
-    ac.signal.removeEventListener('abort', onAbort);
-    _abortControllers = [];
+    if (_abortControllers.includes(ac)) {
+      _abortControllers = [];
+      _streaming = false;
+      _syncStreamingUi(false);
+    }
+  }
+}
+
+export async function reconnectTurn() {
+  if (!_active || !_activeTurnId) return false;
+  const turnId = _activeTurnId;
+  const streamParentSessionId = _parentSessionId;
+  const box = document.getElementById('chat-history');
+  if (!box) return false;
+
+  _abortLocalSubscribers();
+  const ac = new AbortController();
+  const epoch = _subscriberEpoch;
+  _abortControllers = [ac];
+
+  const isStale = () => (
+    ac.signal.aborted
+    || !_active
+    || epoch !== _subscriberEpoch
+    || _parentSessionId !== streamParentSessionId
+    || _activeTurnId !== turnId
+  );
+
+  const hasRenderedTurn = Array.from(box.querySelectorAll('.msg-group')).some(
+    (el) => el.dataset.groupTurnId === String(turnId),
+  );
+  const resumeCursor = hasRenderedTurn ? _lastEventId : 0;
+
+  try {
+    const res = await fetch(
+      `${API_BASE}/api/group/turns/${encodeURIComponent(turnId)}/resume?last_event_id=${resumeCursor}`,
+      { credentials: 'same-origin', signal: ac.signal },
+    );
+    if (isStale()) return false;
+    if (!res.ok) {
+      if (res.status === 404 || res.status === 410) {
+        _activeTurnId = null;
+        _lastEventId = 0;
+        _saveState();
+      }
+      return false;
+    }
+    const snap = await res.json();
+    if (isStale()) return false;
+
+    const bubbles = hasRenderedTurn ? _activeBubbles : new Map();
+    _activeBubbles = bubbles;
+    for (const item of (snap.events || [])) {
+      if (item && typeof item.id === 'number' && item.id > _lastEventId) {
+        _lastEventId = item.id;
+      }
+      if (item && item.data) {
+        _applyGroupEvent(item.data, bubbles, box, {
+          allowParentPersist: false,
+          turnId,
+        });
+      }
+    }
+    const pendingApprovals = Array.isArray(snap.pending_approvals) ? snap.pending_approvals : [];
+    for (const apr of pendingApprovals) {
+      _applyGroupEvent({ ...apr, event: 'approval_required' }, bubbles, box, {
+        allowParentPersist: false,
+        turnId,
+      });
+    }
+
+    if (snap.finished) {
+      if (pendingApprovals.length === 0) {
+        _activeTurnId = null;
+        _lastEventId = 0;
+      }
+      _saveState();
+      return true;
+    }
+
+    _streaming = true;
+    _syncStreamingUi(true);
+    _saveState();
+    const streamRes = await fetch(
+      `${API_BASE}/api/group/turns/${encodeURIComponent(turnId)}/stream?last_event_id=${_lastEventId}`,
+      { credentials: 'same-origin', signal: ac.signal },
+    );
+    if (isStale()) return false;
+    if (!streamRes.ok) return false;
+    const sawTerminal = await _readSseStream(streamRes, {
+      ac,
+      epoch,
+      streamParentSessionId,
+      bubbles,
+      box,
+      allowParentPersist: false,
+      turnId,
+    });
+    if (sawTerminal && !isStale()) {
+      if (!_hasUnresolvedApprovals(box)) {
+        _activeTurnId = null;
+        _lastEventId = 0;
+      }
+      _saveState();
+    }
+    return true;
+  } catch (e) {
+    return false;
+  } finally {
+    if (_abortControllers.includes(ac)) {
+      _abortControllers = [];
+      _streaming = false;
+      _syncStreamingUi(false);
+    }
   }
 }
 
@@ -1006,22 +1332,65 @@ function _createGroupBubble(model, box) {
 
 // ── State Persistence ────────────────────────────────
 
+function _loadSessionStatesMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(GROUP_SESSIONS_STATE_KEY) || '{}');
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function _removeSessionState(sessionId) {
+  try {
+    const map = _loadSessionStatesMap();
+    if (sessionId && Object.prototype.hasOwnProperty.call(map, sessionId)) {
+      delete map[sessionId];
+      localStorage.setItem(GROUP_SESSIONS_STATE_KEY, JSON.stringify(map));
+    }
+  } catch (e) {}
+}
+
 function _saveState() {
   try {
-    localStorage.setItem(GROUP_STATE_KEY, JSON.stringify({
+    const state = {
       active: _active,
       mode: _mode,
       models: _models,
       participantSessions: _participantSessions,
       parentSessionId: _parentSessionId,
       roundRobinIdx: _roundRobinIdx,
-    }));
+      activeTurnId: _activeTurnId,
+      lastEventId: _lastEventId,
+      updatedAt: Date.now(),
+    };
+    localStorage.setItem(GROUP_STATE_KEY, JSON.stringify(state));
+    if (_active && _parentSessionId) {
+      const map = _loadSessionStatesMap();
+      map[_parentSessionId] = state;
+      const entries = Object.entries(map).sort(
+        (a, b) => (Number(b[1]?.updatedAt) || 0) - (Number(a[1]?.updatedAt) || 0),
+      );
+      const pruned = Object.fromEntries(entries.slice(0, _MAX_STORED_GROUP_STATES));
+      localStorage.setItem(GROUP_SESSIONS_STATE_KEY, JSON.stringify(pruned));
+    }
   } catch (e) {}
 }
 
 export function restoreState(sessionId) {
   try {
-    const s = JSON.parse(localStorage.getItem(GROUP_STATE_KEY) || 'null');
+    if (_active && _parentSessionId && _parentSessionId !== sessionId) {
+      _saveState();
+    }
+    _abortLocalSubscribers();
+    const map = _loadSessionStatesMap();
+    let s = sessionId ? map[sessionId] : null;
+    if (!s) {
+      const fallback = JSON.parse(localStorage.getItem(GROUP_STATE_KEY) || 'null');
+      if (fallback && fallback.parentSessionId === sessionId) {
+        s = fallback;
+      }
+    }
     if (s && s.active && s.parentSessionId === sessionId) {
       _active = true;
       _mode = s.mode || 'parallel';
@@ -1029,6 +1398,9 @@ export function restoreState(sessionId) {
       _participantSessions = s.participantSessions || [];
       _parentSessionId = s.parentSessionId;
       _roundRobinIdx = s.roundRobinIdx || 0;
+      _activeTurnId = s.activeTurnId || null;
+      _lastEventId = Number(s.lastEventId) || 0;
+      _activeBubbles = new Map();
       return true;
     }
   } catch (e) {}
@@ -1040,8 +1412,9 @@ export function getModelCount() { return _models.length; }
 
 const groupModule = {
   init, isActive, setActive, getMode, setMode, showModelPicker,
-  startGroup, stopGroup, sendMessage, restoreState,
-  getModels, getModelCount,
+  startGroup, detachGroup, stopGroup, cancelTurn, reconnectTurn,
+  isStreaming, getActiveTurnId,
+  sendMessage, restoreState, getModels, getModelCount,
 };
 
 export default groupModule;
