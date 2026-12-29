@@ -527,10 +527,10 @@ class ResearchHandler:
         try:
             body = path.read_bytes()
             report = json.loads(body)
-            stored_id = (
-                report.get(RESEARCH_ACCOUNT_ID)
-                if RESEARCH_ACCOUNT_ID in report else None
-            )
+            stored_id_present = RESEARCH_ACCOUNT_ID in report
+            stored_id = report.get(RESEARCH_ACCOUNT_ID) if stored_id_present else None
+            if stored_id_present and not isinstance(stored_id, str):
+                return None
             expected_id = account_id if account_id is not None else ""
             if not research_identity_matches(report.get("owner"), stored_id, expected_id):
                 return None

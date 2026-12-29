@@ -1558,6 +1558,38 @@ def test_start_research_refuses_a_stale_generation_before_adopting_report(
     assert JobStore().latest(RESEARCH_KIND.name, "rp-stale", Caller("ada", CallerKind.APP)) is None
 
 
+def test_start_research_auth_disabled_requires_an_absent_uuid_for_prior_report(
+    job_database, monkeypatch, tmp_path,
+):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    monkeypatch.setattr(rh, "RESEARCH_DATA_DIR", tmp_path)
+    handler = rh.ResearchHandler.__new__(rh.ResearchHandler)
+    handler._active_tasks = {}
+    handler._legacy_engine = None
+    monkeypatch.setattr(handler, "_launch", lambda *args, **kwargs: None)
+
+    _save_report(tmp_path, "rp-absent-id", owner="", query="local", result="local report")
+    handler.start_research("rp-absent-id", "continue", URL, "m", prior_report="local report")
+    absent = JobStore().latest(
+        RESEARCH_KIND.name, "rp-absent-id", Caller("", CallerKind.APP),
+    )
+    assert len(absent.input.inputs) == 1
+
+    for session_id, stored_id in (
+        ("rp-null-id", None),
+        ("rp-empty-id", ""),
+        ("rp-malformed-id", "not-a-uuid"),
+        ("rp-present-id", ADA_REPORT_ID),
+    ):
+        _save_report(
+            tmp_path, session_id, owner="", query="local", result="local report",
+            **{RESEARCH_ACCOUNT_ID: stored_id},
+        )
+        handler.start_research(session_id, "continue", URL, "m", prior_report="local report")
+        job = JobStore().latest(RESEARCH_KIND.name, session_id, Caller("", CallerKind.APP))
+        assert job.input.inputs == ()
+
+
 @pytest.mark.asyncio
 async def test_research_start_stamps_the_session_generation_not_the_body(tmp_path, monkeypatch):
     import httpx
