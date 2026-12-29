@@ -1,4 +1,6 @@
 """What a resumed run may still use, and who may read or delete a job."""
+import json
+from pathlib import Path
 from types import SimpleNamespace
 import threading
 
@@ -809,6 +811,174 @@ def test_delete_refuses_a_report_whose_account_does_not_match(job_database, tmp_
     assert (tmp_path / "rp-1.json").exists()
     with job_database() as db:
         assert db.query(database.ExecutionJob).count() == 1
+
+
+def test_report_detachment_linearizes_before_account_deletion(job_database, tmp_path, monkeypatch):
+    import threading
+    from routes.research import research_routes
+
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
+    report_path = tmp_path / "rp-1.json"
+    report_path.write_text(
+        '{"owner":"ada","research_account_id":"%s"}' % account_id,
+        encoding="utf-8",
+    )
+    client, _handler = _delete_app(tmp_path, monkeypatch, generation, manager)
+    detached, release, deleting, deleted = (threading.Event() for _ in range(4))
+    original_replace = research_routes.os.replace
+
+    def pause_after_detachment(source, target):
+        original_replace(source, target)
+        detached.set()
+        assert release.wait(10)
+
+    monkeypatch.setattr(research_routes.os, "replace", pause_after_detachment)
+    result = {}
+    reader = threading.Thread(target=lambda: result.setdefault(
+        "response", client.delete("/api/research/rp-1")))
+
+    def delete_account():
+        deleting.set()
+        result["deleted"] = manager.delete_user("ada", "admin")
+        deleted.set()
+
+    deleter = threading.Thread(target=delete_account)
+    reader.start()
+    try:
+        assert detached.wait(5), "report was not detached under the account guard"
+        deleter.start()
+        assert deleting.wait(5)
+        assert not deleted.wait(0.2), "account deletion passed the guarded detachment"
+    finally:
+        release.set()
+        reader.join(10)
+        if deleter.ident:
+            deleter.join(10)
+    assert not reader.is_alive() and not deleter.is_alive()
+    assert result["response"].json() == {"deleted": True}
+    assert result["deleted"] is True
+    assert not report_path.exists()
+
+
+def test_stale_delete_cannot_detach_recreated_accounts_report(job_database, tmp_path, monkeypatch):
+    from routes.research import research_routes
+
+    manager, old_generation, _old_id = _ada_account(tmp_path, monkeypatch)
+    report_path = tmp_path / "rp-1.json"
+    report_path.write_text(
+        '{"owner":"ada","research_account_id":"%s"}' % _old_id,
+        encoding="utf-8",
+    )
+    stale_client, _handler = _delete_app(tmp_path, monkeypatch, old_generation, manager)
+    assert manager.delete_user("ada", "admin")
+    assert manager.finish_delete_user("ada")
+    assert manager.create_user("ada", "NewAdaPass12345!")
+    new_generation = manager.get_user_created_stamp("ada")
+    new_id = manager.signed_in_account_id("ada", new_generation)
+    assert new_generation != old_generation
+    report_path.write_text(
+        '{"owner":"ada","research_account_id":"%s","query":"new report"}' % new_id,
+        encoding="utf-8",
+    )
+    replacements = []
+    monkeypatch.setattr(
+        research_routes.os, "replace",
+        lambda source, target: replacements.append((source, target)),
+    )
+
+    response = stale_client.delete("/api/research/rp-1")
+
+    assert response.status_code == 404
+    assert replacements == []
+    assert json.loads(report_path.read_text(encoding="utf-8"))["research_account_id"] == new_id
+
+
+def test_report_cleanup_cannot_unlink_a_replacement_at_the_live_path(
+    job_database, tmp_path, monkeypatch,
+):
+    from routes.research import research_routes
+
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
+    report_path = tmp_path / "rp-1.json"
+    report_path.write_text(
+        '{"owner":"ada","research_account_id":"%s"}' % account_id,
+        encoding="utf-8",
+    )
+    client, _handler = _delete_app(tmp_path, monkeypatch, generation, manager)
+    original_unlink = Path.unlink
+    replacements = []
+
+    def replace_before_tombstone_cleanup(path, *args, **kwargs):
+        if path != report_path and path.name.endswith(".tombstone"):
+            report_path.write_text(
+                '{"owner":"ada","research_account_id":"%s","query":"replacement"}'
+                % BOB_REPORT_ID,
+                encoding="utf-8",
+            )
+            replacements.append(path)
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", replace_before_tombstone_cleanup)
+    response = client.delete("/api/research/rp-1")
+
+    assert response.json() == {"deleted": True}
+    assert len(replacements) == 1
+    assert report_path.exists()
+    assert json.loads(report_path.read_text(encoding="utf-8"))["query"] == "replacement"
+    assert not replacements[0].exists()
+
+
+def test_report_delete_fails_closed_when_atomic_detachment_fails(
+    job_database, tmp_path, monkeypatch,
+):
+    from routes.research import research_routes
+
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
+    report_path = tmp_path / "rp-1.json"
+    report_path.write_text(
+        '{"owner":"ada","research_account_id":"%s"}' % account_id,
+        encoding="utf-8",
+    )
+    client, _handler = _delete_app(tmp_path, monkeypatch, generation, manager)
+
+    def fail_replace(_source, _target):
+        raise OSError("rename refused")
+
+    monkeypatch.setattr(research_routes.os, "replace", fail_replace)
+    response = client.delete("/api/research/rp-1")
+
+    assert response.json() == {"deleted": False}
+    assert report_path.exists()
+    assert list(tmp_path.glob(".*.tombstone")) == []
+
+
+def test_report_delete_reports_tombstone_cleanup_failure(
+    job_database, tmp_path, monkeypatch,
+):
+    from routes.research import research_routes
+
+    manager, generation, account_id = _ada_account(tmp_path, monkeypatch)
+    report_path = tmp_path / "rp-1.json"
+    report_path.write_text(
+        '{"owner":"ada","research_account_id":"%s"}' % account_id,
+        encoding="utf-8",
+    )
+    client, _handler = _delete_app(tmp_path, monkeypatch, generation, manager)
+    original_unlink = Path.unlink
+    tombstones = []
+
+    def fail_tombstone_cleanup(path, *args, **kwargs):
+        if path.name.endswith(".tombstone"):
+            tombstones.append(path)
+            raise OSError("cleanup refused")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_tombstone_cleanup)
+    response = client.delete("/api/research/rp-1")
+
+    assert response.json() == {"deleted": False}
+    assert not report_path.exists()
+    assert len(tombstones) == 1 and tombstones[0].exists()
 
 
 def test_delete_keeps_report_referenced_by_task_level_artifact(

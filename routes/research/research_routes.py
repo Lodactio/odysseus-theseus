@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import uuid
 from datetime import datetime
@@ -644,10 +645,10 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
     async def research_delete(session_id: str, request: Request):
         """Delete a research result whose stored account UUID is the caller's.
 
-        The file is removed only after the named-job transaction commits, and
-        only outside the lifecycle guard. A missing or different UUID deletes
-        nothing. Username is not the selector, and this route does not call
-        forget_research.
+        The report is atomically detached from its live path under the account
+        lifecycle guard after the named-job transaction commits. Physical
+        cleanup of that unique tombstone happens after releasing the guard, so
+        it cannot unlink a replacement report at the original path.
         """
         from src.job_store import JobStore
 
@@ -658,34 +659,45 @@ def setup_research_routes(research_handler, session_manager=None) -> APIRouter:
         if json_path is None:
             return {"deleted": False}
 
-        def _commit_named_jobs():
+        def _detach_report():
             with account_lifecycle(user, generation):
                 account_id = admitted_research_account_id(user, generation)
-                if account_id is None or _stored_report_account(json_path) != account_id:
+                live_path = _find_research_path(session_id)
+                if live_path is None:
+                    return ("missing", None)
+                if account_id is None or _stored_report_account(live_path) != account_id:
                     return ("deny", None)
                 job_ids = finished_research_ids_for_account(session_id, account_id)
                 if job_ids is None:
                     return ("keep", None)
                 if job_ids:
                     JobStore().delete_named_finished_research(job_ids, account_id)
-                return ("unlink", account_id)
+                if (
+                    research_subject_has_jobs(session_id)
+                    or research_subject_has_report_artifact(session_id, live_path.name)
+                    or _stored_report_account(live_path) != account_id
+                ):
+                    return ("keep", None)
+
+                tombstone = live_path.with_name(
+                    f".{live_path.name}.{uuid.uuid4().hex}.tombstone"
+                )
+                try:
+                    os.replace(live_path, tombstone)
+                except OSError:
+                    return ("rename-failed", None)
+                return ("detached", tombstone)
 
         try:
-            decision, account_id = await asyncio.to_thread(_commit_named_jobs)
+            decision, tombstone = await asyncio.to_thread(_detach_report)
         except AccountBusy as exc:
             raise HTTPException(404, "Research not found") from exc
         if decision == "deny":
             raise HTTPException(404, "Research not found")
-        if decision != "unlink":
-            return {"deleted": False}
-        if (
-            research_subject_has_jobs(session_id)
-            or research_subject_has_report_artifact(session_id, json_path.name)
-            or _stored_report_account(json_path) != account_id
-        ):
+        if decision != "detached":
             return {"deleted": False}
         try:
-            json_path.unlink()
+            tombstone.unlink()
         except OSError:
             return {"deleted": False}
         return {"deleted": True}
