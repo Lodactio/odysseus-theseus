@@ -68,6 +68,36 @@ def presets(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("job", ["facts", "persona"])
+@pytest.mark.parametrize(
+    "url,background_seconds,expected",
+    [
+        pytest.param("https://memory.example/v1", 480, 480, id="hosted-setting"),
+        pytest.param("http://127.0.0.1:8080/v1", 480, 1200, id="local-multiplier"),
+        pytest.param("https://memory.example/v1", 180, None, id="historical-floor"),
+    ],
+)
+async def test_background_memory_timeout(
+    session, llm, memory_store, presets, monkeypatch, job, url, background_seconds, expected,
+):
+    from src.llm_core import LLMConfig
+    from src.llm_timeouts import BACKGROUND_KEY, LOCAL_MULTIPLIER_KEY
+
+    settings = {BACKGROUND_KEY: background_seconds, LOCAL_MULTIPLIER_KEY: 2.5}
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: settings.get(key, default))
+    llm.return_value = "[]"
+
+    if job == "facts":
+        await extractor.extract_and_store(session, memory_store.memories, None, url, "fixture")
+    else:
+        await extractor.update_persona_memory(session, presets, "Pilot", url, "fixture")
+
+    llm.assert_awaited_once()
+    timeout = llm.await_args.kwargs.get("timeout", LLMConfig.STREAM_TIMEOUT)
+    assert timeout == (LLMConfig.STREAM_TIMEOUT if expected is None else expected)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reply", [
     "", None, "[]", '""', '[""]', '["  "]', "<think>reasoning only</think>",
     "I cannot assist.", '["partial"', '["valid", null]', '["two\\nlines"]',

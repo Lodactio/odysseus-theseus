@@ -3,8 +3,6 @@ automatic extraction leaves other people's and shared ones alone.
 """
 import asyncio
 import importlib.util
-import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -15,8 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def _load_extractor():
     # Load services/memory/memory_extractor.py directly by path so we don't
     # trigger services/__init__ (which imports the search stack and its heavy
-    # optional deps). The module's only module-level imports are stdlib; its
-    # src.llm_core / src.event_bus imports are lazy and stubbed/guarded.
+    # optional deps).
     path = ROOT / "services" / "memory" / "memory_extractor.py"
     spec = importlib.util.spec_from_file_location("memory_extractor_under_test", path)
     mod = importlib.util.module_from_spec(spec)
@@ -25,19 +22,10 @@ def _load_extractor():
 
 
 def _install_llm_stub(monkeypatch, facts_json):
-    mod = types.ModuleType("src.llm_core")
-
     async def llm_call_async(*a, **k):
         return facts_json
 
-    mod.llm_call_async = llm_call_async
-    # Use monkeypatch.setitem so sys.modules is restored at teardown. A raw
-    # assignment here permanently replaced the real src.llm_core with this
-    # stripped stub, leaking "My home is in Lisbon" (and hiding _detect_provider)
-    # into every later-collected test that imports the real module.
-    src_pkg = sys.modules.get("src") or types.ModuleType("src")
-    monkeypatch.setitem(sys.modules, "src", src_pkg)
-    monkeypatch.setitem(sys.modules, "src.llm_core", mod)
+    monkeypatch.setattr("src.llm_core.llm_call_async", llm_call_async)
 
 
 class FakeSession:
