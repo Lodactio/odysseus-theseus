@@ -196,6 +196,10 @@ def test_group_objective_is_server_task_bound_to_durable_attempt(
     wire = _sanitize_llm_messages(marked)
     assert len(wire) == 1 and wire[0]["role"] == "user"
     assert "<Server Task Input>" in wire[0]["content"]
+    # The group request can be prepared by more than one provider boundary.
+    # A provider-shaped task from our own first pass must remain safe to
+    # sanitize again, while ordinary authored delimiter text stays rejected.
+    assert _sanitize_llm_messages(wire) == wire
     assert task["role"] == "server_task"
 
     # A copied provider role, editable metadata, replay, or mismatched durable

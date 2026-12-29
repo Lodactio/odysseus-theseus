@@ -2381,6 +2381,15 @@ _SERVER_INJECTED_DELIMITER = re.compile(r"<\s*/?\s*server\s+injected(?=[\s/>])",
 _SERVER_TASK_DELIMITER = re.compile(r"<\s*/?\s*server\s+task\s+input(?=[\s/>])", re.IGNORECASE)
 
 
+class _SerializedServerTask(dict):
+    """Provider-shaped task input created by this process, not authored text.
+
+    Context preparation may pass provider-shaped messages through another
+    serializer. The marker is a Python type (never a payload key), so callers
+    cannot forge the exemption through JSON or message metadata.
+    """
+
+
 def _has_reserved_delimiter(value, pattern) -> bool:
     if isinstance(value, str):
         return bool(pattern.search(value))
@@ -2398,13 +2407,20 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
     if any(not isinstance(message, dict) for message in messages):
         raise ProviderSerializationError("invalid message: expected a mapping")
     for message in messages:
-        if message.get("role") in ("user", "assistant", "tool"):
+        if message.get("role") in ("user", "assistant", "tool") and not isinstance(
+            message, _SerializedServerTask
+        ):
             for pattern, label in ((_SERVER_INJECTED_DELIMITER, "Server Injected"),
                                    (_SERVER_TASK_DELIMITER, "Server Task Input")):
                 if any(_has_reserved_delimiter(message.get(key), pattern)
                        for key in ("content", "tool_calls", "function_call")):
                     raise ProviderSerializationError(f"reserved {label} delimiter in authored or tool content")
-    result = [dict(message) for message in messages]
+    result = [
+        _SerializedServerTask(message)
+        if isinstance(message, _SerializedServerTask)
+        else dict(message)
+        for message in messages
+    ]
     auxiliary_tasks = set()
     for index, message in enumerate(result):
         if message.get("role") != "server_task":
@@ -2430,6 +2446,8 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
         if not isinstance(content, str):
             raise ProviderSerializationError("auxiliary task requires a textual objective")
         auxiliary_tasks.add(index)
+        message = _SerializedServerTask(message)
+        result[index] = message
         message["role"] = "user"  # disposable provider input, not a conversation artifact
         message["content"] = "<Server Task Input>\n" + escape(content, quote=False) + "\n</Server Task Input>"
     contexts = [i for i, message in enumerate(result) if message.get("role") == "server_context"]
@@ -2566,6 +2584,8 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
         if not isinstance(msg, dict):
             continue
         item = {k: v for k, v in msg.items() if k in allowed and v is not None}
+        if isinstance(msg, _SerializedServerTask):
+            item = _SerializedServerTask(item)
         role = item.get("role")
         if not role:
             raise ProviderSerializationError("message missing role")
