@@ -4321,14 +4321,29 @@ def _parse_qwen_explicit_contact_request(text: str) -> Optional[tuple[str, str]]
     return None
 
 
+_SCHEMA_NAME_MAP_KEYS = frozenset({
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+    "dependencies",
+})
+
+
 def _compact_openai_tool_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
-    def scrub(value: Any) -> Any:
+    def scrub(value: Any, *, is_name_map: bool = False) -> Any:
         if isinstance(value, dict):
             out = {}
             for key, child in value.items():
-                if key in {"description", "title"}:
+                if not is_name_map and key in {"description", "title"}:
                     continue
-                out[key] = scrub(child)
+                child_is_name_map = (
+                    not is_name_map
+                    and key in _SCHEMA_NAME_MAP_KEYS
+                    and isinstance(child, dict)
+                )
+                out[key] = scrub(child, is_name_map=child_is_name_map)
             return out
         if isinstance(value, list):
             return [scrub(item) for item in value]
