@@ -339,7 +339,6 @@ def test_http_account_deletion_purges_group_jobs(job_database, tmp_path, monkeyp
     assert store.events_after(claim.job_id, 0, ALICE) == []
 
 
-@pytest.mark.xfail(strict=True, reason="account deletion is not yet serialized with snapshot construction")
 def test_snapshot_admitted_before_delete_finishes_acquisition_before_delete(job_database, tmp_path, monkeypatch):
     """A snapshot that wins admission must finish acquiring data before deletion."""
     from core import auth
