@@ -1,7 +1,7 @@
 # C8 Evaluation: Compact Toolbox, On-Demand Skills, and Auxiliary Budgets
 
-Status: deterministic offline evaluation for #291 C8 (no production code modified).
-Base revision: `b063572ec1294e51ea96c841d51862825e2b422c`.
+Status: deterministic offline evaluation + **P0 `_compact_openai_tool_schema` fix** for #291 C8 (no other production code modified).
+Base revision: `b063572ec1294e51ea96c841d51862825e2b422c` (audit commit `7f9670aac36aa749de568e1015b2b207720139a3`).
 
 Scope: this document records exact offline schema measurements, structural diffs, permission checks, and auxiliary title/memory/skill-extraction context and budget traces. No live model endpoint was run in this slice; historical live observations cite [`2026-12-28-c1-local-comparison.md`](2026-12-28-c1-local-comparison.md).
 
@@ -14,7 +14,8 @@ Measurements use `FUNCTION_TOOL_SCHEMAS` (93 unique tools) from `src/tool_schema
 | Projection | Tools | JSON bytes (spaced) | JSON bytes (compact) | `estimate_tool_schema_tokens` | `prompt_footprint` tokens |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `full` (`FUNCTION_TOOL_SCHEMAS`) | 93 | 99,172 | 95,130 | 29,271 | 28,541 |
-| `_compact_openai_tool_schema` | 93 | 32,569 | 29,591 | 9,621 | 8,877 |
+| `_compact_openai_tool_schema` (pre-fix `7f9670aa`) | 93 | 32,569 | 29,591 | 9,621 | 8,877 |
+| `_compact_openai_tool_schema` (fixed) | 93 | 32,790 | 29,791 | 9,681 | 8,937 |
 | `compact_schemas` (no model) | 93 | 97,597 | 93,593 | 28,811 | 28,079 |
 | `compact_schemas` (`model="Ajax"`) | 92 | 95,902 | 91,943 | 28,308 | 27,584 |
 
@@ -23,7 +24,8 @@ Measurements use `FUNCTION_TOOL_SCHEMAS` (93 unique tools) from `src/tool_schema
 | Projection | Tools | JSON bytes (spaced) | JSON bytes (compact) | `estimate_tool_schema_tokens` | `prompt_footprint` tokens |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `full` | 3 | 4,655 | 4,415 | 1,346 | 1,324 |
-| `_compact_openai_tool_schema` | 3 | 1,815 | 1,641 | 516 | 492 |
+| `_compact_openai_tool_schema` (pre-fix `7f9670aa`) | 3 | 1,815 | 1,641 | 516 | 492 |
+| `_compact_openai_tool_schema` (fixed) | 3 | 1,879 | 1,699 | 533 | 509 |
 | `compact_schemas` (no model) | 3 | 4,538 | 4,298 | 1,312 | 1,289 |
 
 Key observations:
@@ -32,16 +34,16 @@ Key observations:
 2. **`compact_schemas` fallback**: `contract_builder()` (`src/clean_agent_preview.py:2826`) looks for `scripts/eval_alltools_unseen_compare.py`, which is absent in this checkout, so it returns `canonical_tools_for_mode` (a `copy.deepcopy(tools)` identity function). As a result, `compact_schemas` currently shrinks the 93-tool inventory by only **1.6%** (95,130 → 93,593 compact JSON bytes) via 21 per-tool overrides, and drops `ask_user` when `model` matches `^ajax(?:$|[-_])`.
 3. **Final artifact-boundary filter**: `_compact_native_artifact_schemas` (`src/agent_loop.py:7846`) filters by tool name, preserves `preserved_names`, and specializes `inspect_media` arguments; it does not strip property keys.
 
-## 2. Structural Loss Under `_compact_openai_tool_schema` (Root Cause of `create_document` Failure)
+## 2. Structural Loss Under `_compact_openai_tool_schema` (Root Cause of `create_document` Failure) — Fixed
 
-`_compact_openai_tool_schema` (`src/agent_loop.py:4324`) recursively deletes every dictionary key literally named `"description"` or `"title"` without checking whether it is inside a JSON Schema `"properties"` mapping:
+Before this fix (`b063572e` / `7f9670aa`), `_compact_openai_tool_schema` (`src/agent_loop.py:4324`) recursively deleted every dictionary key literally named `"description"` or `"title"` without checking whether it is inside a JSON Schema `"properties"` mapping:
 
-- **Top-level key removals (stopping at removed keys): 522**
+- **Pre-fix top-level key removals (stopping at removed keys): 522**
   - **515** metadata `description` keys (0 metadata `title` keys).
   - **7 real tool parameter definitions** (**4** named `title`, **3** named `description`), containing **7** nested `description` keys inside those deleted dicts.
 - Non-(`description`|`title`) diffs across all 93 tools: **0**.
 
-All 7 silently deleted parameters:
+All 7 previously deleted parameters (now preserved):
 
 | Tool | Schema path | Dropped parameter | `required`? | Effect |
 | --- | --- | --- | --- | --- |
@@ -54,6 +56,8 @@ All 7 silently deleted parameters:
 | `ask_user` | `function.parameters.properties.options.items.properties.description` | `description` | no | Loses per-option explanation field. |
 
 This directly explains the concrete negative observation in [`2026-12-28-c1-local-comparison.md`](2026-12-28-c1-local-comparison.md): under the compact 93-tool surface, `create_document` produced arguments that failed schema validation and did not match expected fields (`Draft7Validator` still rejects a call missing `title`, even though `title` is absent from `properties`).
+
+**Fix applied on `codex/291-c8-fix-schema`**: `_compact_openai_tool_schema` now tracks `_SCHEMA_NAME_MAP_KEYS` (`properties`, `patternProperties`, `$defs`, `definitions`, `dependentSchemas`, `dependencies`) so keys directly inside JSON Schema name maps are preserved verbatim while metadata `"description"`/`"title"` keys on schema objects remain stripped. Across all 93 built-in tools: **522** metadata `description` keys stripped (515 + the 7 nested descriptions inside the restored parameters), **0** metadata `title` keys, **0** dropped parameters, **0** dangling `required` fields, and **+221** spaced bytes / **+200** compact bytes / **+60** estimated tokens (`32,790` spaced, `29,791` compact, `9,681` est. tokens, `8,937` footprint tokens). Live Gemma re-probe remains pending.
 
 Guards checked:
 
@@ -116,8 +120,8 @@ Research Discuss primer (`role="system"`, `metadata.research_spinoff_from`) hand
 
 ## 5. Ranked Findings
 
-1. **P0 — `_compact_openai_tool_schema` deletes 7 real tool parameters, breaking `create_document` (`src/agent_loop.py:4324`).**
-   Skip `"description"`/`"title"` stripping when descending directly into a JSON Schema `"properties"` dict (i.e., track `in_properties_map`). Do not claim `tool_surface="compact"` parity until fixed and re-probed live.
+1. **P0 (FIXED offline on `codex/291-c8-fix-schema`; live re-probe pending) — `_compact_openai_tool_schema` deleted 7 real tool parameters, breaking `create_document` (`src/agent_loop.py:4324`).**
+   Fixed by preserving keys directly inside JSON Schema name maps (`properties`, `patternProperties`, `$defs`, `definitions`, `dependentSchemas`, `dependencies`) while still stripping metadata `"description"`/`"title"` keys on schema objects. All 93 tools now keep 0 dropped parameters and 0 dangling `required` fields. Do not claim live `tool_surface="compact"` parity until the Gemma re-probe is run.
 2. **P1 — `skill_extractor.maybe_extract_skill` lacks untrusted framing, fails on reserved delimiters, and mismatches budgets (`services/memory/skill_extractor.py:194-225`).**
    Move `SKILL_EXTRACT_PROMPT` into the prompt library, render the transcript via `trust_boundary: untrusted_wrapper` (fixing `ProviderSerializationError` on `<Server Injected`/`<Server Task Input>`), pass `background_llm_timeout` instead of `quick_llm_timeout`, set an explicit or capability-derived output cap instead of inheriting `32768`, and reconcile `_MIN_ROUNDS_OR_TOOLS = 2` with `routes/chat_helpers.py:57-59` (`tools >= 4` or `rounds >= 5 and tools >= 3`).
 3. **P2 — Unbounded transcript sizes and unscaled 300s default timeouts in `memory_extractor.py`.**
@@ -131,6 +135,6 @@ Research Discuss primer (`role="system"`, `metadata.research_spinoff_from`) hand
 
 ## 6. Verification Gaps
 
-- Offline evaluation only: no live inference request was executed in this slice.
-- No production code was edited; finding #1 remains present at `b063572e` and is pinned by `tests/test_c8_compact_toolbox_and_budgets.py`.
-- Live re-evaluation after fixing `_compact_openai_tool_schema` and migrating `skill_extractor` remains open work under #291.
+- Offline verification only: no live inference request (including the Gemma re-probe for `tool_surface="compact"`) was executed in this slice.
+- Finding #1 is fixed offline on `codex/291-c8-fix-schema` and regression-tested in `tests/test_c8_compact_toolbox_and_budgets.py`.
+- Findings #2–#6 (P1–P3 auxiliary items) and live re-evaluation remain open work under #291.

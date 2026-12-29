@@ -1,9 +1,9 @@
 """Deterministic offline evaluation tests for #291 C8.
 
-Pins exact full vs. compact schema sizes, structural parameter loss under
-``_compact_openai_tool_schema``, ``compact_schemas`` preservation and C7
+Pins exact full vs. compact schema sizes, parameter/required preservation under
+``_compact_openai_tool_schema`` and ``compact_schemas``, C7
 ``manage_skills`` permission invariants, and auxiliary title/memory/skill
-context framing and budget contracts at the evaluated revision.
+context framing and budget contracts.
 """
 
 from __future__ import annotations
@@ -105,10 +105,10 @@ def test_full_inventory_schema_metrics_and_fallback_builder():
     }
     assert _metrics([_compact_openai_tool_schema(s) for s in FUNCTION_TOOL_SCHEMAS]) == {
         "count": 93,
-        "bytes_spaced": 32569,
-        "bytes_compact": 29591,
-        "est_tokens": 9621,
-        "footprint_tokens": 8877,
+        "bytes_spaced": 32790,
+        "bytes_compact": 29791,
+        "est_tokens": 9681,
+        "footprint_tokens": 8937,
     }
     assert _metrics(compact_schemas(FUNCTION_TOOL_SCHEMAS)) == {
         "count": 93,
@@ -144,10 +144,10 @@ def test_three_tool_subset_metrics():
     }
     assert _metrics([_compact_openai_tool_schema(s) for s in subset]) == {
         "count": 3,
-        "bytes_spaced": 1815,
-        "bytes_compact": 1641,
-        "est_tokens": 516,
-        "footprint_tokens": 492,
+        "bytes_spaced": 1879,
+        "bytes_compact": 1699,
+        "est_tokens": 533,
+        "footprint_tokens": 509,
     }
     assert _metrics(compact_schemas(subset)) == {
         "count": 3,
@@ -158,7 +158,7 @@ def test_three_tool_subset_metrics():
     }
 
 
-def test_compact_openai_tool_schema_drops_real_parameters_and_breaks_create_document():
+def test_compact_openai_tool_schema_preserves_all_parameters_and_required_fields():
     dropped = []
     dangling = []
     for schema in FUNCTION_TOOL_SCHEMAS:
@@ -167,28 +167,102 @@ def test_compact_openai_tool_schema_drops_real_parameters_and_breaks_create_docu
         dropped.extend(_collect_dropped_properties(schema, compacted, name))
         dangling.extend(_find_dangling_required(compacted, name))
 
-    assert sorted(dropped) == [
-        ("ask_user", "function.parameters.properties.options.items", "description", False),
-        ("create_document", "function.parameters", "title", True),
-        ("draft_email", "function.parameters", "title", False),
-        ("draft_email_reply", "function.parameters", "title", False),
-        ("manage_calendar", "function.parameters", "description", False),
-        ("manage_notes", "function.parameters", "title", False),
-        ("manage_skills", "function.parameters", "description", False),
-    ]
-    assert dangling == [("create_document", "function.parameters", ["title"])]
+    assert dropped == []
+    assert dangling == []
 
     full_cd = next(s for s in FUNCTION_TOOL_SCHEMAS if s["function"]["name"] == "create_document")
     compact_cd = _compact_openai_tool_schema(full_cd)
-    assert "title" in full_cd["function"]["parameters"]["properties"]
-    assert "title" not in compact_cd["function"]["parameters"]["properties"]
+    assert "title" in compact_cd["function"]["parameters"]["properties"]
     assert compact_cd["function"]["parameters"]["required"] == ["title", "content"]
-    assert Draft7Validator(full_cd["function"]["parameters"]).is_valid(
+    assert Draft7Validator(compact_cd["function"]["parameters"]).is_valid(
         {"title": "sample.py", "content": "print('hi')"}
     )
     assert not Draft7Validator(compact_cd["function"]["parameters"]).is_valid(
         {"content": "print('hi')"}
     )
+
+    compact_by_name = {
+        s["function"]["name"]: _compact_openai_tool_schema(s) for s in FUNCTION_TOOL_SCHEMAS
+    }
+    assert "description" in compact_by_name["manage_skills"]["function"]["parameters"]["properties"]
+    assert "title" in compact_by_name["manage_notes"]["function"]["parameters"]["properties"]
+    assert "description" in compact_by_name["manage_calendar"]["function"]["parameters"]["properties"]
+    assert "title" in compact_by_name["draft_email"]["function"]["parameters"]["properties"]
+    assert "title" in compact_by_name["draft_email_reply"]["function"]["parameters"]["properties"]
+    assert "description" in (
+        compact_by_name["ask_user"]["function"]["parameters"]["properties"]["options"]["items"]["properties"]
+    )
+    # Metadata descriptions remain stripped while parameter names stay intact.
+    assert "description" not in compact_cd["function"]
+    assert "description" not in compact_cd["function"]["parameters"]["properties"]["title"]
+
+
+def test_compact_openai_tool_schema_preserves_name_map_keys_and_strips_metadata():
+    synthetic = {
+        "type": "function",
+        "function": {
+            "name": "synth",
+            "title": "Synth Tool",
+            "description": "Tool metadata description",
+            "parameters": {
+                "type": "object",
+                "title": "Params",
+                "description": "Params metadata",
+                "properties": {
+                    "title": {"type": "string", "title": "Title Meta", "description": "Doc title"},
+                    "description": {"type": "string", "description": "Doc desc"},
+                    "properties": {
+                        "type": "object",
+                        "description": "Nested object literally named properties",
+                        "properties": {
+                            "title": {"type": "string", "description": "Inner title meta"},
+                        },
+                    },
+                },
+                "patternProperties": {
+                    "^title$": {"type": "string", "description": "Pattern meta"},
+                },
+                "$defs": {
+                    "title": {
+                        "type": "object",
+                        "title": "Def Title Meta",
+                        "properties": {
+                            "description": {"type": "string", "description": "Def prop meta"},
+                        },
+                    },
+                },
+                "definitions": {
+                    "description": {"type": "string", "description": "Legacy def meta"},
+                },
+                "dependentSchemas": {
+                    "title": {"required": ["description"], "description": "Dep schema meta"},
+                },
+                "dependencies": {
+                    "description": ["title"],
+                },
+                "required": ["title"],
+            },
+        },
+    }
+    compacted = _compact_openai_tool_schema(synthetic)
+    fn = compacted["function"]
+    params = fn["parameters"]
+    assert "title" not in fn and "description" not in fn
+    assert "title" not in params and "description" not in params
+    assert params["properties"]["title"] == {"type": "string"}
+    assert params["properties"]["description"] == {"type": "string"}
+    assert params["properties"]["properties"] == {
+        "type": "object",
+        "properties": {"title": {"type": "string"}},
+    }
+    assert params["patternProperties"] == {"^title$": {"type": "string"}}
+    assert params["$defs"] == {
+        "title": {"type": "object", "properties": {"description": {"type": "string"}}},
+    }
+    assert params["definitions"] == {"description": {"type": "string"}}
+    assert params["dependentSchemas"] == {"title": {"required": ["description"]}}
+    assert params["dependencies"] == {"description": ["title"]}
+    assert params["required"] == ["title"]
 
 
 def test_compact_schemas_preserves_required_fields_and_manage_skills_contract():
@@ -201,7 +275,7 @@ def test_compact_schemas_preserves_required_fields_and_manage_skills_contract():
         dangling.extend(_find_dangling_required(schema, name))
     assert dangling == []
 
-    # None of the 7 real parameters accidentally stripped by _compact_openai_tool_schema are dropped here.
+    # None of the 7 real parameters previously stripped by _compact_openai_tool_schema are dropped here.
     assert "title" in preview_by_name["create_document"]["function"]["parameters"]["properties"]
     assert "description" in preview_by_name["manage_skills"]["function"]["parameters"]["properties"]
     assert "title" in preview_by_name["manage_notes"]["function"]["parameters"]["properties"]
