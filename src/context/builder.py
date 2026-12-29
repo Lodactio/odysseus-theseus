@@ -451,9 +451,10 @@ class _Finder:
         import re
 
         texts = [text.strip() for text in view.texts if text.strip()]
+        is_compaction_summary = view.is_summary and view.role == "system" and not view.label
         for index in self._order():
             part = self.parts[index]
-            if view.role == "server_context":
+            if view.role == "server_context" or (is_compaction_summary and part.role != "system"):
                 if self.prepared is not None and part.role not in {"user", "assistant", "tool"}:
                     continue
                 rendered = "\n".join(part.texts)
@@ -472,8 +473,9 @@ class _Finder:
                         continue
                 blocks = re.finditer(r'<Server Injected source="([^\"]*)">(.*?)</Server Injected>', rendered, re.DOTALL)
                 expected = [escape(text, quote=False) for text in texts]
+                expected_label = "conversation compaction summary" if is_compaction_summary else view.label
                 hit = any(
-                    unescape(block.group(1)).strip().lower() == view.label
+                    unescape(block.group(1)).strip().lower() == expected_label
                     and all(text in block.group(2) for text in expected)
                     for block in blocks
                 )
