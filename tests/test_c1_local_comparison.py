@@ -4,10 +4,14 @@ import io
 import json
 import sys
 
+from pathlib import Path
+
 import pytest
 
 from scripts import evaluate_c1_followup as probe
 from scripts.evaluate_c1_followup import strict_answer_is_correct, strict_fixture_messages
+
+BASELINE_FIXTURE = Path(__file__).parent / "fixtures" / "c10" / "follow_up_context_baseline_90ef6816.json"
 
 
 @pytest.mark.parametrize(("finish", "answer", "correct"), [
@@ -38,11 +42,8 @@ def test_strict_probe_changes_only_the_authored_question():
 def test_comparator_scores_both_arms_with_the_same_closed_question(monkeypatch, capsys):
     payloads = []
     replies = iter(("The blue classifier broke. Amber worked.", "Amber"))
-    fixture = {
-        "provider_messages": [{"role": "system", "content": "system"},
-                              {"role": "user", "content": "Which classifier was broken?"}],
-    }
-    monkeypatch.setattr(probe.subprocess, "check_output", lambda *args, **kwargs: json.dumps(fixture))
+    baseline_bytes = BASELINE_FIXTURE.read_bytes()
+    monkeypatch.setattr(probe.subprocess, "check_output", lambda *args, **kwargs: baseline_bytes)
     monkeypatch.setattr(sys, "argv", ["evaluate_c1_followup.py", "--strict-answer"])
 
     def mock_provider(request, timeout):
@@ -55,9 +56,13 @@ def test_comparator_scores_both_arms_with_the_same_closed_question(monkeypatch, 
     probe.main()
 
     summary = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert [(row["case"], row["correct_choice"]) for row in summary] == [
-        ("baseline", False), ("candidate", True),
+    assert [(row["case"], row["correct_choice"], row["has_separator"]) for row in summary] == [
+        ("baseline", False, True), ("candidate", True, False),
     ]
+    assert len(payloads[0]["messages"]) == 12
+    assert len(payloads[1]["messages"]) == 4
     assert all(body["messages"][3]["content"].startswith(
         "Which classifier was broken? Reply with one word: amber or blue."
     ) for body in payloads)
+    assert "Source: current date and time" in payloads[0]["messages"][-1]["content"]
+    assert '<Server Injected source="current date and time">' in payloads[1]["messages"][3]["content"]

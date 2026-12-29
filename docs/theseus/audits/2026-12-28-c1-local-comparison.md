@@ -10,7 +10,7 @@ the final authored question asks which classifier broke. Temperature 0, seed 42
 and a 512-token limit were requested. The script prints a simple stopped-response
 keyword observation, never the model's potentially private reasoning.
 
-For a new comparison, run `scripts/evaluate_c1_followup.py --strict-answer`
+For a new comparison, run `python scripts/evaluate_c1_followup.py --strict-answer`
 with an isolated model endpoint supplied through `--url` and the served model
 through `--model`. This mode adds the same one-word instruction immediately
 after each fixture's authored question. It reports `correct_choice` only when a
