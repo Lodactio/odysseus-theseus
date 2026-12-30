@@ -1033,7 +1033,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         """Return and clear pending task-run notifications for the
         current user. Anonymous callers get nothing (prevents
         cross-tenant drain — see review CRIT-B)."""
-        user = _owner(request)
+        user = _notification_owner(request)
         if not user:
             return {"notifications": []}
         notes = task_scheduler.pop_notifications(owner=user)
