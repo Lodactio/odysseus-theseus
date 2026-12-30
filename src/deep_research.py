@@ -1457,9 +1457,12 @@ class DeepResearcher:
             if not results and navigator.last_search_error:
                 self._last_search_error = navigator.last_search_error
                 error = navigator.last_search_error
+            submitted_map = getattr(navigator, "last_submitted_queries", None) or {}
+            submitted_query = str(submitted_map.get(query) or "")
             self._record_navigation(
                 "web_search",
                 query=query,
+                submitted_query=submitted_query if submitted_query and submitted_query != query else "",
                 status=status,
                 results=len(results or []),
                 error=error,
@@ -1494,18 +1497,25 @@ class DeepResearcher:
         else:
             page = await navigator.fetch(url, timeout=_FETCH_TIMEOUT_SECONDS)
         if not page.success or not page.content:
+            is_browser_denied = (
+                getattr(page, "retryable", True) is False
+                and getattr(page, "failure_kind", "") == "browser_page_authority_unavailable"
+            )
             self._record_navigation(
                 requested_tool,
                 url=url,
                 title=display,
-                status="no_content" if page.success else "error",
+                status="browser_unavailable" if is_browser_denied else ("no_content" if page.success else "error"),
                 retrieval=page.retrieval,
                 error=getattr(page, "error", "") or "",
                 failure_kind=getattr(page, "failure_kind", "") or "",
                 retryable=getattr(page, "retryable", True),
             )
-            self._mark_analyzed_url(url, outcome="no_content" if page.success else "fetch_error")
-            if getattr(page, "retryable", True) is False and getattr(page, "failure_kind", "") == "browser_page_authority_unavailable":
+            self._mark_analyzed_url(
+                url,
+                outcome="browser_unavailable" if is_browser_denied else ("no_content" if page.success else "fetch_error"),
+            )
+            if prefer_browser or is_browser_denied:
                 return None
             browser_page = await self._browser_fallback(url, title, page)
             if browser_page and browser_page.success and browser_page.content:
@@ -1589,6 +1599,7 @@ class DeepResearcher:
                     self._mark_analyzed_url(url, retrieval="browser")
                 self._mark_analyzed_url(
                     url,
+                    outcome="ok",
                     source_kind=assessment.kind,
                     source_score=assessment.score,
                     source_reason=assessment.reason,
@@ -1596,6 +1607,7 @@ class DeepResearcher:
                 # Skip findings where the LLM says the page is useless
                 if is_low_quality(parsed.get("summary", "")):
                     logger.info(f"Skipping low-quality extraction from {url}")
+                    self._mark_analyzed_url(url, outcome="low_quality")
                     self._record_navigation(
                         "browser_read" if page.retrieval == "browser" else requested_tool,
                         url=url,
@@ -1640,6 +1652,7 @@ class DeepResearcher:
             )
             self._mark_analyzed_url(
                 url,
+                outcome="ok",
                 source_kind=assessment.kind,
                 source_score=assessment.score,
                 source_reason=assessment.reason,
@@ -1689,11 +1702,15 @@ class DeepResearcher:
         try:
             browser_page = await navigator.browser_read(url)
             if not getattr(browser_page, "success", False) or not getattr(browser_page, "content", ""):
+                denied = (
+                    getattr(browser_page, "failure_kind", "") == "browser_page_authority_unavailable"
+                    and getattr(browser_page, "retryable", True) is False
+                )
                 self._record_navigation(
                     "browser_read",
                     url=url,
                     title=title or url,
-                    status="no_content" if getattr(browser_page, "success", False) else "error",
+                    status="browser_unavailable" if denied else ("no_content" if getattr(browser_page, "success", False) else "error"),
                     retrieval="browser",
                     error=getattr(browser_page, "error", "") or "browser returned no readable content",
                     failure_kind=getattr(browser_page, "failure_kind", "") or "",
@@ -1729,8 +1746,8 @@ class DeepResearcher:
             "error": str(fields.get("error") or "")[:240],
             "failure_kind": str(fields.get("failure_kind") or "")[:80],
         }
-        if "retryable" in fields:
-            item["retryable"] = bool(fields.get("retryable"))
+        if fields.get("retryable") is False:
+            item["retryable"] = False
         for key in ("results", "source_score"):
             try:
                 value = int(fields.get(key))
@@ -1749,7 +1766,7 @@ class DeepResearcher:
         name = item["url"] or item["query"]
         if not name:
             return
-        if item["status"] in {"error", "no_content", "extraction_error"}:
+        if item["status"] in {"error", "no_content", "extraction_error", "browser_unavailable"}:
             self._mark_unavailable(name, tool, item["error"] or "no readable content")
         else:
             getattr(self, "unavailable", {}).pop(name, None)

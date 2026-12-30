@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup
 
 from src.constants import SEARXNG_INSTANCE, REQUEST_TIMEOUT, WEB_FETCH_USER_AGENT
 from .analytics import RateLimitError, error_logger
-from .query import adapt_query_for_provider, build_enhanced_query
+from .query import adapt_query_for_provider
 
 logger = logging.getLogger(__name__)
 

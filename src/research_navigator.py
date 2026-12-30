@@ -173,6 +173,7 @@ class ResearchNavigator:
         # Why a query got no answer, for the searches that failed. A search that
         # worked and found nothing is not in it.
         self.failed_searches: dict[str, str] = {}
+        self.last_submitted_queries: dict[str, str] = {}
         self.browser_fetches = 0
         # Set when the browser producer reports a non-retryable capability
         # denial so later fallback calls in the same run fail truthfully
@@ -206,6 +207,7 @@ class ResearchNavigator:
                         finally:
                             failures.extend(provider_failures)
                     if results:
+                        self.last_submitted_queries[query] = query
                         if prov not in self.providers_used:
                             self.providers_used.append(prov)
                         return results
@@ -304,6 +306,11 @@ class ResearchNavigator:
         redirected = bool(page.get("redirected") or (final_url and final_url != url))
         raw_status = page.get("status_code")
         status_code = raw_status if isinstance(raw_status, int) and not isinstance(raw_status, bool) else None
+        # Bridge content fetcher's `error_kind` (e.g., "access_challenge") into failure_kind.
+        failure_kind = str(page.get("failure_kind") or page.get("error_kind") or "")
+        retryable = bool(page.get("retryable", True))
+        if failure_kind == "access_challenge" and "retryable" not in page:
+            retryable = False
         return ResearchPage(
             url=url,
             title=str(page.get("title") or ""),
@@ -312,8 +319,8 @@ class ResearchNavigator:
             success=success,
             retrieval="fetch",
             error=error,
-            failure_kind=str(page.get("failure_kind") or ""),
-            retryable=bool(page.get("retryable", True)),
+            failure_kind=failure_kind,
+            retryable=retryable,
             final_url=final_url,
             redirected=redirected,
             status_code=status_code,

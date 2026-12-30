@@ -126,7 +126,7 @@ def adapt_query_for_provider(
     if adapted:
         reasons.append("whitespace_or_site_normalization")
 
-    if time_filter in _TIME_FILTER_MAP:
+    if submitted and time_filter in _TIME_FILTER_MAP:
         if prov == "brave":
             # Brave accepts freshness as a dedicated API parameter; avoid
             # appending a duplicate after: operator to q.

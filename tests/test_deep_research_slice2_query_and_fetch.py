@@ -44,8 +44,12 @@ def test_adapt_query_for_provider_brave_avoids_duplicate_after_operator():
     assert generic["submitted_query"] == "Northern Island or Southern Island pricing after:m"
     assert generic["adapted"] is True
 
+    empty_q = search_query.adapt_query_for_provider("", provider="searxng", time_filter="month")
+    assert empty_q["submitted_query"] == ""
+    assert empty_q["adapted"] is False
 
-def test_normalize_fetch_page_handles_malformed_empty_and_redirected_pages():
+
+def test_normalize_fetch_page_handles_malformed_empty_challenge_and_redirected_pages():
     malformed = ResearchNavigator._normalize_fetch_page("https://a.invalid", "not-a-dict")
     assert malformed.success is False
     assert malformed.failure_kind == "malformed_fetch_result"
@@ -57,6 +61,13 @@ def test_normalize_fetch_page_handles_malformed_empty_and_redirected_pages():
     assert empty.success is False
     assert empty.error == "no readable text content"
     assert empty.status_code == 200
+
+    challenge = ResearchNavigator._normalize_fetch_page(
+        "https://d.invalid", {"success": False, "error": "blocked", "error_kind": "access_challenge"}
+    )
+    assert challenge.success is False
+    assert challenge.failure_kind == "access_challenge"
+    assert challenge.retryable is False
 
     redirected = ResearchNavigator._normalize_fetch_page(
         "https://c.invalid/old",
@@ -142,4 +153,59 @@ def test_fetch_and_extract_skips_redundant_browser_fallback_after_denial():
     assert browser_calls == 1
     assert r.analyzed_urls[0]["outcome"] == "fetch_error"
     assert r.analyzed_urls[1]["outcome"] == "fetch_error"
-    assert any(item.get("status") == "browser_unavailable" for item in r.navigation_trace)
+    assert "https://one.invalid" in r.unavailable
+    assert "https://two.invalid" in r.unavailable
+    assert all(item.get("status") == "browser_unavailable" for item in r.navigation_trace if item.get("tool") == "browser_read")
+    assert all(item.get("retryable") is False for item in r.navigation_trace if item.get("tool") == "browser_read")
+
+
+def test_retryable_failure_trace_omits_retryable_key_and_no_double_browser_read():
+    browser_calls = 0
+
+    class _Nav(ResearchNavigator):
+        async def fetch(self, url, *, timeout=10, max_bytes=None):
+            return ResearchPage(url=url, success=False, error="fetch blocked")
+
+        async def browser_read(self, url, *, timeout=45):
+            nonlocal browser_calls
+            browser_calls += 1
+            return ResearchPage(url=url, success=False, retrieval="browser", error="bot check")
+
+    r = dr.DeepResearcher.__new__(dr.DeepResearcher)
+    r.max_content_chars = 15000
+    r.extraction_timeout = 30
+    r.search_provider_override = None
+    r.navigator = _Nav()
+    r.urls_fetched = set()
+    r.analyzed_urls = [{"url": "https://one.invalid", "title": "One"}]
+    r.navigation_trace = []
+    r.unavailable = {}
+    r._progress = None
+
+    with patch("src.settings.get_setting", return_value=True):
+        assert asyncio.run(r._fetch_and_extract("https://one.invalid", "q", "One")) is None
+    assert r.navigation_trace == [
+        {
+            "tool": "web_fetch",
+            "status": "error",
+            "url": "https://one.invalid",
+            "title": "One",
+            "retrieval": "fetch",
+            "error": "fetch blocked",
+        },
+        {
+            "tool": "browser_read",
+            "status": "error",
+            "url": "https://one.invalid",
+            "title": "One",
+            "retrieval": "browser",
+            "error": "bot check",
+        },
+    ]
+    assert browser_calls == 1
+
+    browser_calls = 0
+    r.navigation_trace = []
+    with patch("src.settings.get_setting", return_value=True):
+        assert asyncio.run(r._fetch_and_extract("https://one.invalid", "q", "One", prefer_browser=True)) is None
+    assert browser_calls == 1
