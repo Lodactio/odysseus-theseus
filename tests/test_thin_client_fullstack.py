@@ -331,4 +331,3 @@ def test_status_endpoint_excludes_explicit_null_owner_created_under_configured_a
     r2 = client.get("/api/jobs/status")
     assert r2.status_code == 200
     assert r2.json()["active_jobs"] == 1
-
