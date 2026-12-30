@@ -2,6 +2,7 @@
 import json
 import os
 from typing import Any, Optional
+import anyio.to_thread
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 from core.atomic_io import atomic_write_json, store_transaction
@@ -162,7 +163,12 @@ async def _update_off_loop(user: Optional[str], updates: dict) -> dict:
     never left locked or half written. The write may therefore be applied
     even though no response is delivered to the cancelled caller.
     """
-    return await run_in_threadpool(_update_for_user, user, updates)
+    # Pass abandon_on_cancel=True explicitly: starlette's run_in_threadpool
+    # leaves AnyIO's default (False), which since anyio 4.17.0 shields the
+    # awaiting task until the worker finishes even on native asyncio cancel.
+    return await anyio.to_thread.run_sync(
+        _update_for_user, user, updates, abandon_on_cancel=True
+    )
 
 
 @store_transaction(lambda: PREFS_FILE)
