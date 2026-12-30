@@ -46,6 +46,11 @@ class ResearchPage:
     success: bool = False
     retrieval: str = "fetch"
     error: str = ""
+    failure_kind: str = ""
+    retryable: bool = True
+    final_url: str = ""
+    redirected: bool = False
+    status_code: int | None = None
 
 
 @dataclass(frozen=True)
@@ -168,14 +173,21 @@ class ResearchNavigator:
         # Why a query got no answer, for the searches that failed. A search that
         # worked and found nothing is not in it.
         self.failed_searches: dict[str, str] = {}
+        self.last_submitted_queries: dict[str, str] = {}
         self.browser_fetches = 0
+        # Set when the browser producer reports a non-retryable capability
+        # denial so later fallback calls in the same run fail truthfully
+        # without repeating denied invocations.
+        self.browser_unavailable_reason = ""
 
     async def search(self, query: str, *, count: int = _DEFAULT_SEARCH_COUNT) -> list[dict[str, Any]]:
         """Run a provider-chain web search and return structured results."""
         self.failed_searches.pop(query, None)
+        self.last_submitted_queries.pop(query, None)
         try:
             from src.search.providers import _get_search_settings, collect_search_failures
             from src.search.core import _build_provider_chain, _call_provider
+            from services.search.query import adapt_query_for_provider
 
             settings = _get_search_settings()
             provider = self.search_provider or (settings.get("research_search_provider") or "").strip()
@@ -191,9 +203,12 @@ class ResearchNavigator:
             failures: list[str] = []
             for prov in chain:
                 try:
+                    adapted = adapt_query_for_provider(query, provider=prov)
+                    submitted_query = str(adapted["submitted_query"])
+                    self.last_submitted_queries[query] = submitted_query
                     with collect_search_failures() as provider_failures:
                         try:
-                            results = await asyncio.to_thread(_call_provider, prov, query, count)
+                            results = await asyncio.to_thread(_call_provider, prov, submitted_query, count)
                         finally:
                             failures.extend(provider_failures)
                     if results:
@@ -234,6 +249,15 @@ class ResearchNavigator:
 
     async def browser_read(self, url: str, *, timeout: int = _BROWSER_READ_TIMEOUT_SECONDS) -> ResearchPage:
         """Read a JS-heavy page through the private browser tool."""
+        if self.browser_unavailable_reason:
+            return ResearchPage(
+                url=url,
+                success=False,
+                retrieval="browser",
+                error=self.browser_unavailable_reason,
+                failure_kind="browser_page_authority_unavailable",
+                retryable=False,
+            )
         from src.agent_tools.web_tools import PrivateBrowserTool
 
         if self._progress:
@@ -245,11 +269,18 @@ class ResearchNavigator:
         )
         output = str(result.get("output") or "").strip()
         if result.get("exit_code") != 0 or not output:
+            error = str(result.get("error") or output or "browser returned no readable content")
+            failure_kind = str(result.get("failure_kind") or "")
+            retryable = bool(result.get("retryable", True))
+            if failure_kind == "browser_page_authority_unavailable" and not retryable:
+                self.browser_unavailable_reason = error
             return ResearchPage(
                 url=url,
                 success=False,
                 retrieval="browser",
-                error=str(result.get("error") or output or "browser returned no readable content"),
+                error=error,
+                failure_kind=failure_kind,
+                retryable=retryable,
             )
         self.browser_fetches += 1
         return ResearchPage(
@@ -263,14 +294,38 @@ class ResearchNavigator:
     @staticmethod
     def _normalize_fetch_page(url: str, page: Any) -> ResearchPage:
         if not isinstance(page, dict):
-            return ResearchPage(url=url, success=False, error="fetch returned non-object result")
+            return ResearchPage(
+                url=url,
+                success=False,
+                error="fetch returned non-object result",
+                failure_kind="malformed_fetch_result",
+                retryable=False,
+            )
         content = str(page.get("content") or "").strip()
+        success = bool(page.get("success") and content)
+        error = str(page.get("error") or "")
+        if not success and not error:
+            error = "no readable text content"
+        final_url = str(page.get("final_url") or "")
+        redirected = bool(page.get("redirected") or (final_url and final_url != url))
+        raw_status = page.get("status_code")
+        status_code = raw_status if isinstance(raw_status, int) and not isinstance(raw_status, bool) else None
+        # Bridge content fetcher's `error_kind` (e.g., "access_challenge") into failure_kind.
+        failure_kind = str(page.get("failure_kind") or page.get("error_kind") or "")
+        retryable = bool(page.get("retryable", True))
+        if failure_kind == "access_challenge" and "retryable" not in page:
+            retryable = False
         return ResearchPage(
             url=url,
             title=str(page.get("title") or ""),
             content=content,
             og_image=str(page.get("og_image") or ""),
-            success=bool(page.get("success") and content),
+            success=success,
             retrieval="fetch",
-            error=str(page.get("error") or ""),
+            error=error,
+            failure_kind=failure_kind,
+            retryable=retryable,
+            final_url=final_url,
+            redirected=redirected,
+            status_code=status_code,
         )

@@ -194,11 +194,13 @@ def test_baseline_stage_renders_and_untrusted_framing_match_fixture():
     assert finding["og_image"] == inputs["out_of_region_image"]
 
 
-def test_baseline_query_rewrite_defects_reproduced():
+def test_slice2_query_rewrite_preserves_original_semantics():
+    """Slice 2 fix: baseline rewrite defects in fixture must no longer occur."""
     fixture = _load_fixture()
     for case in fixture["observed_baseline_failures"]["query_rewrite"]:
         enhanced, site = search_query.enhance_query(case["raw"])
-        assert enhanced == case["enhanced"]
+        assert enhanced == case["raw"]
+        assert enhanced != case["enhanced"]
         assert site == case["site"]
 
 
