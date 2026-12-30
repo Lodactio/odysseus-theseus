@@ -526,12 +526,19 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       }),
     });
     const unauthJob = await fetch(`${baseUrl}/api/jobs/nonexistent/resume`);
+    const unauthStatus = await fetch(`${baseUrl}/api/jobs/status`);
     assert.equal(unauthGroup.status, 401, `${label}: unauth /api/group/turns should be 401`);
     assert.equal(unauthJob.status, 401, `${label}: unauth /api/jobs/.../resume should be 401`);
-    results.unauth_blocked = 'PASS (401/401)';
+    assert.equal(unauthStatus.status, 401, `${label}: unauth /api/jobs/status should be 401`);
+    results.unauth_blocked = 'PASS (401/401/401)';
     if (!authEnabled) {
       const signedInJob = await fetch(`${baseUrl}/api/jobs/nonexistent/resume`, { headers: localSignIn.localHeaders });
+      const signedInStatus = await fetch(`${baseUrl}/api/jobs/status`, { headers: localSignIn.localHeaders });
       assert.equal(signedInJob.status, 404, `${label}: /api/jobs/nonexistent/resume should be 404`);
+      assert.equal(signedInStatus.status, 200, `${label}: local sign-in /api/jobs/status should be 200`);
+      const initialSummary = await signedInStatus.json();
+      assert.equal(initialSummary.active_jobs, 0, `${label}: initial active_jobs should be 0`);
+      assert.equal(initialSummary.pending_approvals, 0, `${label}: initial pending_approvals should be 0`);
       results.local_sign_in_job_resume = `PASS (${signedInJob.status})`;
     }
 
@@ -626,6 +633,22 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     }
     assert.equal(telemetry.slowStreamStarted, true, `${label}: server cancel stream never started`);
     assert.ok(telemetry.slowTicksEmitted >= 1, `${label}: server cancel stream emitted no ticks before cancel`);
+    if (!authEnabled) {
+      secondDevice = await browser.newContext({ serviceWorkers: 'block' });
+      await secondDevice.addCookies([localSignIn.localCookie(baseUrl)]);
+      const observer = await secondDevice.newPage();
+      observer.on('request', req => {
+        if (/\/cookbook(?:Running)?\.js$/.test(new URL(req.url()).pathname)) panelLoads.push(req.url());
+      });
+      const activeResp = await fetch(`${baseUrl}/api/jobs/status`, { headers: localSignIn.localHeaders });
+      assert.equal(activeResp.status, 200, `${label}: active /api/jobs/status should be 200`);
+      const activeSummary = await activeResp.json();
+      assert.equal(activeSummary.active_jobs, 1, `${label}: login-off active_jobs should count live turn`);
+      await observer.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+      await observer.waitForFunction(selector => document.querySelector(selector)?.title.includes('active job'),
+        badge, { timeout: 5000 });
+      assert.equal(await observer.evaluate(() => localStorage.getItem('cookbook-tasks')), null);
+    }
     const scCancelResp = await page.request.post(`${baseUrl}/api/group/turns/${serverTurnId}/cancel`);
     assert.equal(scCancelResp.status(), 200);
     const serverCancelRes = await page.evaluate(() => window.__scPromise);
@@ -639,6 +662,9 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
       telemetry.slowTicksEmitted < SLOW_MAX_TICKS,
       `${label}: server cancel stream ran to completion (${telemetry.slowTicksEmitted} ticks)`,
     );
+    if (!authEnabled) {
+      await secondDevice.pages()[0].waitForFunction(selector => document.querySelector(selector)?.hidden, badge);
+    }
     const callsAfterCancel = telemetry.completionRequests;
     const sameRequest = {
       participants: [{ participant_id: 'p0', session_id: sA, display_name: 'MockA', model: 'mock-a' }],
@@ -1043,12 +1069,16 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     assert.equal(denyIsolation.mockBCards, 0, `${label}: approval card leaked into mock-b bubble`);
     results.dom_participant_isolation = 'PASS (mock-a=1, mock-b=0)';
 
+    await secondDevice.pages()[0].waitForFunction(selector =>
+      document.querySelector(selector)?.title.includes('pending approval'), badge, { timeout: 25000 });
     if (authEnabled) {
-      await secondDevice.pages()[0].waitForFunction(selector =>
-        document.querySelector(selector)?.title.includes('pending approval'), badge, { timeout: 25000 });
       const bobSummary = await bobContext.request.get(`${baseUrl}/api/jobs/status`);
       assert.equal(bobSummary.status(), 200, `${label}: bob /api/jobs/status should return 200`);
       assert.equal((await bobSummary.json()).pending_approvals, 0);
+    } else {
+      const localSummaryResp = await fetch(`${baseUrl}/api/jobs/status`, { headers: localSignIn.localHeaders });
+      assert.equal(localSummaryResp.status, 200, `${label}: local /api/jobs/status should return 200`);
+      assert.equal((await localSummaryResp.json()).pending_approvals, 1);
     }
 
     const denyBtn = denyCard.getByRole('button', { name: 'Deny' });
@@ -1060,10 +1090,12 @@ async function runPass({ authEnabled, llmUrl, telemetry, browser }) {
     assert.equal(fs.existsSync(denyProbe), false, `${label}: denied bash command unexpectedly created ${denyProbe}`);
     await page.evaluate(() => window.__grpSendPromise);
     assert.equal(await page.evaluate(() => window.__grpSendErr), null, `${label}: B1 sendMessage errored`);
+    await secondDevice.pages()[0].waitForFunction(selector => document.querySelector(selector)?.hidden, badge);
+    assert.deepEqual(panelLoads, []);
     if (authEnabled) {
-      await secondDevice.pages()[0].waitForFunction(selector => document.querySelector(selector)?.hidden, badge);
-      assert.deepEqual(panelLoads, []);
       results.cross_device_status = 'PASS (active, cancelled, pending, denied, isolated, lazy)';
+    } else {
+      results.local_operator_status = 'PASS (401_unauth, active, cancelled, pending, denied, lazy)';
     }
     results.dom_approval_deny = 'PASS (Denied., buttons_disabled, probe_absent)';
 

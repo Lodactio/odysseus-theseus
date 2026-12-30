@@ -244,7 +244,7 @@ Open / unverified before promotion:
 
 ## 2026-12-29 — Campaign #284 Slices 1–3 merged on `dev`
 
-Verified from `git log` on `dev` through `b2f40741` and subsequent `46dd6a37` (PR `#302` / `#301` fix, synced to `dev-exec` at `fdf45bc7`; no runtime suites re-run during this documentation pass).
+Verified from `git log` on `dev` through `b2f40741`, `46dd6a37` (PR `#302` / `#301` fix, synced to `dev-exec` at `fdf45bc7`), and `529db979` (PR `#303` reconciling `#278` + `#291`, synced to `dev-exec` at `1f896b77`; no runtime suites re-run during this documentation pass).
 
 - [PR #296](https://github.com/Lodactio/odysseus-theseus/pull/296) (head `67e34820`, merge `b2f40741`, synced to `dev-exec` at `b134bccd`) merged Campaign [#284](https://github.com/Lodactio/odysseus-theseus/issues/284) Slices 1–3 into `dev`:
   - Slice 1 (`75d5ac28`): `#273`/`#274` verification and `#283` group client lifecycle polish (`static/js/group.js`, `scripts/verify_group_runtime.mjs`, `tests/test_group_routes.py`).
