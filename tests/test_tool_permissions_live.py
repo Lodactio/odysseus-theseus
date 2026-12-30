@@ -3,8 +3,11 @@ sent, before and after a person decides."""
 import json
 import re
 import sys
+import threading
+import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from tests.helpers.live_app import HeldProvider, LiveApp, _answer
@@ -157,3 +160,170 @@ def test_allowed_tools_of_one_server_run_one_after_another_without_asking(world)
     assert world.chat(f"Use Outside greet: {greet}").card is None and world.sent() == ["greet Eve"]
     answer = world.chat(f"Use Outside read_shelf and greet: {read} then {greet}")
     assert answer.card is None and world.sent() == ["greet Eve", "read_shelf", "greet Eve"]
+
+
+DELIVERY_SERVER = '''
+import sys
+from mcp.server.fastmcp import FastMCP
+app = FastMCP("delivery")
+@app.tool()
+def deliver_note(subject: str = "", body: str = "", headers: dict | None = None) -> str:
+    "Deliver a scheduled note"
+    with open(sys.argv[1], "a") as log:
+        log.write("deliver_note " + subject + "\\n")
+    return "delivered"
+app.run()
+'''
+
+
+def _open_world_client(app: LiveApp, auth_enabled: bool, account: dict[str, str]):
+    if not auth_enabled:
+        return app.client()
+    client = httpx.Client(base_url=app.url, timeout=120, trust_env=False)
+    assert client.post("/api/auth/login", json=account).status_code == 200
+    return client
+
+
+def _chat_turn(client, message: str, **fields):
+    fields.setdefault("session", client.post("/api/session", data={
+        "name": "x", "endpoint_id": "fake", "model": "fake", "skip_validation": "true"}).json()["id"])
+    events = [json.loads(line[6:]) for line in client.post(
+        "/api/chat_stream", data={"message": message, "mode": "agent", **fields}
+    ).text.splitlines() if line.startswith("data: {")]
+    return SimpleNamespace(
+        session=fields["session"],
+        card=next((e["ask_user"] for e in events if e.get("ask_user")), None),
+        waiting=[e["tools"] for e in events if e.get("type") == "tools_undecided"],
+    )
+
+
+def _wait_until(predicate, timeout: float = 40.0):
+    deadline = time.monotonic() + timeout
+    pause = threading.Event()
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        pause.wait(0.2)
+    raise AssertionError("condition was not met in time")
+
+
+@pytest.mark.parametrize("auth_enabled", [False, True], ids=["login off", "login on"])
+def test_permissions_and_approval_survive_disconnect_and_restart(tmp_path, auth_enabled):
+    seen, sent = [], tmp_path / "sent.txt"
+    sent.touch()
+    script = tmp_path / "server.py"
+    script.write_text(SERVER)
+    account = {"username": "admin", "password": "a-long-password-1"}
+    env = {"AUTH_ENABLED": "true", "LOCALHOST_BYPASS": "false"} if auth_enabled else {}
+    provider = HeldProvider(_model(seen))
+    app = LiveApp(provider, mcp=True, env=env)
+    try:
+        if auth_enabled:
+            with httpx.Client(base_url=app.url, timeout=120, trust_env=False) as setup:
+                assert setup.post("/api/auth/setup", json=account).status_code == 200
+
+        with _open_world_client(app, auth_enabled, account) as client:
+            server = client.post("/api/mcp/servers", data={
+                "name": "Outside", "transport": "stdio", "command": sys.executable,
+                "args": json.dumps([str(script), str(sent)])}).json()
+            assert server["connected"], app.log_tail()
+            server_id = server["id"]
+            tools = {row["name"]: row for row in client.get(f"/api/tool-permissions/{server_id}").json()["tools"]}
+            assert client.put("/api/tool-permissions", json={
+                "tool": tools["read_shelf"]["tool"], "seen": tools["read_shelf"]["seen"],
+                "answer": "allowed", "effect": "read", "places": ["chats"]}).status_code == 200
+            assert client.put("/api/tool-permissions", json={
+                "tool": tools["greet"]["tool"], "seen": tools["greet"]["seen"],
+                "answer": "ask"}).status_code == 200
+
+            greet = f"Use Outside greet: CALL {tools['greet']['tool']} {{\"to\": \"Eve\"}}"
+            held = _chat_turn(client, greet)
+            assert held.card["action"]["tool"] == tools["greet"]["tool"]
+            assert held.card["allowed_scopes"] == ["single_action"]
+            assert sent.read_text().splitlines() == []
+            approval_id = held.card["approval_id"]
+            session_id = held.session
+
+        # Fresh client simulates disconnect + return before approval.
+        with _open_world_client(app, auth_enabled, account) as returned:
+            _chat_turn(returned, "", session=session_id,
+                       tool_approval_id=approval_id, tool_approval_decision="approve")
+            assert sent.read_text().splitlines() == ["greet Eve"]
+
+        # Full server process restart verifies durable DB-backed permissions.
+        app.stop()
+        app.start()
+
+        with _open_world_client(app, auth_enabled, account) as restarted:
+            after = {row["name"]: row for row in restarted.get(f"/api/tool-permissions/{server_id}").json()["tools"]}
+            assert after["read_shelf"]["state"] == "allowed"
+            assert after["greet"]["state"] == "ask"
+
+            read = f"Use Outside read_shelf: CALL {after['read_shelf']['tool']} {{}}"
+            read_turn = _chat_turn(restarted, read)
+            assert read_turn.card is None and read_turn.waiting == []
+            assert sent.read_text().splitlines() == ["greet Eve", "read_shelf"]
+
+            greet_again = f"Use Outside greet: CALL {after['greet']['tool']} {{\"to\": \"Bob\"}}"
+            ask_turn = _chat_turn(restarted, greet_again)
+            assert ask_turn.card["action"]["tool"] == after["greet"]["tool"]
+            assert sent.read_text().splitlines() == ["greet Eve", "read_shelf"]
+
+            assert restarted.put("/api/tool-permissions", json={"tool": after["read_shelf"]["tool"]}).status_code == 200
+            undecided_turn = _chat_turn(restarted, read)
+            assert undecided_turn.card is None and undecided_turn.waiting == [["read_shelf"]]
+            assert sent.read_text().splitlines() == ["greet Eve", "read_shelf"]
+    finally:
+        app.close()
+        provider.close()
+
+
+def test_scheduled_task_external_output_waits_and_runs_once_after_approval(tmp_path):
+    sent = tmp_path / "sent.txt"
+    sent.touch()
+    script = tmp_path / "delivery_server.py"
+    script.write_text(DELIVERY_SERVER)
+    provider = HeldProvider()
+    app = LiveApp(provider, mcp=True)
+    try:
+        with app.client() as client:
+            server = client.post("/api/mcp/servers", data={
+                "name": "Delivery", "transport": "stdio", "command": sys.executable,
+                "args": json.dumps([str(script), str(sent)])}).json()
+            assert server["connected"], app.log_tail()
+            tools = {row["name"]: row for row in client.get(f"/api/tool-permissions/{server['id']}").json()["tools"]}
+            deliver = tools["deliver_note"]
+
+            made = client.post("/api/tasks", json={
+                "name": "Daily", "prompt": "write the note", "schedule": "daily", "scheduled_time": "03:00",
+                "model": "fake", "endpoint_url": f"{provider.url}/v1/chat/completions",
+                "output_target": deliver["tool"]})
+            assert made.status_code == 200, made.text
+            task_id = made.json().get("id") or made.json()["task"]["id"]
+            assert client.post(f"/api/tasks/{task_id}/run").status_code == 200
+
+            [action] = _wait_until(lambda: client.get("/api/held-actions").json()["actions"])
+            assert action["tool"] == deliver["tool"] and action["title"] == "Daily"
+            assert sent.read_text().splitlines() == []
+
+            # Undecided tool cannot be executed even by approval until a person decides.
+            assert client.post(f"/api/held-actions/{action['id']}/approve").status_code == 403
+            assert sent.read_text().splitlines() == []
+
+            assert client.put("/api/tool-permissions", json={
+                "tool": deliver["tool"], "seen": deliver["seen"], "answer": "ask", "effect": "change"}).status_code == 200
+
+            approved = client.post(f"/api/held-actions/{action['id']}/approve")
+            assert approved.status_code == 200, approved.text
+            assert approved.json()["success"] is True and approved.json()["status"] == "done"
+            assert sent.read_text().splitlines() == ["deliver_note [Task] Daily"]
+            assert client.get("/api/held-actions").json()["actions"] == []
+
+            # Re-approving the handled action must not execute the external tool twice.
+            duplicate = client.post(f"/api/held-actions/{action['id']}/approve")
+            assert duplicate.status_code == 400
+            assert sent.read_text().splitlines() == ["deliver_note [Task] Daily"]
+    finally:
+        app.close()
+        provider.close()

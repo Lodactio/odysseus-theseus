@@ -156,7 +156,7 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 ## 2026-12-25 — All mail code behind one interface
 
 - Step 8, the last that removes a second copy of the mail code: `mail_direct_access` in `scripts/check_rules.py` is at zero and strict, `mcp_servers/email_server.py` holds only tool descriptions and text, and the test mailbox stands in for a provider behind the interface.
-- An indirect route closed on the way: through `app_api` an agent could change mail accounts and write away replies, which are sent without approval. Only a person can now. Still open: an agent that has a shell on the machine can run `scripts/odysseus-mail send`, and it can set where reminders go by ntfy or webhook.
+- An indirect route closed on the way: through `app_api` an agent could change mail accounts and write away replies, which are sent without approval. Only a person can now. Still open: an agent that has a shell on the machine can run `scripts/odysseus-mail send`. (Changing where reminders go by ntfy or webhook now requires explicit approval; see #177 above and the later entries below.)
 - A real provider is still to be tried ([#178](https://github.com/Lodactio/odysseus-theseus/issues/178)). `scripts/odysseus-mail-check` does most of it with messages that you send to yourself; the issue lists the rest.
 
 ## 2026-12-25 — First worker process
@@ -206,3 +206,10 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 - Step 2: a person decides on the server's page in Settings > Integrations, or over the same routes. A chat says which tool it could not use and leads there. Tools that were switched off count as denied. A local server added or reconnected in Settings no longer stops when that request ends.
 - Step 3: `scripts/odysseus-tool-permissions` decides from a terminal after an administrator signs in there. It shows a change first and refuses denied and high-impact tools. Tools in the older settings are shown as suggestions.
 - Open: reviewed lists for known services, and permissions for `api_call`. A real sign-in with two accounts and a real provider were not tried.
+
+## 2026-12-27 to 2026-12-29 — Campaign #278 authority hardening and `dev` syncs (branch `dev-external-tool-permissions`, not yet promoted to `dev`)
+
+- Slice 5 ([#222](https://github.com/Lodactio/odysseus-theseus/issues/222), merge `ff12d98a`): routes that widen an agent's rights (settings, skills, email writing style and accounts, calendar, contacts, notes sharing, MCP servers, model endpoints, backups, vault, webhooks, personal directories, API tokens and task routes) require `person_only`, and `SettingsAuthorityMiddleware` (`core/settings_authority.py`) refuses settings writes from internal tool requests unless a server step confirms them. Default-changing scheduled `cookbook_serve` tasks require explicit approval.
+- PR [#294](https://github.com/Lodactio/odysseus-theseus/pull/294) (merge `baecb609`): `PATCH /api/assistant/settings` resolves the proven local operator owner under `AUTH_ENABLED=false` and `LOCALHOST_BYPASS=true` while continuing to refuse internal tool requests (`403`).
+- `dev` syncs: `34b7c8fe` (syncing `b2f40741`, including PR #296 / #284 and PR #292) and `4c62bae8` (syncing `46dd6a37`, PR #302 fixing the `anyio` 4.17.0 cancellation regression tracked in #301).
+- Promotion of campaign [#278](https://github.com/Lodactio/odysseus-theseus/issues/278) into `dev` remains a separate owner gate.

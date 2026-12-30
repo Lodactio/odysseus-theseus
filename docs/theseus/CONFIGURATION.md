@@ -146,7 +146,7 @@ You decide in **Settings > Integrations**: open the server. Its tools are listed
 - **Run it yourself once** calls a tool with inputs that you type, also one that agents cannot use yet. It gives agents nothing, and they do not see the result. A tool that you denied runs for you only after you undo that.
 - The same can be done by a signed-in administrator over HTTP (`GET /api/tool-permissions/{server_id}`, `PUT /api/tool-permissions`, `PUT /api/tool-permissions/many`, `POST /api/tool-permissions/run`). API tokens, agents and tasks are refused.
 
-> With login turned off (`AUTH_ENABLED=false`), whoever opened Theseus with a sign-in link is the administrator. Other programs on that machine cannot decide.
+> With login turned off (`AUTH_ENABLED=false`) or `LOCALHOST_BYPASS=true`, whoever opened Theseus with a sign-in link is the administrator. Other programs on that machine cannot decide.
 
 A permission belongs to the person who gave it. It names the tool and says what it does (reads or changes), and can be limited to:
 
