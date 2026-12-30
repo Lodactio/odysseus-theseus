@@ -158,43 +158,114 @@ class TestConcurrentReaders:
         app_module.app.state._token_cache_dirty = True
         app_module._refresh_token_cache()
 
+        total_rounds = 50
+        reader_count = 4
+        stall_timeout = 10.0
+        join_timeout = 5.0
         stop = threading.Event()
-        results = {"empty": 0, "ok": 0}
+        readers_ready = threading.Barrier(reader_count + 2)
+        progress = threading.Condition()
+        completed_rounds = 0
+        churn_done = False
+        churn_error = None
+        reader_counts = [{"empty": 0, "ok": 0} for _ in range(reader_count)]
+        reader_errors = [None] * reader_count
 
-        def reader():
-            while not stop.is_set():
-                if len(app_module._token_cache) == 0:
-                    results["empty"] += 1
-                else:
-                    results["ok"] += 1
+        def reader(idx):
+            local_empty = 0
+            local_ok = 0
+            try:
+                readers_ready.wait(timeout=stall_timeout)
+                while not stop.is_set() or (local_empty + local_ok == 0):
+                    if len(app_module._token_cache) == 0:
+                        local_empty += 1
+                    else:
+                        local_ok += 1
+                    time.sleep(0)
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                reader_errors[idx] = exc
+                readers_ready.abort()
+            finally:
+                reader_counts[idx]["empty"] = local_empty
+                reader_counts[idx]["ok"] = local_ok
 
         def churner():
-            for i in range(50):
-                _seed(app_module, [
-                    _row("ody_keep", "t1", "h1", "admin", "chat"),
-                    _row("ody_new_%d" % i, "t%d" % (i + 10), "h%d" % (i + 10), "admin", "chat"),
-                ])
-                app_module._refresh_token_cache()
-                _seed(app_module, [_row("ody_keep", "t1", "h1", "admin", "chat")])
-                app_module._refresh_token_cache()
+            nonlocal completed_rounds, churn_done, churn_error
+            try:
+                readers_ready.wait(timeout=stall_timeout)
+                for i in range(total_rounds):
+                    if stop.is_set():
+                        break
+                    _seed(app_module, [
+                        _row("ody_keep", "t1", "h1", "admin", "chat"),
+                        _row("ody_new_%d" % i, "t%d" % (i + 10), "h%d" % (i + 10), "admin", "chat"),
+                    ])
+                    app_module._refresh_token_cache()
+                    time.sleep(0)
+                    _seed(app_module, [_row("ody_keep", "t1", "h1", "admin", "chat")])
+                    app_module._refresh_token_cache()
+                    with progress:
+                        completed_rounds += 1
+                        progress.notify_all()
+                    time.sleep(0)
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                churn_error = exc
+                readers_ready.abort()
+            finally:
+                with progress:
+                    churn_done = True
+                    progress.notify_all()
 
-        readers = [threading.Thread(target=reader, daemon=True) for _ in range(4)]
+        readers = [
+            threading.Thread(target=reader, args=(i,), daemon=True)
+            for i in range(reader_count)
+        ]
+        churn = threading.Thread(target=churner, daemon=True)
         for t in readers:
             t.start()
-
-        churn = threading.Thread(target=churner)
         churn.start()
 
-        churn.join(timeout=10)
-        stop.set()
-        for t in readers:
-            t.join(timeout=2)
+        stalled = False
+        try:
+            readers_ready.wait(timeout=stall_timeout)
+            with progress:
+                while not churn_done:
+                    prev_rounds = completed_rounds
+                    # Bound only a stalled writer (no round progress), not total elapsed time.
+                    made_progress = progress.wait_for(
+                        lambda: churn_done or completed_rounds > prev_rounds,
+                        timeout=stall_timeout,
+                    )
+                    if not made_progress:
+                        stalled = True
+                        break
+        finally:
+            stop.set()
+            readers_ready.abort()
+            churn.join(timeout=join_timeout)
+            for t in readers:
+                t.join(timeout=join_timeout)
 
-        assert results["empty"] == 0, (
-            "Readers saw empty cache %d times during churn (ok=%d)"
-            % (results["empty"], results["ok"])
+        empty_reads = sum(c["empty"] for c in reader_counts)
+        ok_reads = sum(c["ok"] for c in reader_counts)
+
+        assert churn_error is None, "Churner failed: %r" % (churn_error,)
+        assert all(err is None for err in reader_errors), (
+            "Reader failed: %r" % (reader_errors,)
         )
-        assert results["ok"] > 0
+        assert not stalled and not churn.is_alive(), (
+            "Churner stalled at %d/%d rounds (empty=%d, ok=%d)"
+            % (completed_rounds, total_rounds, empty_reads, ok_reads)
+        )
+        assert completed_rounds == total_rounds, (
+            "Expected %d churn rounds, completed %d" % (total_rounds, completed_rounds)
+        )
+        assert all(not t.is_alive() for t in readers), "Reader thread failed to stop"
+        assert empty_reads == 0, (
+            "Readers saw empty cache %d times during churn (ok=%d)"
+            % (empty_reads, ok_reads)
+        )
+        assert ok_reads > 0
         assert "ody_keep" in app_module._token_cache
         assert len(app_module._token_cache) == 1
 
