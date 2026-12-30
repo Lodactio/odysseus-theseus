@@ -183,9 +183,11 @@ class ResearchNavigator:
     async def search(self, query: str, *, count: int = _DEFAULT_SEARCH_COUNT) -> list[dict[str, Any]]:
         """Run a provider-chain web search and return structured results."""
         self.failed_searches.pop(query, None)
+        self.last_submitted_queries.pop(query, None)
         try:
             from src.search.providers import _get_search_settings, collect_search_failures
             from src.search.core import _build_provider_chain, _call_provider
+            from services.search.query import adapt_query_for_provider
 
             settings = _get_search_settings()
             provider = self.search_provider or (settings.get("research_search_provider") or "").strip()
@@ -201,13 +203,14 @@ class ResearchNavigator:
             failures: list[str] = []
             for prov in chain:
                 try:
+                    adapted = adapt_query_for_provider(query, provider=prov)
+                    self.last_submitted_queries[query] = str(adapted["submitted_query"])
                     with collect_search_failures() as provider_failures:
                         try:
                             results = await asyncio.to_thread(_call_provider, prov, query, count)
                         finally:
                             failures.extend(provider_failures)
                     if results:
-                        self.last_submitted_queries[query] = query
                         if prov not in self.providers_used:
                             self.providers_used.append(prov)
                         return results

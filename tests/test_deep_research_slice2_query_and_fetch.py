@@ -209,3 +209,58 @@ def test_retryable_failure_trace_omits_retryable_key_and_no_double_browser_read(
     with patch("src.settings.get_setting", return_value=True):
         assert asyncio.run(r._fetch_and_extract("https://one.invalid", "q", "One", prefer_browser=True)) is None
     assert browser_calls == 1
+
+
+def test_submitted_query_recorded_when_adapted_and_outcome_updated_after_browser_fallback():
+    class _SearchNav(ResearchNavigator):
+        async def search(self, query, *, count=10):
+            self.last_submitted_queries[query] = "adapted query site:vendor.invalid"
+            self.providers_used = ["searxng"]
+            return [{"url": "https://vendor.invalid", "title": "Vendor"}]
+
+    r = dr.DeepResearcher.__new__(dr.DeepResearcher)
+    r.navigator = _SearchNav()
+    r.providers_used = []
+    r.navigation_trace = []
+    r.unavailable = {}
+    r.search_provider_override = None
+    r.session_id = "s1"
+
+    hits = asyncio.run(r._search("  adapted   query  site:vendor.invalid  "))
+    assert len(hits) == 1
+    assert r.navigation_trace[-1]["submitted_query"] == "adapted query site:vendor.invalid"
+
+    # Outcome transitions cleanly after fetch fails and browser fallback succeeds.
+    class _RecoverNav(ResearchNavigator):
+        async def fetch(self, url, *, timeout=10, max_bytes=None):
+            return ResearchPage(url=url, success=False, error="HTTP 403")
+
+        async def browser_read(self, url, *, timeout=45):
+            return ResearchPage(url=url, title="Recovered", content="Real content about northern island.", success=True, retrieval="browser")
+
+    r2 = dr.DeepResearcher.__new__(dr.DeepResearcher)
+    r2.max_content_chars = 15000
+    r2.extraction_timeout = 30
+    r2.search_provider_override = None
+    r2.navigator = _RecoverNav()
+    r2.urls_fetched = set()
+    r2.analyzed_urls = [{"url": "https://one.invalid", "title": "One"}]
+    r2.navigation_trace = []
+    r2.unavailable = {}
+    r2._progress = None
+    r2.simple_research_mode = True
+
+    # topic_mismatch updates outcome instead of leaving stale fetch_error
+    with patch("src.settings.get_setting", return_value=True):
+        assert asyncio.run(r2._fetch_and_extract("https://one.invalid", "quantum optics laser", "One")) is None
+    assert r2.analyzed_urls[0]["outcome"] == "topic_mismatch"
+
+    # extraction_error updates outcome instead of leaving stale fetch_error
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("llm down")
+
+    r2._llm = _boom
+    r2.analyzed_urls = [{"url": "https://one.invalid", "title": "One"}]
+    with patch("src.settings.get_setting", return_value=True):
+        assert asyncio.run(r2._fetch_and_extract("https://one.invalid", "northern island", "One")) is None
+    assert r2.analyzed_urls[0]["outcome"] == "extraction_error"

@@ -1537,6 +1537,7 @@ class DeepResearcher:
         if (getattr(self, "simple_research_mode", False)
                 and not self._topic_relevant(question, page_topic_text)):
             logger.info("Skipping topically unrelated research page %s", url)
+            self._mark_analyzed_url(url, outcome="topic_mismatch")
             self._record_navigation(
                 "browser_read" if page.retrieval == "browser" else requested_tool,
                 url=url,
@@ -1570,6 +1571,7 @@ class DeepResearcher:
                 )
             except Exception as e:
                 logger.warning(f"LLM extraction failed for {url}: {e}")
+                self._mark_analyzed_url(url, outcome="extraction_error")
                 self._record_navigation(
                     "browser_read" if page.retrieval == "browser" else requested_tool,
                     url=url,
@@ -1652,6 +1654,7 @@ class DeepResearcher:
             )
             self._mark_analyzed_url(
                 url,
+                retrieval="browser" if page.retrieval == "browser" else "",
                 outcome="ok",
                 source_kind=assessment.kind,
                 source_score=assessment.score,
