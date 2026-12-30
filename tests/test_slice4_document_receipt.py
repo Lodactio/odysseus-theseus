@@ -127,6 +127,7 @@ def test_native_document_call_through_agent_uses_the_matching_receipt(job_databa
     from tests.helpers.model_server import ModelServer, openai_answer
 
     monkeypatch.setattr(database, "SessionLocal", job_database)
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
     monkeypatch.setenv("AUTH_ENABLED", "true")
     manager = SimpleNamespace(
         is_configured=True, auth_path=str(tmp_path / "auth.json"),

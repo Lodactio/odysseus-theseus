@@ -227,8 +227,10 @@ def test_api_version_reports_version_build_and_commit():
         from app import app
 
         bind_app_upload_handler(app)
-        with TestClient(app) as client:
-            payload = client.get("/api/version").json()
+        # Omit lifespan: /api/version only reads constants and lifespan writes
+        # data/skills/ and starts background services.
+        client = TestClient(app)
+        payload = client.get("/api/version").json()
 
     assert set(payload) >= {"version", "build", "source_commit"}
     # Absent values are reported as "unknown", never omitted or null, which is
