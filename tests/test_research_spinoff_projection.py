@@ -384,6 +384,80 @@ def test_webhook_sync_chat_preserves_spinoff_metadata_and_frames_untrusted(monke
     assert '&lt;Server Injected source="system"&gt;' in wire[0]["content"]
 
 
+def test_setup_webhook_routes_returns_isolated_routers(monkeypatch):
+    import asyncio
+    import importlib
+    import sys
+    import types
+    import src.llm_core as llm_core_mod
+
+    if "python_multipart" not in sys.modules:
+        pm = types.ModuleType("python_multipart")
+        pm.__version__ = "0.0.13"
+        monkeypatch.setitem(sys.modules, "python_multipart", pm)
+
+    webhook_routes = importlib.import_module("routes.webhook.webhook_routes")
+
+    async def fake_llm_call_async(url, model, messages, headers=None, timeout=None):
+        return f"model={model}"
+
+    monkeypatch.setattr(llm_core_mod, "llm_call_async", fake_llm_call_async)
+
+    class FakeMgr:
+        def __init__(self, sess):
+            self.sess = sess
+
+        def get_session(self, sid):
+            return self.sess if sid == self.sess.id else None
+
+        def save_sessions(self):
+            pass
+
+    class FakeWebhookMgr:
+        def fire_and_forget(self, event, payload, owner=None):
+            pass
+
+    sess_a = _spinoff_session(source_id="rp-a")
+    sess_a.id = "sess-a"
+    sess_a.owner = "alice"
+    sess_a.model = "model-a"
+    sess_b = _spinoff_session(source_id="rp-b")
+    sess_b.id = "sess-b"
+    sess_b.owner = "alice"
+    sess_b.model = "model-b"
+
+    router_a = webhook_routes.setup_webhook_routes(
+        FakeWebhookMgr(), auth_manager=None, session_manager=FakeMgr(sess_a)
+    )
+    router_b = webhook_routes.setup_webhook_routes(
+        FakeWebhookMgr(), auth_manager=None, session_manager=FakeMgr(sess_b)
+    )
+    assert router_a is not router_b
+
+    endpoint_a = next(route.endpoint for route in router_a.routes if route.path == "/api/v1/chat")
+    endpoint_b = next(route.endpoint for route in router_b.routes if route.path == "/api/v1/chat")
+    assert endpoint_a is not endpoint_b
+
+    req = types.SimpleNamespace(
+        state=types.SimpleNamespace(
+            api_token=True,
+            api_token_scopes=["chat"],
+            api_token_owner="alice",
+        )
+    )
+    body_b = types.SimpleNamespace(
+        message="ping",
+        session="sess-b",
+        model=None,
+        api_key=None,
+        base_url=None,
+        provider=None,
+    )
+    resp_b = asyncio.run(endpoint_b(req, body_b))
+    assert resp_b["model"] == "model-b"
+    assert resp_b["session_id"] == "sess-b"
+
+
 def test_context_builder_recognizes_research_report_source():
     from src.context.builder import _SOURCE_NAMES, _source_name
     from src.prompt_security import RESEARCH_SPINOFF_SOURCE

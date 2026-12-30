@@ -19,8 +19,6 @@ from src.webhook_manager import WebhookManager, validate_webhook_url, validate_e
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api", tags=["webhooks"])
-
 # Input limits
 MAX_NAME_LEN = 100
 MAX_URL_LEN = 2048
@@ -76,6 +74,7 @@ def setup_webhook_routes(
     session_manager=None,
     api_key_manager=None,
 ) -> APIRouter:
+    router = APIRouter(prefix="/api", tags=["webhooks"])
 
     @router.get("/webhooks")
     def list_webhooks(request: Request):
