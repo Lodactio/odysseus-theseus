@@ -331,3 +331,106 @@ def test_status_endpoint_excludes_explicit_null_owner_created_under_configured_a
     r2 = client.get("/api/jobs/status")
     assert r2.status_code == 200
     assert r2.json()["active_jobs"] == 1
+
+
+def _non_sqlite_dialect_store(sqlite_store: JobStore) -> JobStore:
+    """Wrap a real SQLite JobStore so active_count takes its non-SQLite branch."""
+    class _FakeDialect:
+        name = "postgresql"
+
+    class _FakeBind:
+        dialect = _FakeDialect()
+
+    class _ProxySession:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def get_bind(self):
+            return _FakeBind()
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    return JobStore(session_factory=lambda: _ProxySession(sqlite_store._factory()))
+
+
+def test_active_count_auth_disabled_null_owner_created_and_fail_closed_variants(tmp_path, monkeypatch):
+    import core.auth as auth_module
+    from sqlalchemy import delete
+    from core.database import ExecutionJob
+    from src import group_jobs, tool_approvals
+    from src.execution.job import Placement
+
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    monkeypatch.setattr(tool_approvals, "tool_approval_store", tool_approvals.ToolApprovalStore())
+    store = _sqlite_store(tmp_path)
+    fallback_store = _non_sqlite_dialect_store(store)
+    caller = Caller(user="alice", kind="app")
+    kind = JobKind(name="group_turn_test", version=1, placements=(Placement.LOOP,))
+    past_gen = 1_000.0
+
+    # Real producer shape: group_jobs.start_turn stores explicit {"owner_created": None}.
+    claim = group_jobs.start_turn(store, "alice", None, "turn-auth-off", "digest-1")
+    assert claim is not None
+    loaded = store.load(claim.job_id)
+    assert loaded is not None
+    assert "owner_created" in loaded.input.options and loaded.input.options["owner_created"] is None
+    assert loaded.owner_is_current() is True
+    assert store.get(loaded.id, caller) is not None
+    assert store.active_count(caller, None) == 1
+    assert fallback_store.active_count(caller, None) == 1
+    # A non-None float generation still rejects explicit JSON null even with AUTH_ENABLED=false.
+    assert store.active_count(caller, past_gen) == 0
+    assert fallback_store.active_count(caller, past_gen) == 0
+
+    client = TestClient(_app_with_user("alice", job_store=store))
+    status = client.get("/api/jobs/status")
+    assert status.status_code == 200
+    assert status.json()["active_jobs"] == 1
+
+    # With AUTH_ENABLED=true and a real configured AuthManager, the exact same
+    # explicit {"owner_created": null} job fails closed for both alice_gen and None.
+    manager = auth_module.AuthManager(str(tmp_path / "auth.json"))
+    assert manager.create_user("alice", "alice-password-1")
+    assert manager.is_configured is True
+    monkeypatch.setattr(auth_module, "_DEFAULT_AUTH_MANAGER", manager)
+    alice_gen = manager.get_user_created_stamp("alice")
+    assert isinstance(alice_gen, float)
+
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    assert store.active_count(caller, alice_gen) == 0
+    assert store.active_count(caller, None) == 0
+    assert fallback_store.active_count(caller, alice_gen) == 0
+    assert fallback_store.active_count(caller, None) == 0
+
+    # Even with AUTH_ENABLED=false, malformed values and float-stamped jobs return 0
+    # for caller owner_created=None on both SQLite and the non-SQLite fallback.
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    rejected_values = [
+        ("non_numeric_string", "not-a-float"),
+        ("numeric_string", "1.0"),
+        ("bool_true", True),
+        ("bool_false", False),
+        ("array", []),
+        ("object", {}),
+        ("nan", float("nan")),
+        ("pos_inf", float("inf")),
+        ("neg_inf", float("-inf")),
+        ("float_stamp", past_gen),
+    ]
+    for name, bad_value in rejected_values:
+        with store._transaction() as db:
+            db.execute(delete(ExecutionJob))
+        job, _ = store.start(kind, caller, JobInput(objective="x"))
+        with store._transaction() as db:
+            row = db.get(ExecutionJob, job.id)
+            row.input = {"objective": "x", "options": {"owner_created": bad_value}}
+        assert store.active_count(caller, None) == 0, f"sqlite:{name}"
+        assert fallback_store.active_count(caller, None) == 0, f"fallback:{name}"
+
+    # Unstamped jobs (missing owner_created key) continue to count on both paths.
+    with store._transaction() as db:
+        db.execute(delete(ExecutionJob))
+    store.start(kind, caller, JobInput(objective="unstamped"))
+    assert store.active_count(caller, None) == 1
+    assert fallback_store.active_count(caller, None) == 1
