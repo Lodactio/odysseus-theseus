@@ -364,15 +364,20 @@ def test_model_request_includes_generic_host_network_runtime_context(monkeypatch
     snapshot = next(event for event in _events(chunks) if event.get("type") == "model_request_snapshot")
     visible_text = "\n".join(str(message.get("content", "")) for message in snapshot["messages"])
 
-    assert "backend runtime context" in visible_text
+    runtime = next(
+        message for message in snapshot["messages"]
+        if (message.get("metadata") or {}).get("source") == "backend runtime context"
+    )
+    assert runtime["role"] == "server_context"
+    assert runtime["metadata"]["tool_gate_untrusted"] is False
     assert "containerized=true" in visible_text
     assert "container_engine=docker" in visible_text
     assert "container_network_mode=host" in visible_text
     assert "host_access=true" in visible_text
     assert "available_commands=ip, ss, arp, nmap, ssh, git, docker" in visible_text
     assert "backend_capabilities=network, lan-scan, ssh, git, docker" in visible_text
-    assert "For local/LAN/network diagnostics, use available shell tools" in visible_text
-    assert "Do not hand the user a command list to run themselves" in visible_text
+    assert "For local/LAN/network diagnostics, use available shell tools" not in visible_text
+    assert "Do not hand the user a command list to run themselves" not in visible_text
 
 
 def test_model_request_includes_tui_client_runtime_context(monkeypatch):
@@ -699,7 +704,7 @@ def test_active_client_skill_lands_in_untrusted_prompt_message(monkeypatch):
         message
         for message in messages
         if (message.get("metadata") or {}).get("trusted") is False
-        and "Source: skills" in str(message.get("content") or "")
+        and (message.get("metadata") or {}).get("instructional_authority") == "scoped_skill_procedure"
     ]
     assert skill_messages
     skill_text = skill_messages[0]["content"]
@@ -1269,7 +1274,7 @@ def test_workspace_agents_md_lands_in_untrusted_prompt_message(tmp_path, monkeyp
     agents_messages = [
         message
         for message in messages
-        if message.get("role") == "user"
+        if message.get("role") == "server_context"
         and (message.get("metadata") or {}).get("trusted") is False
         and "Source: AGENTS.md" in str(message.get("content") or "")
     ]

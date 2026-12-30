@@ -43,7 +43,9 @@ def test_failed_url_prefetch_keeps_diagnostics_out_of_model_context(monkeypatch)
         if (message.get("metadata") or {}).get("source")
         == "web page fetch failure"
     )
-    assert failure["metadata"]["trusted"] is False
+    assert failure["role"] == "server_context"
+    assert failure["metadata"]["provenance_origin"] == "server"
+    assert failure["metadata"]["tool_gate_untrusted"] is False
     assert "was not read: the page was unavailable" in failure["content"]
     assert "connection refused" not in failure["content"]
     assert "attacker supplied detail" not in failure["content"]

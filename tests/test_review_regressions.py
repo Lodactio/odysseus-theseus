@@ -1356,7 +1356,7 @@ async def test_email_mcp_dispatch_includes_hidden_owner(monkeypatch):
     from src.tool_execution import execute_tool_block
 
     class FakeMcp(_FakeMcpManager):
-        async def call_tool(self, name, args):
+        async def call_tool(self, name, args, *, call=None):
             self.calls.append((name, args))
             return {"output": "called", "exit_code": 0}
 

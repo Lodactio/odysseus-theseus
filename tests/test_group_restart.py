@@ -624,8 +624,8 @@ def test_active_duplicate_reattaches_without_dispatching_twice(job_database, mon
     attached = threading.Event()
     calls = []
 
-    def start(*args):
-        result = start_turn(*args)
+    def start(*args, **kwargs):
+        result = start_turn(*args, **kwargs)
         if result is None:
             attached.set()
         return result
@@ -773,6 +773,10 @@ def test_real_app_kill_replays_completion_and_never_reissues_interrupted_request
                 assert "participant_completed" in completed.text, completed.text
                 before = client.get(f"{BASE}/completed-once/resume").json()
                 pending = payload("hold-once")
+                # Give the real chat route an actionable request. The turn ID
+                # still carries the marker used by the held provider, while a
+                # bare marker is correctly handled by the low-signal fast path.
+                pending["message"] = "Read hold-once.txt and tell me what it contains."
                 with client.stream("POST", BASE, json=pending) as stream:
                     assert stream.status_code == 200
                     assert received.wait(30), app.log_tail()

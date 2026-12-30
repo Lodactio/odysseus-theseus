@@ -67,7 +67,8 @@ async def test_generate_email_summary_uses_shared_llm_adapter(monkeypatch):
     assert calls["kwargs"]["timeout"] == 180
     assert calls["kwargs"]["workload"] == "foreground"
     assert calls["messages"][0]["role"] == "system"
-    assert calls["messages"][1]["role"] == "user"
+    assert calls["messages"][1]["role"] == "server_task"
+    assert calls["messages"][1]["metadata"]["request_kind"] == "auxiliary"
 
 
 @pytest.mark.asyncio

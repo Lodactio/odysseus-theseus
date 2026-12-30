@@ -941,8 +941,7 @@ function _applyGroupEvent(ev, bubbles, box, { allowParentPersist = true, turnId 
   } else if (ev.event === 'approval_required') {
     if (ev.approval_id && _hasApprovalCard(box, ev.approval_id)) return;
     const wrap = _ensureParticipantBubble(ev.participant_id, bubbles, box, bubbleTurnId);
-    const bodyEl = wrap?.querySelector('.body');
-    if (bodyEl) {
+    if (wrap) {
       const aprDiv = document.createElement('div');
       aprDiv.className = 'agent-tool-approval';
       if (ev.approval_id) aprDiv.dataset.approvalId = String(ev.approval_id);
@@ -951,6 +950,13 @@ function _applyGroupEvent(ev, bubbles, box, { allowParentPersist = true, turnId 
       labelEl.style.cssText = 'font-style:italic;';
       labelEl.textContent = `[Approval required] ${ev.tool || 'tool'}${ev.reason ? ` — ${ev.reason}` : ''}`;
       aprDiv.appendChild(labelEl);
+      if (ev.content) {
+        const contentEl = document.createElement('div');
+        contentEl.className = 'ask-user-option-desc';
+        contentEl.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;margin-top:4px;';
+        contentEl.textContent = String(ev.content);
+        aprDiv.appendChild(contentEl);
+      }
       if (ev.approval_id && ev.session_id) {
         const actionsEl = document.createElement('div');
         actionsEl.style.cssText = 'display:flex;gap:8px;margin-top:6px;';
@@ -1030,8 +1036,14 @@ function _applyGroupEvent(ev, bubbles, box, { allowParentPersist = true, turnId 
         aprDiv.appendChild(actionsEl);
         aprDiv.appendChild(statusEl);
       }
-      bodyEl.appendChild(aprDiv);
+      // Beside the message, because the finished answer replaces its body.
+      wrap.appendChild(aprDiv);
       uiModule.scrollHistory();
+    }
+  } else if (ev.event === 'tools_undecided') {
+    const chatBox = document.getElementById('chat-history');
+    if (chatBox) {
+      import('./settings/integrations/undecidedNotice.js').then((m) => m.showUndecidedNotice(chatBox, ev));
     }
   } else if (ev.event === 'generated_image' && ev.url) {
     const json = ev;

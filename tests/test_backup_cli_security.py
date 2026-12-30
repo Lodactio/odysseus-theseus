@@ -164,3 +164,20 @@ def test_restore_extracts_regular_files_without_extractall(tmp_path, monkeypatch
     assert (repo / "data" / "nested" / "new.txt").read_text(encoding="utf-8") == "new"
     assert not (repo / "data" / "old.txt").exists()
     assert list(repo.glob("data.before-restore-*"))
+
+
+def test_a_backup_and_a_restore_leave_out_the_local_sign_in_key(tmp_path, monkeypatch):
+    backup = _load_backup_cli()
+    _patch_repo(backup, monkeypatch, tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "local_access_key").write_text("secret")
+    (tmp_path / "data" / "settings.json").write_text("{}")
+    out = tmp_path / "out.tar.gz"
+    backup.cmd_snapshot(SimpleNamespace(out=str(out), include_research=False, include_attachments=False, pretty=False))
+    with tarfile.open(out) as tar:
+        assert tar.getnames() == ["data/settings.json"]
+    with tarfile.open(out, "w:gz") as tar:  # made by hand, with the key
+        tar.add(tmp_path / "data", arcname="data")
+    backup.cmd_restore(_restore_args(out))
+    assert (tmp_path / "data" / "settings.json").exists()
+    assert not list(tmp_path.glob("data*/local_access_key"))

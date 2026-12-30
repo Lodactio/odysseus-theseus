@@ -7,7 +7,7 @@ import urllib.parse
 import html
 import secrets
 from pathlib import Path
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse, HTMLResponse
 import logging
 import httpx
@@ -15,9 +15,12 @@ import httpx
 from core.database import McpServer, SessionLocal
 from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN, require_admin
 from core.platform_compat import safe_chmod
+from src.agent_runtime.authority import is_internal_tool_request, person_only
+from src.auth_helpers import effective_user
 from src.constants import DATA_DIR, MCP_OAUTH_DIR
 from src.mcp_manager import McpManager
 from src.path_confinement import confine
+from src.tool_permissions import denied_tools
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +149,9 @@ def setup_mcp_routes(mcp_manager: McpManager):
         db = SessionLocal()
         try:
             servers = db.query(McpServer).all()
+            from src.auth_helpers import effective_user
+            from src.tool_permissions import undecided
+            waiting = undecided(effective_user(request) or "", mcp_manager)
             result = []
             for srv in servers:
                 status = mcp_manager.get_server_status(srv.id)
@@ -168,6 +174,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
                     "tool_count": total_tools,
                     "disabled_tool_count": len(disabled_list),
                     "enabled_tool_count": max(0, total_tools - len(disabled_list)),
+                    "undecided_tool_count": len(waiting.get(srv.id, ())),
                     "error": status.get("error"),
                     "auth_url": status.get("auth_url"),
                     "has_oauth": oauth_cfg is not None,
@@ -177,7 +184,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
         finally:
             db.close()
 
-    @router.post("/servers")
+    @router.post("/servers", dependencies=[Depends(person_only)])
     async def add_server(
         request: Request,
         name: str = Form(...),
@@ -327,7 +334,14 @@ def setup_mcp_routes(mcp_manager: McpManager):
             if not srv:
                 raise HTTPException(404, "Server not found")
 
+            was_enabled = srv.is_enabled
             await mcp_manager.disconnect_server(server_id)
+
+            # It may have been deleted or switched off meanwhile.
+            db.rollback()
+            srv = db.query(McpServer).filter(McpServer.id == server_id).first()
+            if not srv or (was_enabled and not srv.is_enabled):
+                raise HTTPException(409, "The server was deleted or switched off meanwhile")
 
             args = json.loads(srv.args) if srv.args else []
             env = json.loads(srv.env) if srv.env else {}
@@ -353,7 +367,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
         finally:
             db.close()
 
-    @router.patch("/servers/{server_id}")
+    @router.patch("/servers/{server_id}", dependencies=[Depends(person_only)])
     async def toggle_server(server_id: str, request: Request, is_enabled: str = Form(...)):
         """Enable or disable an MCP server."""
         require_admin(request)
@@ -398,20 +412,29 @@ def setup_mcp_routes(mcp_manager: McpManager):
             if not srv:
                 raise HTTPException(404, "Server not found")
 
-            await mcp_manager.disconnect_server(server_id)
-
             db.delete(srv)
+            from src.tool_permissions import forget_server
+            forget_server(db, server_id)
             db.commit()
+            # Afterwards, so that nothing can connect it again in between.
+            await mcp_manager.disconnect_server(server_id)
             return {"status": "deleted"}
         finally:
             db.close()
+
+    def _shown_to(request: Request, tools: list) -> list:
+        """An agent does not read what a server says about a tool it may not use."""
+        if not is_internal_tool_request(request):
+            return tools
+        denied = denied_tools(effective_user(request) or "", mcp_manager)
+        return [tool for tool in tools if tool["name"] not in denied.get(tool["server_id"], ())]
 
     @router.get("/tools")
     def list_tools(request: Request):
         """List all discovered MCP tools across all connected servers."""
         require_admin(request)
         disabled_map = _load_disabled_map()
-        return mcp_manager.get_all_tools(disabled_map)
+        return _shown_to(request, mcp_manager.get_all_tools(disabled_map))
 
     @router.get("/servers/{server_id}/tools")
     def list_server_tools(server_id: str, request: Request):
@@ -431,9 +454,9 @@ def setup_mcp_routes(mcp_manager: McpManager):
         server_tools = [t for t in all_tools if t["server_id"] == server_id]
         for t in server_tools:
             t["is_disabled"] = t["name"] in disabled_set
-        return server_tools
+        return _shown_to(request, server_tools)
 
-    @router.patch("/servers/{server_id}/tools")
+    @router.patch("/servers/{server_id}/tools", dependencies=[Depends(person_only)])
     async def update_disabled_tools(server_id: str, request: Request):
         """Bulk update disabled tools list for a server.
 
@@ -449,10 +472,12 @@ def setup_mcp_routes(mcp_manager: McpManager):
 
             body = await request.json()
             disabled = body.get("disabled", [])
-            if not isinstance(disabled, list):
+            if not isinstance(disabled, list) or not all(isinstance(name, str) for name in disabled):
                 raise HTTPException(400, "disabled must be a list of tool names")
 
             srv.disabled_tools = json.dumps(disabled) if disabled else None
+            from src.tool_permissions import switched_off
+            switched_off(db, server_id, disabled)
             db.commit()
 
             return {"id": server_id, "disabled_count": len(disabled)}
@@ -543,7 +568,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
             "This authorization round has expired. Press Reconnect in Odysseus and try again.",
         ), status_code=400)
 
-    @router.post("/oauth/exchange/{server_id}")
+    @router.post("/oauth/exchange/{server_id}", dependencies=[Depends(person_only)])
     async def oauth_exchange(server_id: str, request: Request, callback_url: str = Form(...)):
         """Manual code exchange — user pastes the callback URL from their browser."""
         require_admin(request)
@@ -637,6 +662,8 @@ def setup_mcp_routes(mcp_manager: McpManager):
             from core.atomic_io import atomic_write_json
             atomic_write_json(token_file, tokens, indent=2, mode=0o600, reject_symlink=True)
             logger.info("Saved OAuth tokens for server %s", safe_sid)
+            from src.mcp_oauth import DbTokenStorage
+            DbTokenStorage(server_id).note_sign_in()
 
             # Attempt to connect the MCP server now
             args = json.loads(srv.args) if srv.args else []

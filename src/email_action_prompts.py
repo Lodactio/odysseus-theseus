@@ -34,7 +34,11 @@ def translation_messages(*, sender: str, subject: str, body: str, target_languag
             mode="enabled" if auto else "disabled",
             target_language=target_language,
         ),
-    ]), merge_system=True)
+    ]), mode="auxiliary", merge_system=True,
+        auxiliary_task_slots=["email.translate_request"],
+        auxiliary_task_origins={"email.translate_request": {
+            "mode": "user_configuration", "target_language": "user_configuration",
+        }})
 
 
 def style_messages(samples: list[str]):
@@ -42,7 +46,7 @@ def style_messages(samples: list[str]):
     return render_messages(assembler.assemble([
         assembler.slot("email.style"),
         assembler.slot("email.source", email_message="\n\n---EMAIL---\n\n".join(samples)),
-    ]), merge_system=True)
+    ]), mode="auxiliary", merge_system=True)
 
 
 def signature_messages(sender: str, bodies: list[str]):
@@ -51,7 +55,7 @@ def signature_messages(sender: str, bodies: list[str]):
     return render_messages(assembler.assemble([
         assembler.slot("email.signature"),
         assembler.slot("email.source", email_message=f"From: {sender}\n\n{joined}"),
-    ]), merge_system=True)
+    ]), mode="auxiliary", merge_system=True)
 
 
 def urgency_messages(item: dict, rules: str):
@@ -66,4 +70,4 @@ def urgency_messages(item: dict, rules: str):
     ]
     if rules:
         slots.append(assembler.slot("email.urgency_preferences", rules=rules))
-    return render_messages(assembler.assemble(slots), merge_system=True)
+    return render_messages(assembler.assemble(slots), mode="auxiliary", merge_system=True)

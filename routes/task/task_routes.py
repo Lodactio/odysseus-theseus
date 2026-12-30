@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from typing import Optional, Dict, Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from core.database import SessionLocal, ScheduledTask, TaskRun, NotificationLog
@@ -15,6 +15,7 @@ from core.constants import internal_api_base
 from src.request_reading import read_request
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.provider_wait import provider_wait
+from src.agent_runtime.authority import person_only
 from src.auth_helpers import get_current_user, storage_owner_for_request
 from src.constants import DATA_DIR, EMAIL_URGENCY_CACHE_DIR
 from src.endpoint_resolver import resolve_owner_registered_endpoint_url
@@ -63,11 +64,37 @@ _DRAFT_TIMEOUT_SECONDS = 45
 
 
 def _seal_request_task_authority(request, prompt, task_type, action, owner):
+    from core.settings_authority import DEFAULT_MODEL_CHANGE_OPERATOR
     from src.agent_runtime.authority import MISSING_AUTHORITY, is_internal_tool_request, seal_task_authority
     # A tool HTTP call starts another ASGI context. Its model-produced body is
     # not a fresh user request, even though the internal token authenticates it.
-    parent = None if is_internal_tool_request(request) else MISSING_AUTHORITY
-    return seal_task_authority(prompt, task_type, action, owner=owner, parent_authority=parent)
+    internal = is_internal_tool_request(request)
+    parent = None if internal else MISSING_AUTHORITY
+    default_model_change = (
+        DEFAULT_MODEL_CHANGE_OPERATOR
+        if (not internal and task_type == "action" and action == "cookbook_serve")
+        else None
+    )
+    return seal_task_authority(
+        prompt,
+        task_type,
+        action,
+        owner=owner,
+        parent_authority=parent,
+        default_model_change=default_model_change,
+    )
+
+
+def _require_person_for_default_changing_cookbook_serve(
+    request, task_type: str | None, action: str | None, prompt: Any
+) -> None:
+    """Block internal tool HTTP requests from creating or editing default-changing cookbook_serve tasks."""
+    if task_type != "action" or action != "cookbook_serve":
+        return
+    from core.settings_authority import parse_cookbook_serve_set_default
+
+    if parse_cookbook_serve_set_default(prompt):
+        person_only(request)
 
 
 def _maybe_cascade_calendar_event(task) -> None:
@@ -645,6 +672,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         # uses subprocess.run(shell=True) and ssh_command / run_script run
         # arbitrary commands.
         _require_admin_for_task_action(user, req.task_type, req.action)
+        _require_person_for_default_changing_cookbook_serve(request, req.task_type, req.action, req.prompt)
         precheck_command, precheck_authority = _precheck_fields(request, user, req.precheck_command)
         if req.model:
             from src.model_policy import require_model_allowed_for_owner
@@ -885,6 +913,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             raise HTTPException(400, str(exc)) from exc
 
         prompt_json = spec.prompt_json()
+        _require_person_for_default_changing_cookbook_serve(request, "action", "cookbook_serve", prompt_json)
         task_id = str(uuid.uuid4())
         authority = await read_request(
             _seal_request_task_authority,
@@ -1182,7 +1211,11 @@ def setup_task_routes(task_scheduler) -> APIRouter:
 
             next_task_type = req.task_type if req.task_type is not None else task.task_type
             next_action = req.action if req.action is not None else task.action
+            next_prompt = req.prompt if req.prompt is not None else task.prompt
             _require_admin_for_task_action(user, next_task_type, next_action)
+            _require_person_for_default_changing_cookbook_serve(
+                request, next_task_type, next_action, next_prompt
+            )
 
             if req.name is not None:
                 task.name = req.name
@@ -1549,9 +1582,17 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             "tag", "label", "move", "archive", "delete", "mark", "schedule",
         )
         try:
+            from src.agent_runtime.authority import is_internal_tool_request
+            from src.auth_helpers import effective_user
+            from src.tool_permissions import denied_tools
             from src.tool_utils import get_mcp_manager
             mcp = get_mcp_manager()
             if mcp:
+                denied = (
+                    denied_tools(effective_user(request) or "", mcp)
+                    if is_internal_tool_request(request)
+                    else {}
+                )
                 for tool in mcp.get_all_tools():
                     name_lower = tool.get("name", "").lower()
                     if any(x in name_lower for x in _NON_DELIVERY):
@@ -1559,6 +1600,8 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                     if not any(v in name_lower for v in _DELIVERY_VERBS):
                         continue
                     if not may_use_external and not McpManager.is_builtin(tool["server_id"]):
+                        continue
+                    if tool["name"] in denied.get(tool["server_id"], ()):
                         continue
                     targets.append({
                         "value": tool["qualified_name"],
@@ -1661,7 +1704,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             })
         return {"ok": True, "message": "Task triggered via webhook"}
 
-    @router.post("/{task_id}/webhook-regenerate")
+    @router.post("/{task_id}/webhook-regenerate", dependencies=[Depends(person_only)])
     async def regenerate_webhook(request: Request, task_id: str):
         user = _owner(request)
         db = SessionLocal()

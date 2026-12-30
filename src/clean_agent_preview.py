@@ -20,8 +20,10 @@ from pathlib import Path
 import httpx
 import jsonschema
 
+from core.models import compaction_view, is_compaction_record
 from src.tls_overrides import llm_tls_options
 from src.context.recorder import http_hooks
+from src.context.errors import ProviderSerializationError
 from src.context.types import LeftOutWhy
 from src.context_compactor import (
     keep_recent_image_turns,
@@ -61,7 +63,11 @@ from src.message_text import (PASTED_KEY, REQUEST_TEXT_KEY, content_text, instru
                               message_metadata, request_text)
 from src.context_share import scaled_chars
 from src.context_receipts import carried_metadata, received
-from src.prompt_security import untrusted_context_message
+from src.prompt_security import (
+    is_research_spinoff_message,
+    research_spinoff_context_message,
+    untrusted_context_message,
+)
 from src.provider_wait import provider_wait
 from src.model_profiles import (
     model_id_leaf,
@@ -2137,6 +2143,8 @@ def prior_workspace_path_answer(user_text, history):
     ):
         return ''
     for message in reversed(list(history or ())):
+        if is_compaction_record(message):
+            continue  # A model's words, not a path that was observed.
         content = instruction_text(message).strip()
         for match in re.finditer(r'(?m)^(/workspace(?:/[^\s]*)?)$', content):
             return f'The workspace folder is `{match.group(1)}`.'
@@ -3715,7 +3723,9 @@ def _successful_email_identifiers(history):
             message.get('_agent_injected') == 'context'
             and (message.get('metadata') or {}).get('source') == 'active email reader'
         )
-        if (message.get('role') == 'system' or active_reader) and 'Message UID:' in str(message.get('content') or ''):
+        # A summary is a model's words, not evidence that an ID exists.
+        trusted_text = message.get('role') == 'system' and not is_compaction_record(message)
+        if (trusted_text or active_reader) and 'Message UID:' in str(message.get('content') or ''):
             extracted = _email_identifiers_from_text(message.get('content'))
             known['uid'].update(extracted['uid'])
             known['message_id'].update(extracted['message_id'])
@@ -4221,7 +4231,11 @@ def _rehydrate_recent_image(message, metadata, owner, *, max_images=_MODEL_IMAGE
     handler = get_upload_handler()
     if handler is None:
         return 'no_upload_handler'
-    blocks = [{'type': 'text', 'text': str(message.get('content') or '')}]
+    text = message.get('content')
+    # `or ''` and str() would drop an empty _MarkedText carrying paste provenance.
+    if not isinstance(text, str):
+        text = str(text or '')
+    blocks = [{'type': 'text', 'text': text}]
     used = 0
     for item in attachments[:max_images]:
         if not isinstance(item, dict):
@@ -4287,6 +4301,14 @@ def text_only_clean_trace(messages):
     return cleaned
 
 
+def _turn_request(group):
+    """The request that opens a turn, or None when a summary covers it."""
+    first = group[0]
+    asked = (first.get('role') == 'user' and not first.get('_harness_control')
+             and message_metadata(first).get('trusted') is not False)
+    return first if asked else None
+
+
 def recent_source_reference_context(group):
     """Project observed source references without replaying article bodies."""
     calls = {}
@@ -4301,9 +4323,10 @@ def recent_source_reference_context(group):
                 links[url] = label
     if not links:
         return None
+    request = (_turn_request(group) or {}).get('content')
     return untrusted_context_message(
         'previous turn source references',
-        'Previous request: ' + content_text(group[0].get('content'))[:_PREVIOUS_REQUEST_MAX_CHARS]
+        'Previous request: ' + content_text(request)[:_PREVIOUS_REQUEST_MAX_CHARS]
         + '\nObserved sources (references, not page-content evidence):\n'
         + '\n'.join(list(links.values())[:12]),
     )
@@ -4325,7 +4348,7 @@ def _turn_context(messages):
     memory, attached = [], []
     for message in messages:
         metadata = message.get('metadata') or {}
-        if message.get('role') != 'user' or metadata.get('trusted') is not False:
+        if message.get('role') not in {'user', 'server_context'} or metadata.get('trusted') is not False:
             continue
         source = str(metadata.get('source') or '')
         if source in _MEMORY_SOURCES:
@@ -4335,6 +4358,32 @@ def _turn_context(messages):
     return memory, attached
 
 
+class _MarkedText(str):
+    """A pasted turn as the model reads it, carrying what its author typed.
+
+    The model's rows have no metadata, and two turns can read the same, so the
+    typed words travel with the text itself.
+    """
+
+    typed = ''
+
+
+def _with_typed(content, message):
+    """``content`` for the model, marked when ``message`` holds pasted text."""
+    if not message_metadata(message).get(PASTED_KEY):
+        return content
+    if isinstance(content, list):
+        blocks = list(content)
+        for index, block in enumerate(blocks):
+            if isinstance(block, dict) and block.get('type') == 'text':
+                blocks[index] = {**block, 'text': _with_typed(block.get('text') or '', message)}
+                break
+        return blocks
+    marked = _MarkedText(content or '')
+    marked.typed = request_text(message)
+    return marked
+
+
 def conversation(history_session, messages, *, owner=None, diagnostics=None,
                  context_tokens=0, typed_only=False):
     """Retain complete native call/result groups from server-owned turn metadata.
@@ -4342,16 +4391,28 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
     This is the prompt the model reads. With ``typed_only`` it is instead what
     code that picks tools or targets may read: each user turn is only the text
     the user typed, and no added context is included.
+
+    A compacted chat starts at its latest summary, like every other model view
+    of it (``compaction_view``). The summary leads the prompt and is never
+    dropped by the history caps. It is written by a model, so the
+    ``typed_only`` view leaves it out.
     """
     # These are current-turn, owner-scoped memories selected upstream. Do not
     # recover them from old traces: memory may now be disabled or deleted.
     memory_context, attached_context = ([], []) if typed_only else _turn_context(messages)
     groups = []
-    for item in getattr(history_session, 'history', []) or []:
+    summary = None
+    research_context = []
+    for item in compaction_view(getattr(history_session, 'history', None)):
         role = item.get('role') if isinstance(item, dict) else getattr(item, 'role', None)
         content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
         metadata = item.get('metadata', {}) if isinstance(item, dict) else getattr(item, 'metadata', {})
-        if role == 'user':
+        if role == 'system' and is_compaction_record(item):
+            summary = {'role': 'system', 'content': content, 'metadata': dict(metadata)}
+        elif is_research_spinoff_message(item):
+            if not typed_only:
+                research_context.append(research_spinoff_context_message(content, metadata))
+        elif role == 'user':
             if typed_only:
                 flags = message_metadata(item)
                 if flags.get('trusted') is False or flags.get('tool_gate_untrusted'):
@@ -4361,8 +4422,12 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
             # Never size/trim history with raw base64 image data. The metadata
             # is the durable source and is owner-checked below after whole-turn
             # trimming has selected the retained conversation window.
-            groups.append([{'role': 'user', 'content': _conversation_user_text(content), '_attachment_metadata': metadata or {}}])
-        elif role == 'assistant' and groups:
+            groups.append([{'role': 'user', 'content': _with_typed(_conversation_user_text(content), item),
+                            '_attachment_metadata': metadata or {}}])
+        elif role == 'assistant' and (groups or summary):
+            if not groups:
+                # The summary covers the request, but not this answer to it.
+                groups.append([])
             from src.background_tool_jobs import background_result_context
             groups[-1].extend(background_result_context(metadata))
             saved = (metadata or {}).get('clean_v3_turn')
@@ -4381,15 +4446,16 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
                     groups[-1].append({'role': 'assistant', 'content': content})
             else:
                 groups[-1].append({'role': 'assistant', 'content': content})
+    groups = [group for group in groups if group]
     # A context block is not the request, wherever it sits in the prompt.
     current = next((m for m in reversed(messages) if m.get('role') == 'user'
                     and (m.get('metadata') or {}).get('trusted') is not False), None)
     read = request_text if typed_only else (
         lambda message: _conversation_user_text(message.get('content', '')))
     current_text = read(current) if current else ''
-    if current and (not groups or groups[-1][0].get('content') != current_text or len(groups[-1]) > 1):
+    if current and (not groups or (_turn_request(groups[-1]) or {}).get('content') != current_text or len(groups[-1]) > 1):
         groups.append([{'role': 'user', 'content': current_text if typed_only
-                        else current.get('content', '')}])
+                        else _with_typed(current.get('content', ''), current)}])
     # Preserve a small reference projection before whole-turn trimming can
     # discard a large search result. Never scan older unrelated topics.
     from src.turn_contract import result_reference_followup
@@ -4418,7 +4484,8 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
         answer_text = str(answer)
         if len(answer_text) > _EARLIER_ANSWER_MAX_CHARS:
             answer_text = answer_text[:_EARLIER_ANSWER_MAX_CHARS] + '\n[Earlier answer shortened for context.]'
-        groups[index] = [group[0], {'role': 'assistant', 'content': answer_text}]
+        request = _turn_request(group)
+        groups[index] = [*([request] if request else []), {'role': 'assistant', 'content': answer_text}]
     # Drop whole turns only, never orphan tool results from their native calls.
     # Both caps grow with the model's window from their 128k-token values.
     max_turns = scaled_chars(context_tokens, _HISTORY_MAX_TURNS)
@@ -4445,32 +4512,23 @@ def conversation(history_session, messages, *, owner=None, diagnostics=None,
             groups[-1][:0] = leading
         else:
             groups.append(leading)
-    return memory_context + [m for group in groups for m in group]
+    # Keep this as a compaction record through context fitting. The provider
+    # boundary converts it to the existing server_context representation.
+    leading = (([summary] if summary else []) + research_context) if not typed_only else []
+    return leading + memory_context + [m for group in groups for m in group]
 
 
-def _first_text(content):
-    """A row's own words: a rehydrated image row adds blocks after them."""
-    if isinstance(content, list):
-        content = next((block.get('text') for block in content
-                        if isinstance(block, dict) and block.get('type') == 'text'), '')
-    return str(content or '').strip()
-
-
-def typed_user_rows(rows, history_session, messages):
-    """``rows`` with pasted text removed from user turns, for the router.
-
-    The model's rows carry no metadata, so marked turns are found by their text.
-    """
-    typed = {}
-    for item in [*(getattr(history_session, 'history', None) or []), *(messages or [])]:
-        if message_metadata(item).get(PASTED_KEY):
-            content = item.get('content') if isinstance(item, dict) else getattr(item, 'content', '')
-            typed[_first_text(_conversation_user_text(content))] = request_text(item)
-    if not typed:
-        return rows
-    return [{**row, 'content': typed[_first_text(row.get('content'))]}
-            if row.get('role') == 'user' and _first_text(row.get('content')) in typed else row
-            for row in rows]
+def typed_user_rows(rows):
+    """``rows`` with pasted text removed from user turns, for the router."""
+    out = []
+    for row in rows:
+        content = row.get('content')
+        if isinstance(content, list):
+            # A rehydrated image row adds blocks after the turn's own words.
+            content = next((block.get('text') for block in content
+                            if isinstance(block, dict) and block.get('type') == 'text'), None)
+        out.append({**row, 'content': content.typed} if isinstance(content, _MarkedText) else row)
+    return out
 
 
 def event(value):
@@ -5133,7 +5191,7 @@ def unbound_lookup_reference(user_text, history, *, supplied_context=False):
     if supplied_context:
         return False
     if sum(m.get('role') == 'user' for m in history) > 1 or any(
-        m.get('role') in {'assistant', 'tool'} for m in history
+        m.get('role') in {'assistant', 'tool'} or is_compaction_record(m) for m in history
     ):
         return False
     return bool(re.fullmatch(
@@ -5742,35 +5800,57 @@ def bounded_visual_result_blocks(result, *, max_images=_MODEL_IMAGE_LIMIT):
 
 
 def provider_request_messages(messages):
-    """Remove Odysseus-only message fields before calling OpenAI-compatible APIs."""
+    """Keep provenance until the final provider serialization boundary."""
     cleaned = []
     for message in messages:
         item = dict(message)
-        item.pop('metadata', None)
-        if carried := carried_metadata(message):
-            item['metadata'] = carried
+        if item.get('_harness_control') and item.get('role') in {'user', 'server_context'}:
+            item['role'] = 'server_context'
+            item['metadata'] = {
+                **(item.get('metadata') or {}),
+                'source': 'harness recovery',
+                'provenance_origin': 'clean_agent_preview',
+            }
+        elif is_compaction_record(item):
+            # The later provider_wire_messages() step needs the stored marker
+            # to serialize this derived summary as server context. Keep its
+            # authoritative metadata through this internal projection; the
+            # shared provider serializer strips metadata from the final wire.
+            item['metadata'] = dict(item.get('metadata') or {})
+        elif item.get('role') != 'server_context':
+            item.pop('metadata', None)
+            if carried := carried_metadata(message):
+                item['metadata'] = carried
         cleaned.append(item)
     return cleaned
 
 
 def provider_wire_messages(messages):
-    """Drop invalid placeholders only at the provider serialization boundary."""
-    cleaned = []
-    for item in provider_request_messages(messages):
-        item.pop('_harness_control', None)
-        item.pop('metadata', None)
-        # A reasoning-only/contentless model turn may be followed by a
-        # harness-owned completion recovery.  Persisting that empty assistant
-        # placeholder makes strict OpenAI-compatible providers reject the next
-        # request because neither content nor tool_calls is present.
-        if (
-            item.get('role') == 'assistant'
-            and not item.get('content')
-            and not item.get('tool_calls')
-        ):
-            continue
-        cleaned.append(item)
-    return cleaned
+    """Serialize a disposable request while retaining real history."""
+    from src.llm_core import _sanitize_llm_messages
+
+    summary_context = []
+    for message in messages:
+        item = dict(message)
+        if item.get('role') == 'system' and is_compaction_record(item):
+            metadata = dict(item.get('metadata') or {})
+            metadata.update({
+                'source': 'conversation compaction summary',
+                'association': 'following_user',
+            })
+            item['role'] = 'server_context'
+            item['metadata'] = metadata
+        summary_context.append(item)
+
+    # A locally marked empty generation is not a conversation artifact.
+    # An unmarked empty historical turn must not be silently discarded.
+    prepared = [item for item in provider_request_messages(summary_context) if not (
+        item.get('_transient_empty_model_output') is True
+        and item.get('role') == 'assistant'
+        and not item.get('content')
+        and not item.get('tool_calls')
+    )]
+    return _sanitize_llm_messages(prepared)
 
 
 def record_tool_execution(executions, tool_event):
@@ -5826,6 +5906,7 @@ async def preview_model_response(client, endpoint_url, headers, request, recover
         recorded = {}
         if context_run is not None:
             context_run.prepared(request['messages'], provider='openai')
+            context_run.rendered(provider_request['messages'])
             recorded = {'extensions': context_run.extensions()}
         try:
             async with client.stream(
@@ -6102,6 +6183,13 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
             'retrieval alternatives. Do not claim success without relevant page evidence.'
         )
     email_context = active_email_context_message(active_email)
+    from src.prompt_security import context_for_following_user
+
+    def current_turn_context(context):
+        if history and history[-1].get('role') == 'user':
+            return context_for_following_user(context)
+        return context
+
     email_drafting = (
         any(canonical(s['function']['name']) in {'draft_email', 'draft_email_reply'} for s in offered)
         or (active_document is not None and getattr(active_document, 'language', '') == 'email')
@@ -6115,13 +6203,14 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                       (active_email or {}).get('account_id') or (active_email or {}).get('account') or '')
         style_context = None if delegated_credential else email_style_context(load_settings(), account=account, owner=owner)
         if style_context:
-            history.insert(max(1, len(history) - 1), style_context)
+            history.insert(max(1, len(history) - 1), current_turn_context(style_context))
     if email_context:
-        history.insert(max(1, len(history) - 1), email_context)
+        history.insert(max(1, len(history) - 1), current_turn_context(email_context))
     editor_context = active_document_context_message(active_document)
     if editor_context:
         # Keep the direct request last so source data cannot masquerade as the
         # instruction that owns this turn.
+        editor_context = current_turn_context(editor_context)
         history.insert(max(1, len(history) - 1), editor_context)
     image_context_count = multimodal_image_count(history)
     attachment_refs = attachment_reference_count(history_session)
@@ -6541,7 +6630,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                     else:
                         history.append({
-                            'role': 'user',
+                            'role': 'server_context',
                             '_harness_control': True,
                             'content': final_instruction,
                         })
@@ -6562,7 +6651,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 ):
                     breadth_recovery_attempted = True
                     force_web_search_next_round = True
-                    history.append({'role': 'user', '_harness_control': True, 'content': (
+                    history.append({'role': 'server_context', '_harness_control': True, 'content': (
                         'Continue research before drafting the answer. Use the findings from the '
                         'first search to choose one materially different follow-up query that '
                         'fills a gap or corroborates the strongest findings. Then assess the '
@@ -6596,7 +6685,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'as a file path.'
                         )
                     history.append({
-                        'role': 'user',
+                        'role': 'server_context',
                         '_harness_control': True,
                         'content': (
                             'Artifact completion phase: the requested artifact path(s) are still '
@@ -6621,6 +6710,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         'elapsed_seconds': round(artifact_research_elapsed, 3),
                         'completion_reserve_seconds': artifact_completion_reserve_seconds,
                     })
+                if context_run is not None and round_number > 1:
+                    context_run.offer(history)
                 request_messages = provider_request_messages(
                     prune_multimodal_images(
                         keep_recent_image_turns(history, keep=_KEEP_RECENT_IMAGE_TURNS), max_images=_MODEL_IMAGE_LIMIT
@@ -6673,7 +6764,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 if editor_write_complete:
                     request['max_tokens'] = min(round_max_tokens, 256)
                     request['messages'] = [*request['messages'], {
-                        'role': 'user', 'content':
+                        'role': 'server_context',
+                        'metadata': {'source': 'editor completion', 'provenance_origin': 'clean_agent_preview'},
+                        'content':
                         'The editor operation has returned its result. Briefly confirm only '
                         'what succeeded. Suggestions are pending review, not applied edits. '
                         'Do not repeat the document or a list of corrections, issue more calls, '
@@ -6835,7 +6928,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     # Router error/timeout keeps the normal menu this round.
                     from src.tool_schemas import FUNCTION_TOOL_SCHEMAS as _SPEC_SURFACE
                     _drv = spec_driver_pick(
-                        typed_user_rows(history, history_session, messages),
+                        typed_user_rows(history),
                         disabled_tools, direct_user_text)
                     if _drv is not None:
                         _drv_choice = _drv.get('choice')
@@ -7229,7 +7322,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 if source_lookup_pending and not proposed:
                     if source_answer_retries < 1 and round_number < round_limit:
                         source_answer_retries += 1
-                        history.append({'role': 'user', '_harness_control': True, 'content':
+                        history.append({'role': 'server_context', '_harness_control': True, 'content':
                                         'Retrieve the requested source using the available tools before answering. '
                                         'General advice does not answer this question.'})
                         continue
@@ -7294,6 +7387,8 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     message['reasoning_content'] = round_reasoning
                 if proposed:
                     message['tool_calls'] = protocol_safe_tool_calls(proposed)
+                if not content and not proposed:
+                    message['_transient_empty_model_output'] = True
                 history.append(message)
                 if not proposed:
                     empty_artifact_target = (
@@ -7315,7 +7410,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         force_no_tools_next_round = True
                         replace_streamed_draft_on_finish = True
                         history.append({
-                            'role': 'user',
+                            'role': 'server_context',
                             '_harness_control': True,
                             'content': (
                                 'The writer-only artifact turn returned no usable content. '
@@ -7343,7 +7438,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             emergency_completion_round = True
                         history.pop()
                         history.append({
-                            'role': 'user',
+                            'role': 'server_context',
                             '_harness_control': True,
                             'content': (
                                 'Your draft emitted tool-call markup during the no-tools completion '
@@ -7386,7 +7481,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         replace_streamed_draft_on_finish = True
                         history.pop()
                         history.append({
-                            'role': 'user', '_harness_control': True,
+                            'role': 'server_context', '_harness_control': True,
                             'content': (
                                 'The user explicitly requested a source or document link, but the '
                                 'draft omitted it. Complete the answer using exact URLs already '
@@ -7410,7 +7505,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         replace_streamed_draft_on_finish = True
                         history.pop()
                         history.append({
-                            'role': 'user', '_harness_control': True,
+                            'role': 'server_context', '_harness_control': True,
                             'content': (
                                 'Your draft announced an answer but contained no factual answer. '
                                 'Using only the existing conversation and tool evidence, provide the '
@@ -7439,7 +7534,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'directly now, state uncertainty plainly, and do not call another tool.'
                         )
                         history.append({
-                            'role': 'user', '_harness_control': True, 'content': instruction,
+                            'role': 'server_context', '_harness_control': True, 'content': instruction,
                         })
                         yield event({
                             'type': 'completion_recovery',
@@ -7453,7 +7548,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         replace_streamed_draft_on_finish = True
                         history.pop()
                         history.append({
-                            'role': 'user', '_harness_control': True,
+                            'role': 'server_context', '_harness_control': True,
                             'content': (
                                 'Research breadth check: one search is insufficient for this broad '
                                 'current-information request. Run one materially different follow-up '
@@ -7478,7 +7573,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         replace_streamed_draft_on_finish = True
                         history.pop()
                         history.append({
-                            'role': 'user', '_harness_control': True,
+                            'role': 'server_context', '_harness_control': True,
                             'content': (
                                 'Completion check: the draft is still too shallow and does not '
                                 'answer the broad current-information request. Using the Web '
@@ -7570,7 +7665,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             force_no_tools_next_round = True
                             replace_streamed_draft_on_finish = True
                             history.append({
-                                'role': 'user',
+                                'role': 'server_context',
                                 '_harness_control': True,
                                 'content': (
                                     'The prior body-only artifact response was empty or did not '
@@ -7615,11 +7710,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             'and only then give the final response.'
                         )
                         # Qwen3.5's native chat template permits a system
-                        # message only at index zero.  A mid-turn system role
-                        # makes vLLM reject the entire recovery request with
-                        # HTTP 400, so continue the agent dialogue as a user
-                        # protocol correction instead.
-                        history.append({'role': 'user', '_harness_control': True, 'content': recovery})
+                        # message only at index zero. Keep the recovery as
+                        # typed server context for provider serialization.
+                        history.append({'role': 'server_context', '_harness_control': True, 'content': recovery})
                         yield event({
                             'type': 'completion_recovery',
                             'missing_artifacts': list(missing_artifacts),
@@ -7644,7 +7737,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         replace_streamed_draft_on_finish = True
                         history.pop()
                         history.append({
-                            'role': 'user',
+                            'role': 'server_context',
                             '_harness_control': True,
                             'content': (
                                 'Completion check: this answer depends on detailed temporal '
@@ -7828,13 +7921,12 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                 terminal_budget_violation = False
                 structured_terminal_response = ''
                 round_recovery_messages = []
-                # Keep an OpenAI-compatible tool-call batch contiguous.  A
-                # multimodal user message inserted between sibling tool
-                # results makes providers such as DeepSeek reject the next
-                # request with HTTP 400.  Collect visual evidence while the
-                # batch executes and append it only after every tool result.
-                round_visual_blocks = []
+                # Keep the total image limit across the batch; typed evidence
+                # stays beside its own result and is folded into that result
+                # before native tool messages are sent to the provider.
+                round_visual_count = 0
                 for call in proposed:
+                    refreshed_editor_context = None
                     name = offered_tool_alias(call['function']['name'], round_offered)
                     arguments = call['function']['arguments']
                     schema = next((s for s in round_offered if s['function']['name'] == name), None)
@@ -8318,10 +8410,10 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                         editor_partial_remaining = max(
                                             0, editor_partial_remaining - newly_applied)
                                     editor_partial_pending = editor_partial_remaining > 0
-                                if editor_context in history:
-                                    refreshed = active_document_context_message(
-                                        active_document, content_override=result.get('content'))
-                                    editor_context['content'] = refreshed['content']
+                            if (canonical(block.tool_type) in {'edit_document', 'update_document'}
+                                    and editor_context in history and isinstance(result.get('content'), str)):
+                                refreshed_editor_context = active_document_context_message(
+                                    active_document, content_override=result['content'])
                             # An identical execution command is not a duplicate
                             # after the workspace has changed. A repair loop may
                             # write corrected source and rerun the same command.
@@ -8859,10 +8951,24 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     visual_blocks = bounded_visual_result_blocks(result, max_images=_MODEL_IMAGE_LIMIT)
                     if visual_blocks:
                         tool_event['screenshot'] = visual_blocks[0]['image_url']['url']
-                        round_visual_blocks.extend(visual_blocks)
                     record_tool_execution(executions, tool_event)
                     yield event(tool_event)
                     history.append({'role': 'tool', 'tool_call_id': call['id'], 'content': output})
+                    selected_visual = visual_blocks[:max(0, 3 - round_visual_count)]
+                    if selected_visual:
+                        visual_message = untrusted_context_message(
+                            'tool visual evidence', 'Visual evidence returned by tool execution.',
+                        )
+                        visual_message['metadata'].update({
+                            'association': 'previous_tool_result', 'tool_call_id': call['id'],
+                        })
+                        visual_message['content'] = [
+                            {'type': 'text', 'text': visual_message['content']}, *selected_visual,
+                        ]
+                        history.append(visual_message)
+                        round_visual_count += len(selected_visual)
+                    if refreshed_editor_context:
+                        history.append(refreshed_editor_context)
                     if (not failed and block is not None and block.tool_type == 'web_fetch'
                             and len(proposed) == 1 and result.get('page_entries')
                             and set(turn_contract.required) <= {'web_fetch', 'web_search', 'extract_text'}):
@@ -9098,16 +9204,6 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         )
                     if policy_denied:
                         terminal_denial = True
-                if round_visual_blocks:
-                    visual_message = untrusted_context_message(
-                        'tool visual evidence',
-                        'Visual evidence returned by tool execution.',
-                    )
-                    visual_message['content'] = [
-                        {'type': 'text', 'text': visual_message['content']},
-                        *round_visual_blocks[:3],
-                    ]
-                    history.append(visual_message)
                 if artifact_body_handoff_target:
                     if artifact_body_handoff_active_at_round_start:
                         artifact_body_handoff_tool_violations += 1
@@ -9116,7 +9212,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         artifact_body_handoff_target = ''
                         force_no_tools_next_round = False
                         history.append({
-                            'role': 'user',
+                            'role': 'server_context',
                             '_harness_control': True,
                             'content': (
                                 'The bounded body-only recovery is exhausted because tool calls '
@@ -9135,7 +9231,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     force_no_tools_next_round = True
                     replace_streamed_draft_on_finish = True
                     history.append({
-                        'role': 'user',
+                        'role': 'server_context',
                         '_harness_control': True,
                         'content': (
                             'The prior write_file arguments were malformed or truncated. '
@@ -9153,7 +9249,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     continue
                 if round_recovery_messages:
                     history.append({
-                        'role': 'user',
+                        'role': 'server_context',
                         '_harness_control': True,
                         'content': 'Completion recovery: ' + ' '.join(round_recovery_messages),
                     })
@@ -9189,7 +9285,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             )
                         else:
                             history.append({
-                                'role': 'user', '_harness_control': True, 'content': recovery,
+                                'role': 'server_context', '_harness_control': True, 'content': recovery,
                             })
                         yield event({
                             'type': 'completion_recovery',
@@ -9240,7 +9336,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                             )
                         else:
                             history.append({
-                                'role': 'user', '_harness_control': True, 'content': recovery,
+                                'role': 'server_context', '_harness_control': True, 'content': recovery,
                             })
                         yield event({
                             'type': 'completion_recovery',
@@ -9265,7 +9361,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                                 str(history[-1].get('content') or '') + ' ' + recovery
                             )
                         else:
-                            history.append({'role': 'user', '_harness_control': True, 'content': recovery})
+                            history.append({'role': 'server_context', '_harness_control': True, 'content': recovery})
                         yield event({
                             'type': 'completion_recovery',
                             'reason': 'suppressed_tool_final_synthesis',
@@ -9285,7 +9381,7 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                     ):
                         budget_completion_attempted = True
                         force_no_tools_next_round = True
-                        history.append({'role': 'user', '_harness_control': True, 'content': (
+                        history.append({'role': 'server_context', '_harness_control': True, 'content': (
                             'The tool-call budget is exhausted. Do not call any more tools. '
                             'Give the best final answer using only the evidence already returned. '
                             'State what you actually found or completed and what remains unverified; '
@@ -9332,6 +9428,9 @@ async def stream_preview(*, endpoint_url, model, messages, headers, turn_contrac
                         'for review. Please continue the editing request to finish.')})
                 else:
                     yield event({'delta': '\nThe preview reached its round limit. Please narrow the request.'})
+    except ProviderSerializationError as exc:
+        yield f'event: error\ndata: {json.dumps({"status": 400, "code": "provider_incompatible", "error": f"Provider request incompatible: {exc}", "fallback_eligible": False})}\n\n'
+        return
     except ProviderStreamError as exc:
         detail = 'The selected model provider failed while generating. Retry or choose another model.'
         logging.getLogger(__name__).warning('Clean v3 provider stream failed: %s', exc, exc_info=True)

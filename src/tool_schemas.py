@@ -1172,7 +1172,8 @@ FUNCTION_TOOL_SCHEMAS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "view", "view_ref", "add", "edit", "patch", "publish", "delete", "search"], "description": "list = name+description summary; view = full SKILL.md; view_ref = sub-file under the skill dir; add = create; edit = metadata change or full rewrite (content); patch = old_string→new_string; publish = flip status; delete; search = relevance match including eligible drafts."},
+                    "action": {"type": "string", "enum": ["list", "view", "view_ref", "add", "edit", "patch", "publish", "delete", "search"], "description": "list = name+description summary (or names only with names_only=true); view = full SKILL.md; view_ref = sub-file under the skill dir; add = create; edit = metadata change or full rewrite (content); patch = old_string→new_string; publish = flip status; delete; search = relevance match including eligible drafts."},
+                    "names_only": {"type": "boolean", "description": "For list: return only eligible skill names, sorted one per line."},
                     "name": {"type": "string", "description": "Slug/name of the skill. Required for add/view/view_ref/edit/patch/publish/delete. For add, choose the exact kebab-case name the user should see and report only the returned name."},
                     "path": {"type": "string", "description": "Sub-path under the skill directory for view_ref (e.g. 'references/example.md')."},
                     "description": {"type": "string", "description": "One-line summary surfaced in the skills index (for add or metadata-only edit)."},

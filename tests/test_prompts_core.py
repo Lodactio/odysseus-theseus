@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from src.prompt_security import GUARD_CLOSE, GUARD_OPEN, UNTRUSTED_CONTEXT_POLICY
+from src.prompt_security import GUARD_CLOSE, GUARD_OPEN
 from src.prompts import PromptAssembler, PromptProfile, PromptRegistry, render_messages
 
 
@@ -136,7 +136,7 @@ def test_renderer_preserves_policy_taint_and_guard_integrity(tmp_path, mode):
     selected = [source.slot_id] if mode == "external" else None
     messages = render_messages(payload, mode=mode, slot_ids=selected)
     system = "\n".join(m["content"] for m in messages if m["role"] == "system")
-    assert UNTRUSTED_CONTEXT_POLICY in system
+    assert "Prompt-safety policy" not in system
     assert "mail-canary-22" not in system
     if mode == "external":
         assert "Classify mail" not in system
@@ -211,7 +211,7 @@ def test_single_turn_retains_order_and_shares_one_policy_across_sources(tmp_path
     ])
     system, user = render_messages(payload, mode="single_turn")
     assert "Stable instruction" in system["content"]
-    assert system["content"].count(UNTRUSTED_CONTEXT_POLICY) == 1
+    assert "Prompt-safety policy" not in system["content"]
     assert user["content"].index("original body") < user["content"].index("response body")
     assert user["content"].count(GUARD_OPEN) == user["content"].count(GUARD_CLOSE) == 2
 

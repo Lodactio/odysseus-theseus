@@ -41,12 +41,14 @@ def test_actual_preheretic_prompt_preserves_referential_antecedent(family, tool)
     assert [m["content"] for m in output if m["role"] == "user"] == [initial, followup]
 
 
-def test_legacy_standalone_router_still_uses_latest_only():
+def test_standalone_router_preserves_original_conversation():
     messages = [{"role": "user", "content": "List notes"},
                 {"role": "assistant", "content": "A, B"},
                 {"role": "user", "content": "List those again"}]
+    original = deepcopy(messages)
     output, _ = _build_system_prompt(messages, "odysseus-qwen3.5-tools-pre-heretic", None, None)
-    assert output[1:] == messages[-1:]
+    assert output[1:] == original
+    assert messages == original
 
 
 def test_preserve_original_system_and_non_system_injected_evidence():

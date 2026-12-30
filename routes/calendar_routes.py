@@ -8,7 +8,7 @@ from datetime import datetime, date, timedelta, timezone
 from typing import Optional, List, Any
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException, Request, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
 from pydantic import BaseModel
 from sqlalchemy import or_, and_
 from sqlalchemy.exc import IntegrityError
@@ -20,6 +20,7 @@ from core.notes_sharing import delete_note_shares
 from core.note_versions import delete_note_versions
 from core.note_completions import delete_note_completions
 from src.llm_timeouts import quick_llm_timeout
+from src.agent_runtime.authority import person_only
 from src.auth_helpers import effective_user, require_user
 from src.upload_limits import read_upload_limited, ICS_MAX_BYTES
 from src.upload_handler import reserve_upload_references
@@ -1379,7 +1380,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             "local": not bool(first.get("url")),
         }
 
-    @router.post("/config")
+    @router.post("/config", dependencies=[Depends(person_only)])
     async def save_config(request: Request):
         """Legacy single-account endpoint — upserts the first account."""
         owner = _require_user(request)
@@ -1446,7 +1447,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
             })
         return {"accounts": safe}
 
-    @router.post("/config/accounts")
+    @router.post("/config/accounts", dependencies=[Depends(person_only)])
     async def add_caldav_account(request: Request):
         """Add a new CalDAV account."""
         import uuid as _uuid
@@ -1475,7 +1476,7 @@ def setup_calendar_routes(upload_handler=None) -> APIRouter:
 
         return await _mutate_caldav_accounts(owner, _mutate_add)
 
-    @router.put("/config/accounts/{account_id}")
+    @router.put("/config/accounts/{account_id}", dependencies=[Depends(person_only)])
     async def update_caldav_account(account_id: str, request: Request):
         """Update an existing CalDAV account by id."""
         owner = _require_user(request)

@@ -114,7 +114,10 @@ async def test_serve_registers_endpoint_for_its_model_type(monkeypatch, tmp_path
 
     response = await serve(Request({"type": "http", "headers": []}), req)
 
-    register.assert_called_once_with(req, "gpu-box", serve_session_id=response["session_id"])
+    expected = {"serve_session_id": response["session_id"]}
+    if registers == "_auto_register_image_endpoint":
+        expected["update_settings"] = True
+    register.assert_called_once_with(req, "gpu-box", **expected)
     skip.assert_not_called()
 
 

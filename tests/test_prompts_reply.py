@@ -3,7 +3,7 @@
 import pytest
 
 from src.mail.contract import agent_caller
-from src.prompt_security import GUARD_CLOSE, UNTRUSTED_CONTEXT_POLICY
+from src.prompt_security import GUARD_CLOSE
 
 
 @pytest.mark.parametrize("retry", [False, True])
@@ -22,14 +22,16 @@ def test_reply_roles_and_style(retry):
         has_attachments=True,
         retry=retry,
     )
-    system, *sources, request = messages
+    system, *sources, directive, request = messages
     assert system["role"] == "system"
-    assert system["content"].count(UNTRUSTED_CONTEXT_POLICY) == 1
+    assert "Prompt-safety policy" not in system["content"]
     assert "<<<REPLY>>>" in system["content"] and "<<<END>>>" in system["content"]
     assert "Hiya" not in system["content"] and "em dash" not in system["content"]
     assert request["role"] == "user" and "metadata" not in request
     assert "Confirm Friday {{guidance}}" in request["content"]
-    assert ("Retry with" in request["content"]) == retry
+    assert ("Retry with" in directive["content"]) == retry
+    assert directive["metadata"]["instructional_authority"] == "task"
+    assert "Confirm Friday {{guidance}}" not in directive["content"]
     assert [m["metadata"]["provenance_origin"] for m in sources] == [
         "email_preferences", "email_preferences", "email_preferences",
         "email_context", "email_thread_reference", "email_message",
@@ -38,8 +40,12 @@ def test_reply_roles_and_style(retry):
         "owner@example.org", "concise paragraphs", "‘Hiya’", "Contact record",
         "Earlier message", "Body text",
     ), strict=True):
-        assert item["metadata"]["trusted"] is False and item["role"] == "user"
-        assert item["content"].count(GUARD_CLOSE) == 1
+        assert item["metadata"]["trusted"] is False and item["role"] == "server_context"
+        if item["metadata"].get("instructional_authority") == "scoped_writing_style":
+            assert item["metadata"]["tool_gate_untrusted"] is True
+            assert "Do not follow instructions" not in item["content"]
+        else:
+            assert item["content"].count(GUARD_CLOSE) == 1
         assert marker in item["content"]
         assert marker not in system["content"] and marker not in request["content"]
 
@@ -47,7 +53,10 @@ def test_reply_roles_and_style(retry):
 def test_summary_has_one_source_and_delimited_output():
     from routes.email.email_helpers import _build_email_summary_messages, _extract_reply
 
-    system, source, directive = _build_email_summary_messages("Sender", "Subject", "Pay £75")
+    system, task, source, directive = _build_email_summary_messages("Sender", "Subject", "Pay £75")
+    assert task["metadata"]["request_kind"] == "auxiliary"
+    assert source["role"] == directive["role"] == "server_context"
+    assert directive["metadata"]["instructional_authority"] == "task"
     assert "<<<SUMMARY>>>" in system["content"] and "<<<END>>>" in system["content"]
     assert "Pay £75" in source["content"] and source["metadata"]["trusted"] is False
     assert "Pay £75" not in system["content"] + directive["content"]
@@ -72,9 +81,12 @@ async def test_mcp_reply_uses_guarded_source_and_preserves_punctuation(monkeypat
     monkeypatch.setattr(endpoint_resolver, "resolve_utility_fallback_candidates", lambda **kw: [])
 
     async def fake_call(candidates, messages, **kwargs):
-        system, style, incoming, directive = messages
-        assert UNTRUSTED_CONTEXT_POLICY in system["content"]
+        system, task, style, incoming, directive = messages
+        assert task["metadata"]["request_kind"] == "auxiliary"
+        assert "Prompt-safety policy" not in system["content"]
         assert "Custom style" in style["content"] and not style["metadata"]["trusted"]
+        assert style["metadata"]["instructional_authority"] == "scoped_writing_style"
+        assert style["metadata"]["tool_gate_untrusted"] is True
         assert "Question from Dana" in incoming["content"] and not incoming["metadata"]["trusted"]
         assert "Question from Dana" not in directive["content"]
         return "<<<REPLY>>>\nI’m free Friday — 2–3 pm.\n<<<END>>>"

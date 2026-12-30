@@ -14,7 +14,6 @@ from src.prompt_security import (
     GUARD_CLOSE,
     GUARD_OPEN,
     UNTRUSTED_CONTEXT_HEADER,
-    UNTRUSTED_CONTEXT_POLICY,
 )
 from tests.helpers.fake_imap_server import FakeImapServer
 from tests.helpers.mail_accounts import serve
@@ -41,7 +40,7 @@ def _untrusted_messages(messages: list[dict]) -> list[dict]:
         m
         for m in messages
         if isinstance(m, dict)
-        and m.get("role") == "user"
+        and m.get("role") == "server_context"
         and (
             (isinstance(m.get("metadata"), dict) and m["metadata"].get("trusted") is False)
             or GUARD_OPEN in str(m.get("content") or "")
@@ -67,17 +66,21 @@ def _assert_untrusted_boundary(
     expected_in_trusted_user: list[str] | None = None,
 ) -> None:
     sys_text = _system_text(messages)
-    assert UNTRUSTED_CONTEXT_POLICY in sys_text
+    assert "Prompt-safety policy" not in sys_text
     for marker in untrusted_markers + (expected_in_trusted_user or []):
         assert marker not in sys_text, f"Non-system text leaked into system role: {marker!r}"
 
     untrusted = _untrusted_messages(messages)
-    assert untrusted, "Expected at least one untrusted user-role context block"
+    assert untrusted, "Expected at least one typed untrusted context block"
     untrusted_blob = "\n".join(str(m.get("content") or "") for m in untrusted)
     for m in untrusted:
         content = str(m.get("content") or "")
-        assert content.startswith(UNTRUSTED_CONTEXT_HEADER)
-        assert GUARD_OPEN in content and GUARD_CLOSE in content
+        if m.get("metadata", {}).get("instructional_authority") == "scoped_writing_style":
+            assert m["metadata"].get("tool_gate_untrusted") is True
+            assert UNTRUSTED_CONTEXT_HEADER not in content
+        else:
+            assert content.startswith(UNTRUSTED_CONTEXT_HEADER)
+            assert GUARD_OPEN in content and GUARD_CLOSE in content
         assert m.get("metadata", {}).get("trusted") is False
     for marker in expected_in_untrusted:
         assert marker in untrusted_blob, f"Expected untrusted data missing from framed blocks: {marker!r}"
@@ -85,7 +88,9 @@ def _assert_untrusted_boundary(
         assert marker not in untrusted_blob, f"Trusted user guidance leaked into untrusted block: {marker!r}"
 
     trusted_users = _trusted_user_messages(messages)
-    assert trusted_users, "Expected a distinct trusted user directive message"
+    assert bool(trusted_users) == bool(expected_in_trusted_user)
+    if not trusted_users:
+        assert any(m.get("role") == "server_task" for m in messages)
     trusted_blob = "\n".join(str(m.get("content") or "") for m in trusted_users)
     for marker in untrusted_markers:
         assert marker not in trusted_blob, f"Untrusted text mixed into trusted user directive: {marker!r}"
@@ -100,7 +105,7 @@ def _assert_untrusted_boundary(
         assert marker not in sanitized_sys
 
     # Verify Anthropic adapter payload keeps system prompt free of untrusted data
-    # and keeps untrusted data in separate user turns from trusted user guidance.
+    # and encloses untrusted data below the associated task or user message.
     anthropic_payload = _build_anthropic_payload(
         "claude-sonnet-4-5", sanitized, temperature=0.3, max_tokens=512
     )
@@ -108,10 +113,11 @@ def _assert_untrusted_boundary(
     for marker in untrusted_markers + (expected_in_trusted_user or []):
         assert marker not in anth_sys
     anth_user_turns = [m for m in anthropic_payload["messages"] if m.get("role") == "user"]
-    assert len(anth_user_turns) >= 2
+    assert len(anth_user_turns) == 1
     final_user_text = str(anth_user_turns[-1]["content"])
+    assert "<Server Injected" in final_user_text
     for marker in untrusted_markers:
-        assert marker not in final_user_text
+        assert marker in final_user_text
     for marker in expected_in_trusted_user or []:
         assert marker in final_user_text
 
@@ -191,6 +197,22 @@ def _setup_ai_reply_env(tmp_path: Path, monkeypatch):
 def imap_server():
     with FakeImapServer() as server:
         yield server
+
+
+@pytest.mark.asyncio
+async def test_manual_reply_reports_serialization_incompatibility(tmp_path, monkeypatch):
+    import src.llm_core as llm_core
+    from src.context.errors import ProviderSerializationError
+
+    endpoint, _, _ = _setup_ai_reply_env(tmp_path, monkeypatch)
+    async def fail(*args, **kwargs):
+        raise ProviderSerializationError('sensitive-provider-detail')
+    monkeypatch.setattr(llm_core, 'llm_call_async_with_fallback', fail)
+    result = await endpoint({'to': 'dana@example.test', 'subject': 'Hello',
+                             'original_body': 'Please reply.', 'fast': True}, owner='alice')
+    assert result['success'] is False
+    assert 'Provider request incompatible' in result['error']
+    assert 'sensitive-provider-detail' not in result['error']
 
 
 @pytest.mark.asyncio

@@ -5,6 +5,7 @@ import { resolve, join } from 'path';
 import { tmpdir, homedir } from 'os';
 import { fileURLToPath } from 'url';
 import net from 'net';
+import localSignIn from '../helpers/localSignIn.cjs';
 
 const REPO_ROOT = resolve(process.env.REPO_ROOT || '.');
 const isPosix = process.platform !== 'win32';
@@ -96,7 +97,7 @@ function resolvePython() {
 function initTestEnvironment() {
   TEST_TEMP_DIR = mkdtempSync(join(tmpdir(), 'odysseus-test-ep-'));
   DATA_DIR = join(TEST_TEMP_DIR, 'data');
-  mkdirSync(DATA_DIR, { recursive: true });
+  localSignIn.writeLocalKey(DATA_DIR);
   DB_PATH = join(TEST_TEMP_DIR, 'test.db');
   FASTEMBED_DIR = join(TEST_TEMP_DIR, 'fastembed');
   mkdirSync(FASTEMBED_DIR, { recursive: true });
@@ -264,6 +265,7 @@ export async function runBrowserTests() {
     // ── Desktop Layout & Interaction ─────────────────────────────────────────
     console.log('Testing Desktop layout (1280x800)...');
     const desktopContext = await browserInstance.newContext({ viewport: { width: 1280, height: 800 } });
+    await desktopContext.addCookies([localSignIn.localCookie(baseUrl)]);
     const page = await desktopContext.newPage();
     page.on('pageerror', (err) => console.error('[browser page error]', err));
     await page.route('**/api/tasks/notification-logs', (route) => {
@@ -652,6 +654,7 @@ export async function runBrowserTests() {
     // ── Mobile Viewport Test (390x844) ───────────────────────────────────────
     console.log('Testing Mobile viewport (390x844)...');
     const mobileContext = await browserInstance.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
+    await mobileContext.addCookies([localSignIn.localCookie(baseUrl)]);
     const mobilePage = await mobileContext.newPage();
 
     await mobilePage.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
