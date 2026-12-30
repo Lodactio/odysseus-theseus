@@ -594,12 +594,26 @@ def _is_direct_user_message(message: Dict) -> bool:
     )
 
 
+def _is_approved_continuation_task(message: Dict) -> bool:
+    """The current-run auxiliary server_task created for an approved continuation."""
+    if not isinstance(message, dict) or message.get("role") != "server_task":
+        return False
+    metadata = message.get("metadata")
+    return (
+        message.get("_current_request_objective") is True
+        and isinstance(metadata, dict)
+        and metadata.get("request_kind") == "auxiliary"
+        and metadata.get("source") == "approved tool continuation"
+    )
+
+
 def _latest_user_index(convo_msgs: List[Dict]) -> int:
     from src.group_task_context import valid_group_task_message
 
     for index in range(len(convo_msgs) - 1, -1, -1):
         if (_is_direct_user_message(convo_msgs[index])
-                or valid_group_task_message(convo_msgs[index], check_generation=False)):
+                or valid_group_task_message(convo_msgs[index], check_generation=False)
+                or _is_approved_continuation_task(convo_msgs[index])):
             return index
     # Preserve the historical fallback for callers that only supply
     # synthetic context and no direct user turn.
@@ -911,7 +925,8 @@ def _is_direct_request(message: Dict) -> bool:
     """A user request or bound internal objective, never ordinary context."""
     from src.group_task_context import valid_group_task_message
 
-    if valid_group_task_message(message, check_generation=False):
+    if (valid_group_task_message(message, check_generation=False)
+            or _is_approved_continuation_task(message)):
         return True
     if message.get("role") != "user":
         return False

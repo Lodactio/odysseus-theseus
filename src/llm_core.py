@@ -2408,6 +2408,7 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
                     raise ProviderSerializationError(f"reserved {label} delimiter in authored or tool content")
     result = [dict(message) for message in messages]
     auxiliary_tasks = set()
+    approved_continuation_tasks = set()
     for index, message in enumerate(result):
         if message.get("role") != "server_task":
             continue
@@ -2432,6 +2433,11 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
         if not isinstance(content, str):
             raise ProviderSerializationError("auxiliary task requires a textual objective")
         auxiliary_tasks.add(index)
+        if (
+            request_kind == "auxiliary"
+            and metadata.get("source") == "approved tool continuation"
+        ):
+            approved_continuation_tasks.add(index)
         message["role"] = "user"  # disposable provider input, not a conversation artifact
         message["content"] = "<Server Task Input>\n" + escape(content, quote=False) + "\n</Server Task Input>"
     contexts = [i for i, message in enumerate(result) if message.get("role") == "server_context"]
@@ -2460,7 +2466,14 @@ def _attach_server_context(messages: List[Dict]) -> List[Dict]:
         if association not in (None, "following_user", "previous_tool_result", "auxiliary_task_input"):
             raise ProviderSerializationError("unsupported server context association")
         if association == "following_user":
-            if following_user is None or following_user in auxiliary_tasks:
+            if following_user is None or (
+                following_user in auxiliary_tasks
+                and not (
+                    metadata.get("compacted") is True
+                    and metadata.get("source") == "conversation compaction summary"
+                    and following_user in approved_continuation_tasks
+                )
+            ):
                 raise ProviderSerializationError("server context following-user association cannot be preserved")
             # A compacted summary can precede retained assistant/tool history
             # before the first uncovered user turn. Keep its association with

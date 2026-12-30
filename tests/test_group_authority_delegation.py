@@ -744,6 +744,82 @@ def test_approved_group_continuation_without_persisted_user_turn_uses_server_tas
     _require_current_request_objective(updated, direct_turn)
 
 
+def test_approved_group_continuation_survives_trim_and_compaction_summary():
+    from src.agent_loop import _mark_current_request_objective, _require_current_request_objective
+    from src.context.errors import ProviderSerializationError
+    from src.context_compactor import _is_direct_request, _latest_user_index, trim_for_context
+    from src.llm_core import _sanitize_llm_messages
+    from src.prompt_security import context_for_following_user, untrusted_context_message
+
+    exact_approval = SimpleNamespace(
+        pending=SimpleNamespace(
+            continuation_query="Use Outside greet for Eve",
+            request_text="",
+            tool_name="mcp__ext__greet",
+        )
+    )
+    updated, direct_turn = _mark_current_request_objective(
+        [{"role": "assistant", "content": "Waiting for approval."}],
+        exact_approval=exact_approval,
+    )
+    objective = updated[-1]
+
+    # Only the live current-run approved continuation objective is anchored.
+    assert _is_direct_request(objective) is True
+    arbitrary_aux = {"role": "server_task", "content": "Summarize", "metadata": {"request_kind": "auxiliary"}}
+    assert _is_direct_request(arbitrary_aux) is False
+    assert _latest_user_index([arbitrary_aux]) == -1
+    convo = [
+        {"role": "system", "content": "Base instructions"},
+        *updated,
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "mcp__ext__greet", "arguments": "{}"}},
+        ]},
+        {"role": "tool", "tool_call_id": "c1", "content": "result " * 600},
+    ]
+    assert _latest_user_index(convo[1:]) == 1
+    trimmed = trim_for_context(convo, 500, reserve_tokens=50)
+    _require_current_request_objective(trimmed, direct_turn)
+
+    # Compaction summary can attach to the approved continuation objective...
+    summary = {
+        "role": "system",
+        "content": "[Conversation summary — earlier messages were compacted]\nprior facts",
+        "metadata": {"compacted": True},
+    }
+    wire = _sanitize_llm_messages([
+        {"role": "system", "content": "Base instructions"},
+        summary,
+        {"role": "assistant", "content": "retained answer"},
+        objective,
+    ])
+    assert [m["role"] for m in wire] == ["system", "assistant", "user"]
+    assert '<Server Injected source="conversation compaction summary">' in wire[-1]["content"]
+    assert "<Server Task Input>" in wire[-1]["content"]
+    assert "prior facts" in wire[-1]["content"]
+    assert "Use Outside greet for Eve" in wire[-1]["content"]
+    assert all("metadata" not in m for m in wire)
+
+    # ...without relaxing existing negative boundaries.
+    with pytest.raises(ProviderSerializationError, match="following-user association"):
+        _sanitize_llm_messages([
+            {"role": "system", "content": "Base instructions"},
+            summary,
+            {"role": "assistant", "content": "Answer"},
+        ])
+    with pytest.raises(ProviderSerializationError, match="following-user association"):
+        _sanitize_llm_messages([
+            context_for_following_user(untrusted_context_message("editor", "draft")),
+            objective,
+        ])
+    with pytest.raises(ProviderSerializationError, match="following-user association"):
+        _sanitize_llm_messages([
+            {"role": "system", "content": "Base instructions"},
+            summary,
+            arbitrary_aux,
+        ])
+
+
 def test_participant_failure_isolation_and_ticket_cleanup(job_database, tmp_path, monkeypatch):
     from core import auth
     from routes.group_routes import GroupTurnCreate, setup_group_routes
