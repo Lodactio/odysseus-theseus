@@ -79,8 +79,8 @@ def email_style_context(settings, *, account='', owner=None):
     style = email_style_for_owner(settings, account, owner)
     if not style:
         return None
-    from src.prompt_security import untrusted_context_message
-    return untrusted_context_message('email writing style', style)
+    from src.document_writing_style import writing_style_context
+    return writing_style_context('email writing style', style)
 
 
 def parse_email_task_intent(value):

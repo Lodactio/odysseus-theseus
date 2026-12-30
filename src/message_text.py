@@ -21,6 +21,9 @@ REQUEST_TEXT_KEY = "request_text"
 # what was not pasted, and reads as "" when that record is missing.
 PASTED_KEY = "has_pasted_text"
 PASTED_RANGES_KEY = "pasted_ranges"
+# Subranges from queue items containing no typed text. They must never be
+# restored as short arguments merely because another queue item was typed.
+PASTED_BLOCK_RANGES_KEY = "pasted_block_ranges"
 # A short one-line paste inside a typed sentence is what that sentence is about,
 # such as an address or a file name. A fixed bound, like other security limits.
 PASTED_ARGUMENT_CHARS = 200
@@ -119,7 +122,7 @@ def shift_pasted_ranges(ranges: list[list[int]], original: Any) -> list[list[int
     return [[max(0, start - units), end - units] for start, end in ranges if end > units]
 
 
-def typed_text(text: Any, ranges: list[list[int]]) -> str | None:
+def typed_text(text: Any, ranges: list[list[int]], blocked_ranges: list[list[int]] | None = None) -> str | None:
     """Return ``text`` without what was pasted into it, or None if nothing was.
 
     Ranges can only take text away, so a client cannot use them to add to what
@@ -134,22 +137,44 @@ def typed_text(text: Any, ranges: list[list[int]]) -> str | None:
         return units[start * 2:None if end is None else end * 2].decode("utf-16-le", "ignore")
 
     kept: list[str] = []
-    pasted: list[tuple[int, str]] = []
+    pasted: list[tuple[int, str, bool, bool]] = []
     position = 0
+    blocks = parse_pasted_ranges(blocked_ranges)
+    block_index = 0
     for start, end in ranges:
         if start * 2 >= len(units):
             break
         kept.append(piece(position, start))
-        pasted.append((len(kept), piece(start, end)))
-        kept.append("\n")
+        original_line = piece(start, end).strip()
+        argument = len(original_line) <= PASTED_ARGUMENT_CHARS and "\n" not in original_line
+        # Separate protected portions even when the ordinary parser merged
+        # adjacent pastes. Blocked ranges can remove text, never add it.
+        while block_index < len(blocks) and blocks[block_index][1] <= start:
+            block_index += 1
+        cursor, index = start, block_index
+        while index < len(blocks) and blocks[index][0] < end:
+            blocked_start, blocked_end = blocks[index]
+            if cursor < blocked_start:
+                pasted.append((len(kept), piece(cursor, blocked_start), False, argument))
+                kept.append("\n")
+            left, right = max(cursor, blocked_start), min(end, blocked_end)
+            if left < right:
+                pasted.append((len(kept), piece(left, right), True, argument))
+                kept.append("\n")
+                cursor = right
+            if blocked_end >= end:
+                break
+            index += 1
+        if cursor < end:
+            pasted.append((len(kept), piece(cursor, end), False, argument))
+            kept.append("\n")
         position = end
     if not pasted:
         return None
     kept.append(piece(position))
     if "".join(kept).strip():
-        for index, part in pasted:
-            line = part.strip()
-            if len(line) <= PASTED_ARGUMENT_CHARS and "\n" not in line:
+        for index, part, blocked, argument in pasted:
+            if not blocked and argument:
                 kept[index] = part
     typed = "".join(kept).strip()
     return None if typed == piece(0).strip() else typed

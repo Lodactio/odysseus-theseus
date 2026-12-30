@@ -3,7 +3,7 @@ a minute-level timestamp that busts the Anthropic prompt cache.
 
 Three focused tests:
 1. End-to-end: system prompt is clean; message ordering is [system, datetime
-   user-context, task user-prompt] through the real _run_agent_loop.
+   server-context, task user-prompt] through the real _run_agent_loop.
 2. Fallback: same ordering when the agent loop raises and task_llm_call_async
    is used directly.
 3. Helper: current_datetime_context_message_for_tz() renders the correct local
@@ -45,7 +45,7 @@ async def test_scheduler_agent_loop_path(monkeypatch):
     """Drive _execute_llm_task end-to-end (real _run_agent_loop, stubbed
     stream_agent_loop).  Asserts:
       - system message contains no 'Current time:' prefix
-      - messages[1] is a user-role date/time context block
+      - messages[1] is a server date/time context block
       - messages[2] is the task prompt
     """
     _patch_scheduler_deps(monkeypatch)
@@ -67,7 +67,7 @@ async def test_scheduler_agent_loop_path(monkeypatch):
     assert len(msgs) == 3, f"expected 3 messages, got {len(msgs)}"
     assert msgs[0]["role"] == "system"
     assert "Current time:" not in msgs[0]["content"]
-    assert msgs[1]["role"] == "user"
+    assert msgs[1]["role"] == "server_context"
     assert "## Current date and time" in msgs[1]["content"]
     assert msgs[2]["role"] == "user"
     assert msgs[2]["content"] == "run the digest"
@@ -125,7 +125,7 @@ async def test_scheduler_retires_unattended_exact_approval(monkeypatch):
 
 async def test_scheduler_fallback_path(monkeypatch):
     """When _run_agent_loop raises, task_llm_call_async must receive
-    [system, datetime user-context, task user-prompt] — the same ordering."""
+    [system, datetime server-context, task user-prompt] — the same ordering."""
     _patch_scheduler_deps(monkeypatch)
 
     captured = {}
@@ -149,7 +149,7 @@ async def test_scheduler_fallback_path(monkeypatch):
     assert len(msgs) == 3, f"expected 3 messages, got {len(msgs)}"
     assert msgs[0]["role"] == "system"
     assert "Current time:" not in msgs[0]["content"]
-    assert msgs[1]["role"] == "user"
+    assert msgs[1]["role"] == "server_context"
     assert "## Current date and time" in msgs[1]["content"]
     assert msgs[2]["role"] == "user"
     assert msgs[2]["content"] == "send the digest"
@@ -171,7 +171,7 @@ def test_datetime_context_message_for_tz(monkeypatch):
 
     # Explicit IANA timezone
     msg = current_datetime_context_message_for_tz("America/New_York", fixed)
-    assert msg["role"] == "user"
+    assert msg["role"] == "server_context"
     assert "America/New_York" in msg["content"]
     assert "UTC-04:00" in msg["content"]
     assert "2:00 PM" in msg["content"]

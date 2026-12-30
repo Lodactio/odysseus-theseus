@@ -118,3 +118,23 @@ def test_split_volatile_context_preserves_order(monkeypatch):
     assert stable == [preface[0], preface[2]]
     assert volatile == [preface[1], preface[3]]
     assert chat_helpers._insert_before_latest_user([{"role": "assistant", "content": "a"}], volatile)[-1] is preface[3]
+
+
+def test_volatile_context_is_associated_with_the_following_user(monkeypatch):
+    from src.llm_core import _sanitize_llm_messages
+
+    chat_helpers = _install_chat_helpers_stubs(monkeypatch)
+    block = untrusted_context_message("retrieved documents", "current evidence")
+    history = [
+        {"role": "user", "content": "Earlier"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]},
+        {"role": "tool", "tool_call_id": "c1", "content": "Earlier result"},
+        {"role": "user", "content": "Current"},
+    ]
+    result = _sanitize_llm_messages(chat_helpers._insert_before_latest_user(history, [block]))
+    assert result[2]["content"] == "Earlier result"
+    assert result[3]["content"].startswith("Current\n")
+    assert "current evidence" in result[3]["content"]
+    assert "association" not in block["metadata"]

@@ -36,7 +36,8 @@ def test_call_teacher_scopes_model_resolution_to_owner(monkeypatch):
     assert result == "teacher reply"
     assert seen["owner"] == "alice"
     assert seen["spec"] == "teacher-model"
-    system, record = seen["messages"]
+    system, = [m for m in seen["messages"] if m["role"] == "system"]
+    record, = [m for m in seen["messages"] if (m.get("metadata") or {}).get("trusted") is False]
     assert system["role"] == "system"
     assert render_prompt("teacher.distill", decline="NO_SKILL") in system["content"]
     assert record["metadata"]["trusted"] is False

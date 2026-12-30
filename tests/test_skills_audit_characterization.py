@@ -376,8 +376,10 @@ async def test_review_failure_schema_and_transcript_tail(monkeypatch):
     assert result == {'verdict': 'unknown', 'confidence': 0,
                       'summary': 'Review call failed: offline', 'issues': []}
     assert len(seen) == 2
-    assert 'HEAD' in seen[0][1]['content'] and 'TAIL' in seen[0][1]['content']
-    assert 'm' * 4001 not in seen[0][1]['content']
+    transcript, = [message for message in seen[0] if 'HEAD' in message.get('content', '')]
+    assert transcript['metadata']['trusted'] is False
+    assert 'TAIL' in transcript['content']
+    assert 'm' * 4001 not in transcript['content']
 
 
 # Timeouts: the old 120 s and 90 s are floors under background_llm_timeout_seconds (180).

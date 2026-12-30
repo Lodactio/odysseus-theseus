@@ -189,12 +189,10 @@ def test_follow_up_query_extraction_sees_recent_turns(monkeypatch):
         _turn("user", followup),
     ])
 
-    assert messages[1]["content"] == (
-        "Earlier conversation:\n"
-        "user: Who is Jensen Huang from NVIDIA?\n"
-        "assistant: Jensen Huang leads NVIDIA.\n\n"
-        f"Latest message:\n{followup}"
-    )
+    assert messages[1]["role"] == "server_context"
+    assert "user: Who is Jensen Huang from NVIDIA?" in messages[1]["content"]
+    assert "assistant: Jensen Huang leads NVIDIA." in messages[1]["content"]
+    assert messages[2] == {"role": "user", "content": followup}
 
 
 def test_first_message_query_extraction_is_only_the_message(monkeypatch):

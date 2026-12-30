@@ -34,6 +34,13 @@ from urllib.parse import urlparse
 from src.flag_values import FALSY_VALUES, TRUTHY_VALUES
 from src.context.recorder import ContextRun, http_hooks
 from src.context.types import LeftOutWhy
+from src.context.errors import ProviderSerializationError
+from src.prompt_security import (
+    SERVER_INJECTED_DELIMITER,
+    SERVER_TASK_DELIMITER,
+    is_research_spinoff_message,
+    research_spinoff_context_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1058,8 +1065,10 @@ def _ollama_normalize_messages(messages: List[Dict]) -> List[Dict]:
                 if isinstance(args, str):
                     try:
                         args = json.loads(args) if args.strip() else {}
-                    except (json.JSONDecodeError, TypeError):
-                        args = {}
+                    except (json.JSONDecodeError, TypeError) as exc:
+                        raise ProviderSerializationError("Ollama cannot serialize malformed tool arguments") from exc
+                if args is not None and not isinstance(args, dict):
+                    raise ProviderSerializationError("Ollama requires object-valued tool arguments")
                 call: Dict = {"function": {"name": fn.get("name", ""), "arguments": args or {}}}
                 if tc.get("id"):
                     call["id"] = tc["id"]
@@ -1071,35 +1080,34 @@ def _ollama_normalize_messages(messages: List[Dict]) -> List[Dict]:
         if isinstance(content, list):
             text_parts: List[str] = []
             images: List[str] = list(nm.get("images") or [])
+            saw_image = False
             for block in content:
                 if not isinstance(block, dict):
-                    continue
+                    raise ProviderSerializationError("Ollama cannot serialize this content block")
                 btype = block.get("type")
                 if btype == "text":
                     t = block.get("text")
-                    if t:
+                    if t and saw_image:
+                        raise ProviderSerializationError("Ollama cannot preserve text following an image")
+                    if isinstance(t, str):
                         text_parts.append(str(t))
                 elif btype == "image_url":
+                    saw_image = True
                     url = (block.get("image_url") or {}).get("url", "")
                     if not url:
-                        continue
+                        raise ProviderSerializationError("Ollama image URL is empty")
                     if url.startswith("data:"):
                         # Strip the ``data:[...];base64,`` prefix — native
                         # Ollama wants only the base64 bytes.
-                        _, _, b64 = url.partition(",")
-                        if b64:
-                            images.append(b64)
+                        header, separator, b64 = url.partition(",")
+                        if not separator or not b64 or ";base64" not in header:
+                            raise ProviderSerializationError("Ollama requires a base64 image data URL")
+                        images.append(b64)
                     else:
-                        # Native Ollama images[] is base64-only; it does
-                        # not fetch HTTP URLs.  Skip unsupported schemes
-                        # rather than sending a non-base64 string that the
-                        # model silently ignores.
-                        logger.warning(
-                            "Skipping non-data image_url (Ollama images[] "
-                            "requires base64): %s",
-                            url[:80],
-                        )
-            nm["content"] = "\n".join(text_parts).strip()
+                        raise ProviderSerializationError("Ollama cannot serialize a non-data image URL")
+                else:
+                    raise ProviderSerializationError("Ollama cannot serialize this content block type")
+            nm["content"] = "\n".join(text_parts)
             if images:
                 nm["images"] = images
 
@@ -1867,6 +1875,30 @@ CHATGPT_FORBIDDEN_PAYLOAD_KEYS = frozenset({
 })
 
 
+def _require_prefix_system_messages(messages):
+    """Reject a system update that consolidation would move across a turn."""
+    seen_conversation = False
+    for message in messages or []:
+        if message.get("role") == "system":
+            if seen_conversation:
+                raise ProviderSerializationError("system message order cannot be preserved by this transport")
+        else:
+            seen_conversation = True
+
+
+def _consolidate_prefix_system_messages(messages):
+    """Combine only the initial system prefix, preserving later controls in place."""
+    count = 0
+    for message in messages:
+        if message.get("role") != "system":
+            break
+        count += 1
+    if count == 0:
+        return list(messages)
+    prefix = {"role": "system", "content": "\n\n".join(m.get("content") or "" for m in messages[:count])}
+    return [prefix, *messages[count:]]
+
+
 def _build_chatgpt_responses_payload(
     model: str,
     messages: List[Dict],
@@ -1886,6 +1918,7 @@ def _build_chatgpt_responses_payload(
     """
     from src.chatgpt_subscription import build_responses_input
 
+    _require_prefix_system_messages(messages)
     del tools, _ignored
     conversation = [msg for msg in (messages or []) if (msg.get("role") or "") != "system"]
     payload: Dict = {
@@ -2136,8 +2169,8 @@ def _convert_openai_content_to_anthropic(content):
                 try:
                     header, b64_data = url.split(",", 1)
                     media_type = header.split(";")[0].replace("data:", "")
-                except (ValueError, IndexError):
-                    continue
+                except (ValueError, IndexError) as exc:
+                    raise ProviderSerializationError("Anthropic cannot serialize malformed image data") from exc
                 converted.append({
                     "type": "image",
                     "source": {
@@ -2161,6 +2194,7 @@ def _convert_openai_content_to_anthropic(content):
 
 def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=False, tools=None):
     """Convert OpenAI-style messages to Anthropic format."""
+    _require_prefix_system_messages(messages)
     system_parts = []
     chat_messages = []
     for m in messages:
@@ -2173,21 +2207,27 @@ def _build_anthropic_payload(model, messages, temperature, max_tokens, stream=Fa
                 "content": [{
                     "type": "tool_result",
                     "tool_use_id": m.get("tool_call_id", ""),
-                    "content": m.get("content", ""),
+                    "content": _convert_openai_content_to_anthropic(m.get("content", "")),
                 }],
             })
         elif m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
             # Convert OpenAI assistant tool_calls to Anthropic format
             content = []
             if m.get("content"):
-                content.append({"type": "text", "text": m["content"]})
+                converted_content = _convert_openai_content_to_anthropic(m["content"])
+                if isinstance(converted_content, list):
+                    content.extend(converted_content)
+                else:
+                    content.append({"type": "text", "text": converted_content})
             for tc in m["tool_calls"]:
                 fn = tc.get("function") or {}
                 args_str = fn.get("arguments") or "{}"
                 try:
                     args = json.loads(args_str) if isinstance(args_str, str) else args_str
-                except (json.JSONDecodeError, TypeError):
-                    args = {}
+                except (json.JSONDecodeError, TypeError) as exc:
+                    raise ProviderSerializationError("Anthropic cannot serialize malformed tool arguments") from exc
+                if not isinstance(args, dict):
+                    raise ProviderSerializationError("Anthropic requires object-valued tool arguments")
                 content.append({
                     "type": "tool_use",
                     "id": tc.get("id", ""),
@@ -2343,44 +2383,152 @@ def _parse_anthropic_response(data: dict) -> str:
     )
 
 
-def _as_content_blocks(content) -> List[Dict]:
-    """Coerce a message `content` into a list of content blocks.
-
-    A list (multimodal: text + image parts) passes through; a non-empty string
-    becomes a single text block; None/empty yields no blocks. Used when merging
-    consecutive user messages so multimodal content isn't str()-ed away.
-    """
-    if isinstance(content, list):
-        return content
-    if content:
-        return [{"type": "text", "text": str(content)}]
-    return []
-
-
-def _is_untrusted_context_content(content) -> bool:
-    if isinstance(content, str):
-        return (
-            content.startswith("UNTRUSTED SOURCE DATA\n")
-            or "<<<UNTRUSTED_SOURCE_DATA>>>" in content
-        )
-    if isinstance(content, list):
-        return any(
-            isinstance(block, dict)
-            and block.get("type") == "text"
-            and _is_untrusted_context_content(block.get("text") or "")
-            for block in content
-        )
+def _has_reserved_delimiter(value, pattern) -> bool:
+    if isinstance(value, str):
+        return bool(pattern.search(value))
+    if isinstance(value, dict):
+        return any(_has_reserved_delimiter(item, pattern) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_reserved_delimiter(item, pattern) for item in value)
     return False
 
 
-# Some providers reject consecutive user messages.  When Odysseus injects
-# reference/search context as a user-scoped untrusted block immediately before
-# the real user request, we need a minimal assistant turn between them.  This
-# must not be natural language: visible acknowledgements have leaked back as
-# final answers ("Reference context received.").  U+2063 is an invisible
-# separator, so even if a weak model parrots it, the user does not see a fake
-# answer.
-_REFERENCE_CONTEXT_BOUNDARY = "\u2063"
+def _attach_server_context(messages: List[Dict]) -> List[Dict]:
+    """Serialize typed context at its causal anchor without changing inputs."""
+    from html import escape
+
+    if any(not isinstance(message, dict) for message in messages):
+        raise ProviderSerializationError("invalid message: expected a mapping")
+    for message in messages:
+        if message.get("role") in ("user", "assistant", "tool"):
+            for pattern, label in ((SERVER_INJECTED_DELIMITER, "Server Injected"),
+                                   (SERVER_TASK_DELIMITER, "Server Task Input")):
+                if any(_has_reserved_delimiter(message.get(key), pattern)
+                       for key in ("content", "tool_calls", "function_call")):
+                    raise ProviderSerializationError(f"reserved {label} delimiter in authored or tool content")
+    result = [dict(message) for message in messages]
+    auxiliary_tasks = set()
+    for index, message in enumerate(result):
+        if message.get("role") != "server_task":
+            continue
+        metadata = message.get("metadata") or {}
+        request_kind = metadata.get("request_kind")
+        if request_kind not in {"auxiliary", "group_participant"}:
+            raise ProviderSerializationError(
+                "server task requires an explicit auxiliary or group participant request kind"
+            )
+        if request_kind == "group_participant" and not all(
+            isinstance(metadata.get(key), str) and metadata[key].strip()
+            for key in ("group_turn_id", "participant_id", "attempt_id", "caller_kind")
+        ):
+            raise ProviderSerializationError("group participant task requires a bound invocation identity")
+        if request_kind == "group_participant" and metadata["caller_kind"] not in {"human", "internal_tool"}:
+            raise ProviderSerializationError("group participant task caller kind is invalid")
+        if request_kind == "group_participant":
+            from src.group_task_context import valid_group_task_message
+            if not valid_group_task_message(message, check_generation=False):
+                raise ProviderSerializationError("group participant task lacks a server-bound origin")
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise ProviderSerializationError("auxiliary task requires a textual objective")
+        auxiliary_tasks.add(index)
+        message["role"] = "user"  # disposable provider input, not a conversation artifact
+        message["content"] = "<Server Task Input>\n" + escape(content, quote=False) + "\n</Server Task Input>"
+    contexts = [i for i, message in enumerate(result) if message.get("role") == "server_context"]
+    if not contexts:
+        return result
+    anchors = [
+        i for i, message in enumerate(result)
+        if message.get("role") in ("user", "assistant", "tool")
+        and not (message.get("role") == "assistant"
+                 and not message.get("content") and not message.get("tool_calls"))
+    ]
+    if not anchors:
+        raise ProviderSerializationError("server context has no conversational anchor")
+    additions = {}
+    last_anchor = None
+    for index in contexts:
+        context = result[index]
+        metadata = context.get("metadata")
+        if not isinstance(metadata, dict) or not isinstance(metadata.get("source"), str) or not metadata["source"].strip():
+            raise ProviderSerializationError("server context requires source provenance")
+        previous = next((i for i in reversed(anchors) if i < index), None)
+        users = [i for i in anchors if i > index and result[i].get("role") == "user"]
+        following_user = users[0] if users else None
+        following = next((i for i in anchors if i > index), None)
+        association = metadata.get("association")
+        if association not in (None, "following_user", "previous_tool_result", "auxiliary_task_input"):
+            raise ProviderSerializationError("unsupported server context association")
+        if association == "following_user":
+            if following_user is None or following_user in auxiliary_tasks:
+                raise ProviderSerializationError("server context following-user association cannot be preserved")
+            # A compacted summary can precede retained assistant/tool history
+            # before the first uncovered user turn. Keep its association with
+            # that user instead of treating the intervening history as a new
+            # authored turn or rejecting a representable ordering.
+            anchor = following_user
+        elif association == "auxiliary_task_input":
+            if previous not in auxiliary_tasks:
+                raise ProviderSerializationError("auxiliary task input has no uninterrupted task anchor")
+            anchor = previous
+        elif association == "previous_tool_result":
+            if (previous is None or result[previous].get("role") != "tool"
+                    or not metadata.get("tool_call_id")
+                    or result[previous].get("tool_call_id") != metadata["tool_call_id"]):
+                raise ProviderSerializationError("server context tool-result association cannot be preserved")
+            anchor = previous
+        elif previous is not None and result[previous].get("role") == "tool":
+            anchor = previous
+        elif (previous is not None and result[previous].get("tool_calls")
+              and following is not None and result[following].get("role") == "tool"):
+            raise ProviderSerializationError("server context between tool call and result cannot preserve causal order")
+        elif previous is not None and following is not None and result[following].get("role") == "user":
+            anchor = following
+        elif previous is not None and result[previous].get("role") in ("user", "assistant"):
+            anchor = previous
+        elif following_user is not None:
+            anchor = following_user
+        elif previous is not None:
+            anchor = previous
+        else:
+            raise ProviderSerializationError("server context has no conversational anchor")
+        start, end = sorted((index, anchor))
+        if any(result[i].get("role") in ("system", "developer") for i in range(start + 1, end)):
+            raise ProviderSerializationError("server context crosses control message order")
+        if last_anchor is not None and anchor < last_anchor:
+            raise ProviderSerializationError("server context associations cannot preserve order")
+        last_anchor = anchor
+        source = escape(metadata["source"], quote=True)
+        content = context.get("content")
+        opening = f'<Server Injected source="{source}">\n'
+        if isinstance(content, str):
+            blocks = [{"type": "text", "text": opening + escape(content, quote=False) + "\n</Server Injected>"}]
+        elif isinstance(content, list):
+            blocks = [{"type": "text", "text": opening}]
+            for block in content:
+                if not isinstance(block, dict):
+                    raise ProviderSerializationError("unsupported server context content block")
+                if block.get("type") == "text":
+                    blocks.append({"type": "text", "text": escape(str(block.get("text") or ""), quote=False)})
+                elif block.get("type") == "image_url":
+                    blocks.append(dict(block))
+                else:
+                    raise ProviderSerializationError("unsupported server context content block")
+            blocks.append({"type": "text", "text": "\n</Server Injected>"})
+        else:
+            raise ProviderSerializationError("unsupported server context content")
+        additions.setdefault(anchor, []).extend(blocks)
+    for index, parts in additions.items():
+        content = result[index].get("content")
+        if isinstance(content, str) and all(part.get("type") == "text" for part in parts):
+            result[index]["content"] = content + "\n\n" + "\n\n".join(part["text"] for part in parts)
+        elif isinstance(content, str):
+            result[index]["content"] = [{"type": "text", "text": content}, *parts]
+        elif isinstance(content, list):
+            result[index]["content"] = [*content, *parts]
+        else:
+            raise ProviderSerializationError("server context anchor cannot carry text")
+    return [message for message in result if message.get("role") != "server_context"]
 
 
 def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
@@ -2396,13 +2544,38 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
     """
     allowed = {"role", "content", "name", "tool_call_id", "tool_calls", "function_call", "reasoning_content"}
     cleaned = []
-    for msg in messages or []:
+    prepared = []
+    for message in messages or []:
+        if not isinstance(message, dict):
+            prepared.append(message)
+            continue
+        metadata = message.get("metadata")
+        if message.get("role") == "system" and isinstance(metadata, dict) and metadata.get("compacted") is True:
+            # A compaction record is a derived history artifact, not a provider
+            # system instruction. Convert it at the shared serialization edge
+            # so every live/provider path uses the same scoped association.
+            item = dict(message)
+            context_metadata = dict(metadata)
+            context_metadata["source"] = "conversation compaction summary"
+            context_metadata["association"] = "following_user"
+            item["role"] = "server_context"
+            item["metadata"] = context_metadata
+            prepared.append(item)
+        elif is_research_spinoff_message(message):
+            # Defense in depth: even if a raw stored Research Discuss primer
+            # bypassed get_context_messages() / conversation(), never emit it
+            # with provider system authority.
+            prepared.append(research_spinoff_context_message(message.get("content"), metadata))
+        else:
+            prepared.append(message)
+    serialized = _attach_server_context(prepared)
+    for msg in serialized:
         if not isinstance(msg, dict):
             continue
         item = {k: v for k, v in msg.items() if k in allowed and v is not None}
         role = item.get("role")
         if not role:
-            continue
+            raise ProviderSerializationError("message missing role")
         if role == "assistant":
             # Re-add an explicit content=None when the message is tool-calls-only
             # (the None was stripped above) so the provider gets the spec-correct
@@ -2411,19 +2584,20 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
                 item["content"] = None
             if "content" in item or item.get("tool_calls"):
                 cleaned.append(item)
+            else:
+                raise ProviderSerializationError("empty assistant message cannot be serialized faithfully")
         elif role == "tool":
             if "content" in item and "tool_call_id" in item:
                 cleaned.append(item)
+            else:
+                raise ProviderSerializationError("tool result is missing content or tool_call_id")
         elif "content" in item:
             cleaned.append(item)
+        else:
+            raise ProviderSerializationError("message missing content")
 
-    # Repair tool-call adjacency before sending to any OpenAI-compatible
-    # provider. Trimming/compaction/retries can leave `role:"tool"` messages
-    # without their immediately-preceding assistant `tool_calls` parent, which
-    # DeepSeek rejects with:
-    # "Messages with role 'tool' must be a response to a preceding message with
-    # 'tool_calls'". Also strip unanswered assistant tool_calls; some providers
-    # reject those as incomplete conversations.
+    # Validate tool-call adjacency before sending to any provider. Silently
+    # pruning a call or a receipt would misrepresent execution history.
     repaired: List[Dict] = []
     i = 0
     while i < len(cleaned):
@@ -2431,11 +2605,7 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
         role = msg.get("role")
 
         if role == "tool":
-            # Orphan tool result. There is no valid assistant tool_calls parent
-            # immediately before this batch, so it cannot be sent.
-            logger.debug("Dropping orphan tool message before provider request")
-            i += 1
-            continue
+            raise ProviderSerializationError("orphan tool result in provider request")
 
         tool_calls = msg.get("tool_calls") if role == "assistant" else None
         if not tool_calls:
@@ -2458,17 +2628,13 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
                 answered_ids.append(tid)
                 tool_batch.append(cleaned[j])
             else:
-                logger.debug("Dropping unmatched/duplicate tool message before provider request")
+                raise ProviderSerializationError("unmatched or duplicate tool result in provider request")
             j += 1
 
-        if not tool_batch:
-            plain = {k: v for k, v in msg.items() if k != "tool_calls"}
-            if (plain.get("content") or "").strip():
-                repaired.append(plain)
-            else:
-                logger.debug("Dropping unanswered assistant tool_calls before provider request")
-            i = j
-            continue
+        if not call_ids or len(set(call_ids)) != len(call_ids) or len(call_ids) != len(tool_calls):
+            raise ProviderSerializationError("invalid native tool call identifiers in provider request")
+        if set(answered_ids) != expected:
+            raise ProviderSerializationError("incomplete native tool batch in provider request")
 
         answered = set(answered_ids)
         pruned_calls = [
@@ -2481,49 +2647,9 @@ def _sanitize_llm_messages(messages: List[Dict]) -> List[Dict]:
             fixed["content"] = None
         repaired.append(fixed)
         repaired.extend(tool_batch)
-        if len(pruned_calls) != len(tool_calls):
-            logger.debug("Pruned unanswered assistant tool_calls before provider request")
         i = j
 
-    # Merge consecutive user messages to satisfy strict role alternation
-    # requirements after invalid tool-call fragments have been removed.
-    merged: List[Dict] = []
-    for item in repaired:
-        if not merged:
-            merged.append(item)
-            continue
-
-        last = merged[-1]
-        if last.get("role") == "user" and item.get("role") == "user":
-            if _is_untrusted_context_content(last.get("content")):
-                merged.append({"role": "assistant", "content": _REFERENCE_CONTEXT_BOUNDARY})
-                merged.append(item)
-                continue
-            last_copy = dict(last)
-            lc = last_copy.get("content")
-            ic = item.get("content")
-            if isinstance(lc, list) or isinstance(ic, list):
-                # Preserve multimodal content blocks (e.g. an image part) by
-                # concatenating the block lists. str()-ing a list turned an
-                # image message into its Python repr and dropped the image.
-                merged_blocks = _as_content_blocks(lc) + _as_content_blocks(ic)
-                if merged_blocks:
-                    last_copy["content"] = merged_blocks
-                else:
-                    last_copy.pop("content", None)
-            else:
-                last_str = str(lc) if lc is not None else ""
-                item_str = str(ic) if ic is not None else ""
-                new_content = "\n\n".join(part for part in (last_str, item_str) if part)
-                if new_content:
-                    last_copy["content"] = new_content
-                else:
-                    last_copy.pop("content", None)
-            merged[-1] = last_copy
-        else:
-            merged.append(item)
-
-    return merged
+    return repaired
 
 
 def _normalize_anthropic_url(url: str) -> str:
@@ -2741,18 +2867,7 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: Optional[f
 
     messages_copy = _sanitize_llm_messages(messages)
 
-    # Consolidate multiple system messages into one at the start.
-    sys_parts = []
-    non_sys = []
-    for m in messages_copy:
-        if m.get("role") == "system":
-            sys_parts.append(m.get('content') or '')
-        else:
-            non_sys.append(m)
-    if sys_parts:
-        messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
-    else:
-        messages_copy = non_sys
+    messages_copy = _consolidate_prefix_system_messages(messages_copy)
 
     provider = _detect_provider(url)
     max_tokens = _output_budget_with_reserve(provider, url, model, max_tokens, messages_copy, thinking_mode)
@@ -2920,6 +3035,8 @@ def _failover_decision(error, cands, index):
     The one decision point for every fallback helper (see ``src.llm_failover``
     for the table). The last candidate never switches; there is nowhere to go.
     """
+    if isinstance(error, ProviderSerializationError):
+        return False, "provider request cannot be serialized faithfully"
     following = cands[index + 1] if index + 1 < len(cands) else None
     larger = False
     if following is not None and _llm_failover.is_context_overflow(error):
@@ -3134,18 +3251,7 @@ async def llm_call_async(
     provider = _detect_provider(url)
     messages_copy = _sanitize_llm_messages(messages)
 
-    # Consolidate multiple system messages into one at the start.
-    sys_parts = []
-    non_sys = []
-    for m in messages_copy:
-        if m.get("role") == "system":
-            sys_parts.append(m.get('content') or '')
-        else:
-            non_sys.append(m)
-    if sys_parts:
-        messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
-    else:
-        messages_copy = non_sys
+    messages_copy = _consolidate_prefix_system_messages(messages_copy)
 
     max_tokens = await provider_wait(
         _output_budget_with_reserve,
@@ -3307,6 +3413,7 @@ async def llm_call_async(
 
     if context_run is not None:
         context_run.prepared(messages, provider=provider)
+        context_run.rendered(messages_copy)
     call_timeout = _call_timeout(timeout)
     # max_retries is the total number of attempts; None means the setting.
     retry_policy = _llm_retry.RetryPolicy.from_settings(max_retries)
@@ -3506,13 +3613,25 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
             **({"context_run": context_run} if context_run is not None else {}),
         )
 
+    async def safe_stream():
+        try:
+            async with aclosing(open_stream()) as stream:
+                async for chunk in stream:
+                    yield chunk
+        except ProviderSerializationError as error:
+            yield 'event: error\ndata: ' + json.dumps({
+                'error': f'Provider request incompatible: {error}',
+                'code': 'provider_incompatible', 'status': 400,
+                'fallback_eligible': False,
+            }) + '\n\n'
+
     if _gives_way(target_url, workload):
         # Nobody watches background output live. Hold it until the reply is
         # complete, so a repeated call never leaves half of an earlier one.
         async def collect() -> List[str]:
             chunks: List[str] = []
             deadline = time.monotonic() + stream_deadline_seconds(timeout)
-            async with aclosing(open_stream()) as stream:
+            async with aclosing(safe_stream()) as stream:
                 async for chunk in stream:
                     chunks.append(chunk)
                     if time.monotonic() > deadline:
@@ -3525,7 +3644,7 @@ async def stream_llm(url: str, model: str, messages: List[Dict], temperature: Op
         return
 
     async with _local_model_slot(target_url, model, workload):
-        async for chunk in open_stream():
+        async for chunk in safe_stream():
             yield chunk
 
 
@@ -3549,19 +3668,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     provider = _detect_provider(url)
     messages_copy = _sanitize_llm_messages(messages)
 
-    # Consolidate multiple system messages into one at the start.
-    # Some models (e.g. Qwen3.5) reject system messages that aren't first.
-    sys_parts = []
-    non_sys = []
-    for m in messages_copy:
-        if m.get("role") == "system":
-            sys_parts.append(m.get('content') or '')
-        else:
-            non_sys.append(m)
-    if sys_parts:
-        messages_copy = [{"role": "system", "content": "\n\n".join(sys_parts)}] + non_sys
-    else:
-        messages_copy = non_sys
+    messages_copy = _consolidate_prefix_system_messages(messages_copy)
 
     # Room to think, then never more than the model reports it can write.
     if max_tokens and max_tokens > 0:
@@ -3656,6 +3763,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     degenerate_guard = _DegenerateStreamGuard(model)
     if context_run is not None:
         context_run.prepared(messages, provider=provider)
+        context_run.rendered(messages_copy)
 
     # ── ChatGPT Subscription / Codex Responses streaming ──
     if provider == "chatgpt-subscription":
@@ -4583,6 +4691,15 @@ def _stream_error_fallback_override(err_chunk: Optional[str]) -> Optional[bool]:
     return None
 
 
+def _stream_error_is_incompatibility(err_chunk: str) -> bool:
+    """Identify our explicit serialization failure, not a generic provider error."""
+    try:
+        return any(json.loads(line[6:]).get('code') == 'provider_incompatible'
+                   for line in err_chunk.splitlines() if line.startswith('data: '))
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
 def _stream_error_text(err_chunk: Optional[str]) -> str:
     """Collect provider error fields used by context-window recovery."""
 
@@ -4988,6 +5105,7 @@ def _request_factory_error_chunk(error: Exception, status: Optional[int]) -> str
     payload = {
         # Our own words, and the only preparation error a person can act on.
         "error": error.detail if isinstance(error, InstructionsDoNotFit)
+        else f"Provider request incompatible: {error}" if isinstance(error, ProviderSerializationError)
         else f"Model request preparation failed (HTTP {wire_status})",
         "status": wire_status,
     }
@@ -5221,7 +5339,7 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                         eligible, reason = False, ""
                     else:
                         switch, reason = await provider_wait(_failover_decision, chunk, cands, i)
-                        eligible = (
+                        eligible = False if _stream_error_is_incompatibility(chunk) else (
                             switch
                             if eligible_statuses is None
                             else (

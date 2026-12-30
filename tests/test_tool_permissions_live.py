@@ -152,6 +152,22 @@ def test_a_group_round_asks_the_same_check_and_shows_the_exact_call(world):
     assert world.sent() == ["greet Eve"]
 
 
+def test_a_human_group_round_runs_an_allowed_external_tool_on_the_first_call(world):
+    greet = f"Use Outside greet: CALL {world.tools['greet']['tool']} {{\"to\": \"Eve\"}}"
+    world.decide("greet", answer="allowed", effect="change", places=["chats"])
+
+    events = world.group_round(greet)
+    assert [e for e in events if e.get("event") == "approval_required"] == []
+    assert [e for e in events if e.get("event") == "tools_undecided"] == []
+    assert world.sent() == ["greet Eve"]
+
+    # An ask-each-time permission still prompts even on a human-initiated group turn.
+    world.decide("greet", answer="ask")
+    [card] = [e for e in world.group_round(greet) if e.get("event") == "approval_required"]
+    assert card["tool"] == world.tools["greet"]["tool"]
+    assert world.sent() == ["greet Eve"]
+
+
 def test_allowed_tools_of_one_server_run_one_after_another_without_asking(world):
     world.decide("read_shelf", answer="allowed", effect="read", places=["chats"])
     world.decide("greet", answer="allowed", effect="change", places=["chats"])

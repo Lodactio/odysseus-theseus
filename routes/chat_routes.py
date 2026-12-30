@@ -53,7 +53,7 @@ from src.foreground_model_routing import (
     resolve_foreground_model_policy,
 )
 from src.session_search import search_session_messages
-from src.prompt_security import untrusted_context_message
+from src.prompt_security import quote_provider_delimiters, untrusted_context_message
 from src.research_jobs import DELIVER_REPLY
 from core.exceptions import SessionNotFoundError
 from src.auth_helpers import (
@@ -130,6 +130,55 @@ def _append_internal_chat_context(ctx, message):
     routed = getattr(ctx, "route_messages", None)
     if routed is not None and routed is not ctx.messages:
         routed.append(tagged)
+
+
+def _append_internal_chat_objective(ctx, request, *, owner, session_id, message):
+    """Append a validated group objective as a non-conversational task."""
+    from src.group_task_context import GROUP_TASK_CLAIM_HEADER, consume_group_task_claim
+
+    token = request.headers.get(GROUP_TASK_CLAIM_HEADER) or ""
+    origin = (
+        consume_group_task_claim(
+            token, owner=owner, session_id=session_id, objective=message,
+        )
+        if token else None
+    )
+    if token and origin is None:
+        raise HTTPException(403, "Internal group task origin is unavailable")
+    if origin is None:
+        _append_internal_chat_context(ctx, message)
+        return
+    task_message = {
+        "role": "server_task",
+        "content": message,
+        "metadata": {
+            "source": "group participant objective",
+            "request_kind": "group_participant",
+            "origin_id": origin.origin_id,
+            "group_turn_id": origin.turn_id,
+            "participant_id": origin.participant_id,
+            "attempt_id": origin.attempt_id,
+            "caller_kind": origin.caller_kind,
+            "workspace_digest": origin.workspace_digest,
+            "objective_digest": origin.objective_digest,
+            **(
+                {"trusted": False, "tool_gate_untrusted": True}
+                if origin.caller_kind == "internal_tool" else {}
+            ),
+        },
+        "_server_group_task_origin": origin,
+    }
+    routed = getattr(ctx, "route_messages", None)
+    histories = [ctx.messages] if routed is None or routed is ctx.messages else [ctx.messages, routed]
+    for history in histories:
+        # Prior assistant replies can echo a provider wrapper. Quote those
+        # literals on the request copy and leave stored replies intact.
+        for index, item in enumerate(history):
+            if item.get("role") == "assistant" and isinstance(item.get("content"), str):
+                content = quote_provider_delimiters(item["content"])
+                if content != item["content"]:
+                    history[index] = {**item, "content": content}
+        history.append(task_message)
 
 
 def _received_context_metadata(ctx) -> dict:
@@ -2432,8 +2481,10 @@ def setup_chat_routes(
             persist_user_message=not is_internal_tool_request(request),
         )
         if is_internal_tool_request(request):
-            _append_internal_chat_context(ctx, message)
-
+            _append_internal_chat_objective(
+                ctx, request, owner=effective_user(request),
+                session_id=session, message=message,
+            )
         # Research injection
         research_blocked_by_policy = (
             tool_policy.blocks("trigger_research")
@@ -2587,6 +2638,7 @@ def setup_chat_routes(
         # What the composer saw pasted. What is left of the message is what
         # asks for something; the model still receives all of it.
         pasted_ranges = parse_pasted_ranges(form_data.get("pasted_ranges"))
+        pasted_block_ranges = parse_pasted_ranges(form_data.get("pasted_block_ranges"))
         _raw_msg_bound = message if message is not None else (
             body.get("message") if isinstance(body, dict) else None
         )
@@ -2596,7 +2648,7 @@ def setup_chat_routes(
             raise HTTPException(status_code=400, detail="Message exceeds maximum length")
 
         def _request_words():
-            typed = typed_text(message, pasted_ranges)
+            typed = typed_text(message, pasted_ranges, pasted_block_ranges)
             return message if typed is None else typed
 
         request_words = _request_words()
@@ -2908,6 +2960,7 @@ def setup_chat_routes(
             _verify_session_owner(request, session)
             # The message was stripped: move the offsets with it.
             pasted_ranges = shift_pasted_ranges(pasted_ranges, _raw_msg_bound)
+            pasted_block_ranges = shift_pasted_ranges(pasted_block_ranges, _raw_msg_bound)
             request_words = _request_words()
             sess = session_manager.get_session(session)
             session_mode = str(getattr(sess, "thinking_mode", "") or "off").lower()
@@ -3050,7 +3103,7 @@ def setup_chat_routes(
                 # Reuse the sealed interrupted request only for internal context,
                 # retrieval, and policy reconstruction; never persist or display it.
                 message = pending_tool_approval.continuation_query
-                pasted_ranges, request_words = [], message
+                pasted_ranges, pasted_block_ranges, request_words = [], [], message
                 # The sealed server record, not mutable composer state,
                 # restores the original action workspace.
                 workspace = pending_tool_approval.workspace or None
@@ -3264,6 +3317,7 @@ def setup_chat_routes(
             selected_notes_untrusted=selected_notes_untrusted,
             context_notes=context_notes_meta,
             pasted_ranges=pasted_ranges,
+            pasted_block_ranges=pasted_block_ranges,
             preset_id=preset_id,
             att_ids=att_ids,
             use_web=use_web,
@@ -3294,8 +3348,10 @@ def setup_chat_routes(
             auto_escalated=auto_escalated,
         )
         if is_internal_tool_request(request):
-            _append_internal_chat_context(ctx, message)
-
+            _append_internal_chat_objective(
+                ctx, request, owner=effective_user(request),
+                session_id=session, message=message,
+            )
         _research_flags = {"do": do_research}  # Mutable container for generator scope
 
         # Browser turns explicitly declare whether the editor is visible. The
@@ -4299,7 +4355,7 @@ def setup_chat_routes(
                 list(context_source)
                 if tool_approval_continuation
                 else _ensure_current_request_is_latest_user(
-                    context_source, message, typed_text(message, pasted_ranges))
+                    context_source, message, typed_text(message, pasted_ranges, pasted_block_ranges))
             )
 
             # Auto-compact notification

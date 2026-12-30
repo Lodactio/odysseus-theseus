@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 
 def start_turn(store: JobStore, owner: str, generation: float | None, turn_id: str,
-               digest: str) -> Claim | None:
+               digest: str, *, context_options: dict | None = None) -> Claim | None:
     """A duplicate POST cannot start another attempt, even on a different server."""
     caller = Caller(owner, CallerKind.APP)
     # Cancellation fences local writes. It cannot prove that a request
@@ -35,6 +35,7 @@ def start_turn(store: JobStore, owner: str, generation: float | None, turn_id: s
                 JobInput("Group turn", options={
                     "request_digest": digest, "owner_created": generation,
                     "cancel_event": {"event": "round_cancelled", "turn_id": turn_id},
+                    **dict(context_options or {}),
                 }),
                 subject=turn_id, repeat_key=turn_id,
             )

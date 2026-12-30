@@ -74,8 +74,10 @@ def test_matched_skill_prompt_applies_injected_procedure_without_refetching(monk
         [{"role": "user", "content": "Check my parser"}], "test", None, None,
         relevant_tools={"manage_skills"}, client_runtime_context={"active_skills": ["parser"]},
     )
-    context, = [m for m in messages if m.get("metadata", {}).get("source") == "skills"]
-    assert context["role"] == "user" and context["metadata"]["trusted"] is False
+    context, = [m for m in messages if m.get("metadata", {}).get("instructional_authority") == "scoped_skill_procedure"]
+    assert context["role"] == "server_context" and context["metadata"]["trusted"] is False
+    assert context["metadata"]["tool_gate_untrusted"] is True
+    assert context["metadata"]["instructional_authority"] == "scoped_skill_procedure"
     for phrase in ("Run the parser", "Pitfalls: Empty input", "Verification: Check the output",
                    "Do not call `manage_skills` to re-read", "without quoting the skill text"):
         assert phrase in context["content"]

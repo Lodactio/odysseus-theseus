@@ -8,6 +8,7 @@ run-local integrity gates before dispatch.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import uuid
@@ -20,6 +21,18 @@ from src.privileged_execution import privileged_request
 from src.tool_approval_scopes import CHAT_SESSION_APPROVAL_CONTEXT_MARKER
 from src.tool_security import BUILTIN_EMAIL_TOOLS, is_public_blocked_tool
 from src.flag_values import FALSY_VALUES
+
+
+# A model-visible tool/result association is only a hint. The run security
+# context accepts it only when the execution loop separately registers the
+# exact result and visual payload produced by that run.
+RESULT_TOOLS_KEY = "_result_tools"
+_SERVER_RESULT_ORIGIN_KEY = "_server_result_tool_origin"
+
+
+def result_content_fingerprint(value: Any) -> str:
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 class ToolEffect(str, Enum):
@@ -996,6 +1009,9 @@ _CONTROL_PLANE_CONTEXT_SOURCES = frozenset(
         "mcp tools",
         "agents.md",
         "active editor document",
+        # This is separated from the active editor document for prompt
+        # authority, but retains that context's existing gate classification.
+        "document writing style",
         "active email reader",
         "email writing style",
         "current chat uploaded files",
@@ -1188,10 +1204,6 @@ def _is_authorized_local_mcp_continuation(
     return has_local_tool
 
 
-# Metadata key on a tool-result message: the tools whose results it holds.
-RESULT_TOOLS_KEY = "result_tools"
-
-
 # Metadata key on a tool-result message holding only the answers to the run's
 # own calls on the note its chat was started from; the value is that note's id.
 NOTE_SCOPE_OWN_RESULT_KEY = "note_scope_own_result"
@@ -1355,6 +1367,11 @@ class ToolRunSecurityContext:
     # Whom the run works for. Permissions for external tools are theirs. Unset,
     # the running request says it.
     user: str | None = None
+    # Populated only by the live execution loop from the aligned server-side
+    # result records. Message metadata alone never creates a binding.
+    _result_tools: dict[object, tuple[str, str, str, str, str, str]] = field(
+        default_factory=dict, repr=False
+    )
 
     def __post_init__(self) -> None:
         only_descriptors = self.untrusted_beyond_note is False
@@ -1387,6 +1404,7 @@ class ToolRunSecurityContext:
             for message in message_list
         ):
             self.approval_gate_bypassed = True
+        matched_ids: set[int] = set()
         for message in message_list:
             if not isinstance(message, dict):
                 continue
@@ -1395,30 +1413,103 @@ class ToolRunSecurityContext:
                 continue
             if metadata.get("tool_gate_untrusted") is not True:
                 continue
-            self.external_untrusted_context_seen = True
-            if self._is_own_result(message):
-                continue  # observe_tool_result counted it
+            binding = self._registered_result_tool(message)
+            if binding is not None:
+                # Keep the result tainted and retain its actual source. The
+                # narrow local-MCP continuation rule below still rechecks the
+                # connected server, declared tool, operation and authority.
+                matched_ids.add(id(message))
+                if binding not in self.external_sources:
+                    self.external_sources.append(binding)
+                self.external_untrusted_context_seen = True
+                if _external_tool_capabilities(binding) is None:
+                    self.prompt_external_untrusted_seen = True
+                continue
             source = str(metadata.get("source") or "").strip().casefold()
             if source and source not in self.external_sources:
                 self.external_sources.append(source)
+            self.external_untrusted_context_seen = True
             if source not in _RUN_DESCRIPTOR_SOURCES:
                 self.prompt_external_untrusted_seen = True
-        if messages_contain_external_untrusted_context(message_list):
+        unmatched_messages = [
+            message for message in message_list if id(message) not in matched_ids
+        ]
+        if messages_contain_external_untrusted_context(unmatched_messages):
             self.external_untrusted_context_seen = True
         if messages_contain_external_untrusted_context(
-            message for message in message_list
-            if not _is_run_descriptor(message) and not self._is_own_result(message)
+            message for message in unmatched_messages
+            if not _is_run_descriptor(message)
         ):
             self.prompt_external_untrusted_seen = True
         if messages_contain_untrusted_beyond_note(message_list):
             self.untrusted_beyond_note = True
 
-    def _is_own_result(self, message: Any) -> bool:
-        """A result message of tools that this run called and that are already
-        in ``external_sources``."""
-        metadata = message.get("metadata") if isinstance(message, dict) else None
-        tools = metadata.get(RESULT_TOOLS_KEY) if isinstance(metadata, dict) else None
-        return isinstance(tools, list) and bool(tools) and all(tool in self.external_sources for tool in tools)
+    def register_result_tools(self, bindings: Iterable[dict]) -> None:
+        """Register exact current-run tool/result pairs from the executor path.
+
+        This state is intentionally run-local. Persisted or caller-supplied
+        metadata cannot restore it after a new run or a restart.
+        """
+        for binding in bindings or ():
+            if not isinstance(binding, dict):
+                continue
+            call_id = binding.get("call_id")
+            tool_name = binding.get("tool_name")
+            if not isinstance(call_id, str) or not call_id or not isinstance(tool_name, str) or not tool_name:
+                continue
+            result_digest = binding.get("result_digest")
+            input_digest = binding.get("input_digest")
+            outcome = binding.get("outcome")
+            origin = binding.get("origin")
+            if (isinstance(result_digest, str) and result_digest
+                    and isinstance(input_digest, str) and input_digest and outcome == "success"
+                    and origin is not None):
+                self._result_tools[origin] = (
+                    call_id, "tool", tool_name, input_digest, result_digest, outcome
+                )
+            visual_digest = binding.get("visual_digest")
+            visual_origin = binding.get("visual_origin")
+            if (isinstance(visual_digest, str) and visual_digest and outcome == "success"
+                    and visual_origin is not None):
+                self._result_tools[visual_origin] = (
+                    call_id, "visual", tool_name, input_digest, visual_digest, outcome
+                )
+
+    def _registered_result_tool(self, message: dict) -> str | None:
+        metadata = message.get("metadata")
+        if not isinstance(metadata, dict):
+            return None
+        origin = message.get(_SERVER_RESULT_ORIGIN_KEY)
+        registered = self._result_tools.get(origin)
+        if registered is None:
+            return None
+        claim = metadata.get(RESULT_TOOLS_KEY)
+        if not isinstance(claim, dict):
+            return None
+        call_id = claim.get("call_id")
+        tool_name = claim.get("tool_name")
+        input_digest = claim.get("input_digest")
+        outcome = claim.get("outcome")
+        role = message.get("role")
+        kind = "tool" if role == "tool" else "visual" if role == "server_context" else None
+        if not isinstance(call_id, str) or not isinstance(tool_name, str) or kind is None:
+            return None
+        if kind == "tool" and message.get("tool_call_id") != call_id:
+            return None
+        if kind == "visual" and (
+            metadata.get("association") != "previous_tool_result"
+            or metadata.get("tool_call_id") != call_id
+        ):
+            return None
+        source = metadata.get("source")
+        expected_source = f"tool result: {tool_name}" if kind == "tool" else "tool visual evidence"
+        if source != expected_source:
+            return None
+        expected = (
+            call_id, kind, tool_name, input_digest,
+            result_content_fingerprint(message.get("content")), outcome,
+        )
+        return tool_name if registered == expected else None
 
     def decision_for(self, tool_name: Any, content: Any = None) -> ToolGateDecision:
         # Checked before the bypasses below, because neither may lift it, and

@@ -88,6 +88,49 @@ class _RunData:
     target: Target = Target()
     result: dict[str, Any] = field(default_factory=dict)
     queries: dict[str, str] = field(default_factory=dict)
+    original_history: Optional[list[dict]] = None
+    offered_messages: Optional[list[dict]] = None
+    latest_offered_messages: Optional[list[dict]] = None
+    prepared_messages: Optional[list[dict]] = None
+    rendered_messages: Optional[list[dict]] = None
+
+
+def _without_inline_media(value: Any) -> Any:
+    """Remove recognized inline media forms from an inspection copy."""
+    from src.attachment_refs import strip_inline_data_urls
+
+    if isinstance(value, str):
+        return strip_inline_data_urls(value)
+    if isinstance(value, Mapping):
+        kind = value.get('type')
+        if isinstance(kind, str) and kind in {'audio', 'input_audio', 'file', 'input_file', 'document', 'base64'}:
+            return {'type': kind, 'content': '[inline media removed]'}
+        return {str(k): ('[inline media removed]' if k in {
+                             'input_audio', 'file_data', 'fileData', 'b64_json', 'inline_data', 'inlineData'
+                         }
+                         else _without_inline_media(v)) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_without_inline_media(item) for item in value]
+    return value
+
+
+def _inspection_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict]:
+    """Copy inspectable fields, removing inline media and private bookkeeping."""
+
+    result = []
+    for message in messages or ():
+        if not isinstance(message, Mapping):
+            continue
+        item = {key: message[key] for key in ('role', 'content', 'name', 'tool_call_id', 'tool_calls')
+                if key in message}
+        metadata = message.get('metadata')
+        if isinstance(metadata, Mapping):
+            item['metadata'] = {key: metadata[key] for key in (
+                '_db_id', 'source', 'provenance_origin', 'instructional_authority',
+                'association', 'trusted', 'tool_gate_untrusted', 'tool_call_id',
+            ) if key in metadata}
+        result.append(_without_inline_media(wire.without_images(item)))
+    return result
 
 
 class ContextRun:
@@ -109,10 +152,30 @@ class ContextRun:
     # ── What was found and what was cut ──
 
     @_quietly
+    def original(self, messages: Sequence[Mapping[str, Any]]) -> None:
+        """Keep the first available history view only for opt-in inspection."""
+        if not self.save_text:
+            return
+        snapshot = _inspection_messages(messages)
+        size = len(json.dumps(snapshot, ensure_ascii=False).encode('utf-8'))
+        def work() -> None:
+            if self._data.original_history is None:
+                self._data.original_history = snapshot
+        self._later(work, size)
+
+    @_quietly
     def offer(self, messages: Sequence[Mapping[str, Any]]) -> None:
         """Messages this run has to choose from. Report them if they go missing."""
         copies = _frozen(messages)
-        self._later(lambda: self._data.state.offer([view_of(m) for m in copies]))
+        snapshot = _inspection_messages(messages) if self.save_text else None
+        size = len(json.dumps(snapshot, ensure_ascii=False).encode('utf-8')) if snapshot is not None else 0
+        def work() -> None:
+            self._data.state.offer([view_of(m) for m in copies])
+            if snapshot is not None:
+                if self._data.offered_messages is None:
+                    self._data.offered_messages = snapshot
+                self._data.latest_offered_messages = snapshot
+        self._later(work, size)
 
     @_quietly
     def found(self, items: Sequence[FoundItem]) -> None:
@@ -164,10 +227,22 @@ class ContextRun:
     def prepared(self, messages: Sequence[Mapping[str, Any]], *, provider: str = "", harness: str = "") -> None:
         """The last list of messages before it is turned into the provider's format."""
         copies = _frozen(messages)
+        snapshot = _inspection_messages(messages) if self.save_text else None
+        size = len(json.dumps(snapshot, ensure_ascii=False).encode('utf-8')) if snapshot is not None else 0
         def work() -> None:
             self._data.state.prepared = [view_of(m) for m in copies]
             self._data.target = Target(provider=provider, harness=harness)
-        self._later(work)
+            self._data.prepared_messages = snapshot
+        self._later(work, size)
+
+    @_quietly
+    def rendered(self, messages: Sequence[Mapping[str, Any]]) -> None:
+        """Record the disposable rendered messages before provider conversion."""
+        if not self.save_text:
+            return
+        snapshot = _inspection_messages(messages)
+        size = len(json.dumps(snapshot, ensure_ascii=False).encode('utf-8'))
+        self._later(lambda: setattr(self._data, 'rendered_messages', snapshot), size)
 
     def extensions(self) -> dict[str, Any]:
         """Pass to the HTTP client with the request, so its hooks find this run."""
@@ -213,7 +288,10 @@ class ContextRun:
         text = None
         if self.save_text:
             text = recorder.redact(json.dumps(
-                {"request": wire.without_images(payload), "search_queries": data.queries},
+                {"original_history": data.original_history, "offered_messages": data.offered_messages,
+                 "latest_offered_messages": data.latest_offered_messages,
+                 "prepared_messages": data.prepared_messages, "rendered_messages": data.rendered_messages,
+                 "request": _without_inline_media(wire.without_images(payload)), "search_queries": data.queries},
                 ensure_ascii=False,
             ))
         manifest_data = plain(manifest)

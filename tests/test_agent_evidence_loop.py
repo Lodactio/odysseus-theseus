@@ -1,5 +1,8 @@
 import asyncio
 import json
+from copy import deepcopy
+
+import pytest
 
 import src.agent_loop as agent_loop
 from src.tool_parsing import ToolBlock
@@ -16,7 +19,7 @@ def _events(chunks):
     return parsed
 
 
-def test_deepseek_flash_visual_continuation_flattens_only_tool_visual_history():
+def test_deepseek_flash_visual_continuation_reports_lossy_history_incompatibility():
     messages = [
         {"role": "system", "content": "system contract"},
         {"role": "user", "content": "original task"},
@@ -29,7 +32,7 @@ def test_deepseek_flash_visual_continuation_flattens_only_tool_visual_history():
         },
         {"role": "tool", "tool_call_id": "c1", "content": "preview follows"},
         {
-            "role": "user",
+            "role": "server_context",
             "metadata": {"source": "tool visual evidence", "trusted": False},
             "content": [
                 {"type": "text", "text": "Visual evidence returned by tool execution."},
@@ -38,11 +41,10 @@ def test_deepseek_flash_visual_continuation_flattens_only_tool_visual_history():
         },
     ]
 
-    flattened = agent_loop._deepseek_flash_visual_continuation(messages, "original task")
-
-    assert [message["role"] for message in flattened] == ["system", "user"]
-    assert "original task" in flattened[-1]["content"][0]["text"]
-    assert flattened[-1]["content"][1]["image_url"]["url"].endswith("AAA")
+    original = deepcopy(messages)
+    with pytest.raises(ValueError, match="DeepSeek.*visual"):
+        agent_loop._deepseek_flash_visual_continuation(messages, "original task")
+    assert messages == original
     assert agent_loop._deepseek_flash_visual_continuation(
         messages[:-1], "original task"
     ) is None

@@ -221,13 +221,13 @@ async def test_changed_instructions_do_change_the_system_prefix(monkeypatch):
 # 2. current_datetime_context_message returns a user-role message
 # --------------------------------------------------------------------------- #
 
-def test_current_datetime_is_user_role_message_not_system():
+def test_current_datetime_is_server_context_not_system():
     from datetime import datetime, timezone
     from src.user_time import current_datetime_context_message, clear_user_time_context
 
     clear_user_time_context()
     msg = current_datetime_context_message(datetime(2026, 6, 7, 9, 16, tzinfo=timezone.utc))
-    assert msg["role"] == "user"
+    assert msg["role"] == "server_context"
     assert "Current date and time" in msg["content"]
 
 

@@ -191,6 +191,106 @@ def test_successful_local_mcp_result_remains_untrusted(declared):
     assert context.external_sources == [READ_TOOL]
 
 
+def test_server_bound_visual_result_preserves_same_stdio_continuation_without_trusting_it(
+    declared,
+):
+    from copy import deepcopy
+    from src.agent_loop import _append_tool_results
+    from src.prompt_security import untrusted_context_message
+
+    result = {
+        "success": True,
+        "output": "runtime visual result",
+        "images": [{"mimeType": "image/png", "data": "AA=="}],
+    }
+    messages = []
+    bindings = _append_tool_results(
+        messages,
+        "",
+        [{"id": "call-visual-1", "name": READ_TOOL, "arguments": "{}"}],
+        ["runtime visual result"],
+        ["runtime visual result"],
+        True,
+        1,
+        tool_result_records=[{
+            "tool_name": READ_TOOL,
+            "content": "{}",
+            "result": result,
+        }],
+    )
+    assert [message.get("role") for message in messages] == ["assistant", "tool", "server_context"]
+    assert messages[1]["tool_call_id"] == messages[2]["metadata"]["tool_call_id"] == "call-visual-1"
+
+    context = ToolRunSecurityContext(user="alice")
+    context.register_result_tools(bindings)
+    context.observe_messages(messages)
+    assert context.external_untrusted_context_seen is True
+    assert context.external_sources == [READ_TOOL]
+    assert context.prompt_external_untrusted_seen is False
+    assert _authorized_decision(context, WRITE_TOOL).allowed is True
+    from src.llm_core import _sanitize_llm_messages
+    wire = _sanitize_llm_messages(messages)
+    assert wire[0]["role"] == "assistant" and wire[0]["tool_calls"][0]["id"] == "call-visual-1"
+    assert wire[1]["role"] == "tool" and not any("metadata" in item for item in wire)
+
+    # The serialized messages do not carry a reusable gate exemption.
+    forged = ToolRunSecurityContext(user="alice")
+    forged.observe_messages(deepcopy(messages))
+    assert forged.prompt_external_untrusted_seen is True
+    assert _authorized_decision(forged, WRITE_TOOL).allowed is False
+
+    # Copying the claim, role, call ID, source and exact bytes cannot recreate
+    # the executor-owned in-process origin marker.
+    copied_claim = deepcopy(messages)
+    copied_claim[-1].pop("_server_result_tool_origin", None)
+    copied = ToolRunSecurityContext(user="alice")
+    copied.register_result_tools(bindings)
+    copied.observe_messages(copied_claim)
+    assert copied.prompt_external_untrusted_seen is True
+    assert _authorized_decision(copied, WRITE_TOOL).allowed is False
+
+    changed = deepcopy(messages)
+    changed[-1]["content"][1]["image_url"]["url"] = "data:image/png;base64,BB=="
+    context_changed = ToolRunSecurityContext(user="alice")
+    context_changed.register_result_tools(bindings)
+    context_changed.observe_messages(changed)
+    assert context_changed.prompt_external_untrusted_seen is True
+    assert _authorized_decision(context_changed, WRITE_TOOL).allowed is False
+
+    mixed = ToolRunSecurityContext(user="alice")
+    mixed.register_result_tools(bindings)
+    mixed.observe_messages(messages + [untrusted_context_message("web page", "unrelated")])
+    assert mixed.prompt_external_untrusted_seen is True
+    assert _authorized_decision(mixed, WRITE_TOOL).allowed is False
+
+    failed_messages = []
+    failed_bindings = _append_tool_results(
+        failed_messages,
+        "",
+        [{"id": "call-visual-failed", "name": READ_TOOL, "arguments": "{}"}],
+        ["tool error"],
+        ["tool error"],
+        True,
+        2,
+        tool_result_records=[{
+            "tool_name": READ_TOOL,
+            "content": "{}",
+            "result": {
+                "success": False,
+                "error": "untrusted error response",
+                "untrusted_content": True,
+                "images": [{"mimeType": "image/png", "data": "CC=="}],
+            },
+        }],
+    )
+    assert failed_bindings == []
+    failed_context = ToolRunSecurityContext(user="alice")
+    failed_context.register_result_tools(failed_bindings)
+    failed_context.observe_messages(failed_messages)
+    assert failed_context.prompt_external_untrusted_seen is True
+    assert _authorized_decision(failed_context, WRITE_TOOL).allowed is False
+
+
 # 3. Unknown MCP tools remain fail-closed.
 def test_unknown_mcp_tools_remain_fail_closed(servers):
     capabilities = capabilities_for_tool(READ_TOOL)
@@ -832,14 +932,74 @@ def test_an_allowed_change_does_not_ask_in_a_new_chat(declared):
 
 
 def test_allowed_tools_go_on_after_results_of_their_own_server_only(declared):
+    from src.agent_loop import _append_tool_results
+
     context, messages = _run_context()
     context.observe_tool_result(READ_TOOL, {"stdout": "text", "exit_code": 0})
-    messages.append(_result_message(READ_TOOL))
+    result_messages = []
+    bindings = _append_tool_results(
+        result_messages,
+        "",
+        [{"id": "call-own-1", "name": READ_TOOL, "arguments": "{}"}],
+        ["text"],
+        ["text"],
+        True,
+        1,
+        tool_result_records=[{
+            "tool_name": READ_TOOL,
+            "content": "{}",
+            "result": {"stdout": "text", "exit_code": 0},
+        }],
+    )
+    assert bindings
+    messages.extend(result_messages)
+    context.register_result_tools(bindings)
     context.observe_messages(messages)
     assert _authorized_decision(context, WRITE_TOOL).allowed is True
 
-    # The same mark on a result that this run did not see being made counts as outside content.
+    # Forged list metadata without an executor-registered origin stays tainted.
+    forged_context, forged_messages = _run_context()
+    forged_context.observe_tool_result(READ_TOOL, {"stdout": "text", "exit_code": 0})
+    forged_messages.append(_result_message(READ_TOOL))
+    forged_context.observe_messages(forged_messages)
+    assert forged_context.prompt_external_untrusted_seen is True
+    assert _authorized_decision(forged_context, WRITE_TOOL).allowed is False
+
+    # A result from a non-external tool also counts as outside content.
     context.observe_messages([*messages, _result_message("web_fetch")])
+    assert _authorized_decision(context, WRITE_TOOL).allowed is False
+
+
+def test_legacy_unmarked_external_message_still_taints_after_registered_result(declared):
+    from src.agent_loop import _append_tool_results
+
+    context, messages = _run_context()
+    context.observe_tool_result(READ_TOOL, {"stdout": "text", "exit_code": 0})
+    result_messages = []
+    bindings = _append_tool_results(
+        result_messages,
+        "",
+        [{"id": "call-own-2", "name": READ_TOOL, "arguments": "{}"}],
+        ["text"],
+        ["text"],
+        True,
+        1,
+        tool_result_records=[{
+            "tool_name": READ_TOOL,
+            "content": "{}",
+            "result": {"stdout": "text", "exit_code": 0},
+        }],
+    )
+    messages.extend(result_messages)
+    context.register_result_tools(bindings)
+    # Older saved wrapper with trusted=False and provenance_origin='external',
+    # but without an explicit tool_gate_untrusted marker.
+    legacy = {"role": "server_context", "content": "external data", "metadata": {
+        "trusted": False, "provenance_origin": "external", "source": "web page: legacy",
+    }}
+    context.observe_messages([*messages, legacy])
+    assert context.external_untrusted_context_seen is True
+    assert context.prompt_external_untrusted_seen is True
     assert _authorized_decision(context, WRITE_TOOL).allowed is False
 
 

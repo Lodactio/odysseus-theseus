@@ -20,8 +20,6 @@ from src.webhook_manager import WebhookManager, validate_webhook_url, validate_e
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api", tags=["webhooks"])
-
 # Input limits
 MAX_NAME_LEN = 100
 MAX_URL_LEN = 2048
@@ -77,6 +75,7 @@ def setup_webhook_routes(
     session_manager=None,
     api_key_manager=None,
 ) -> APIRouter:
+    router = APIRouter(prefix="/api", tags=["webhooks"])
 
     @router.get("/webhooks")
     def list_webhooks(request: Request):
@@ -428,7 +427,13 @@ def setup_webhook_routes(
         # --- Send message and get response ---
         sess.add_message(ChatMessage("user", message))
 
-        messages = [{"role": m.role, "content": m.content} for m in compaction_view(sess.history)]
+        messages = []
+        for m in compaction_view(sess.history):
+            entry = {"role": m.role, "content": m.content}
+            md = getattr(m, "metadata", None)
+            if isinstance(md, dict) and md:
+                entry["metadata"] = dict(md)
+            messages.append(entry)
 
         reply = await llm_call_async(
             sess.endpoint_url, sess.model, messages,

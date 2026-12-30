@@ -19,8 +19,8 @@ from src.agent_runtime.authority import (
     OperationGrant,
     RequestAuthority,
     clear_delegated_authority_tickets,
-    consume_delegated_authority_ticket,
     count_delegated_authority_tickets,
+    consume_delegated_authority_ticket,
     issue_delegated_authority_ticket,
     request_authority_for_http,
     revoke_delegated_authority_ticket,
@@ -84,6 +84,35 @@ def setup_function() -> None:
 
 def teardown_function() -> None:
     _clear_tickets()
+
+
+@pytest.fixture
+def group_accounts(job_database, tmp_path, monkeypatch):
+    from core import auth
+
+    accounts = {"alice": 100.0, "bob": 200.0}
+    manager = SimpleNamespace(
+        is_configured=True, auth_path=str(tmp_path / "auth.json"),
+        get_user_created_stamp=accounts.get,
+    )
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    return accounts
+
+
+@pytest.fixture
+def signed_in_group_app(group_accounts):
+    app = FastAPI()
+    user = {"name": "alice"}
+
+    @app.middleware("http")
+    async def attach_user(request, call_next):
+        name = user["name"]
+        request.state.current_user = name
+        request.state.owner_created = group_accounts[name]
+        return await call_next(request)
+
+    return app, user
 
 
 def test_internal_token_alone_stays_admitted_empty():
@@ -184,8 +213,8 @@ def test_expired_and_revoked_account_tickets_fail_closed():
     origin = _grant_authority("alice", "s1", ("web_search",))
     with patch("src.agent_runtime.authority._owner_created", return_value=100.0):
         ticket = issue_delegated_authority_ticket(origin, target_session_id="s1", ttl_seconds=1.0)
-        # Simulate expiry by advancing wall clock past TTL.
-        with patch.object(time, "time", return_value=time.time() + 5.0):
+        # Persisted tickets expire against the store's UTC clock.
+        with patch("src.delegated_ticket_store._now_ms", return_value=int(time.time() * 1000) + 5000):
             assert (
                 consume_delegated_authority_ticket(ticket, owner="alice", session_id="s1") is None
             )
@@ -257,14 +286,13 @@ def test_group_turn_rejects_duplicate_participant_id():
     assert r.status_code == 400
 
 
-def test_group_turn_streams_tool_events_isolated_per_participant_and_revokes_tickets():
-    captured_tickets: dict[str, str] = {}
-    app = FastAPI()
+def test_group_turn_streams_tool_events_isolated_per_participant_and_revokes_tickets(signed_in_group_app):
+    from src.tool_approvals import ToolApprovalStore
+    from src.tool_capabilities import capabilities_for_action
 
-    @app.middleware("http")
-    async def _attach_user(request, call_next):
-        request.state.current_user = "alice"
-        return await call_next(request)
+    captured_tickets: dict[str, str] = {}
+    app, _ = signed_in_group_app
+    approvals = ToolApprovalStore()
 
     class _FakeStreamResponse:
         status_code = 200
@@ -297,11 +325,17 @@ def test_group_turn_streams_tool_events_isolated_per_participant_and_revokes_tic
             captured_tickets[sid] = headers.get(AUTHORITY_TICKET_HEADER, "")
             assert headers.get(INTERNAL_TOOL_HEADER) == INTERNAL_TOOL_TOKEN
             assert headers.get("X-Odysseus-Owner") == "alice"
+            approval = approvals.create(
+                owner="alice", session_id=sid, origin_run_id=f"run-{sid}",
+                tool_name="bash", content="echo ok", workspace=None,
+                external_untrusted_context_seen=False,
+                capabilities=capabilities_for_action("bash", "echo ok"),
+            )
             return _FakeStreamResponse(
                 [
                     f'data: {{"type": "tool_start", "tool": "web_search", "command": "{sid}"}}',
                     f'data: {{"type": "tool_output", "output": "out-{sid}"}}',
-                    f'data: {{"type": "approval_required", "tool": "bash", "reason": "ask-{sid}"}}',
+                    f'data: {{"type": "approval_required", "tool": "bash", "approval_id": "{approval.approval_id}", "reason": "ask-{sid}"}}',
                     f'data: {{"type": "done", "content": "reply-{sid}"}}',
                 ]
             )
@@ -312,7 +346,10 @@ def test_group_turn_streams_tool_events_isolated_per_participant_and_revokes_tic
     app.include_router(setup_group_routes())
     client = TestClient(app)
 
-    with patch("routes.group_routes.httpx.AsyncClient", _FakeClient):
+    with (
+        patch("routes.group_routes.httpx.AsyncClient", _FakeClient),
+        patch("src.tool_approvals.tool_approval_store", approvals),
+    ):
         r = client.post(
             "/api/group/turns",
             json={
@@ -327,7 +364,7 @@ def test_group_turn_streams_tool_events_isolated_per_participant_and_revokes_tic
         )
     assert r.status_code == 200
     events = _parse_sse(r.text)
-    tool_events = [e for e in events if e["event"] in ("tool_start", "tool_output", "approval_required", "approval_expired")]
+    tool_events = [e for e in events if e["event"] in ("tool_start", "tool_output", "approval_required")]
     assert len(tool_events) == 6
     p0_events = [e for e in tool_events if e["participant_id"] == "p0"]
     p1_events = [e for e in tool_events if e["participant_id"] == "p1"]
@@ -340,40 +377,35 @@ def test_group_turn_streams_tool_events_isolated_per_participant_and_revokes_tic
     assert consume_delegated_authority_ticket(captured_tickets["s1"], owner="alice", session_id="s1") is None
 
 
-def test_group_turn_auth_disabled_and_auth_enabled_behavior():
+def test_group_turn_auth_disabled_and_auth_enabled_behavior(job_database, monkeypatch):
     app = FastAPI()
 
     app.include_router(setup_group_routes(generate_reply_factory=lambda _u: _noop_gen))
     client = TestClient(app)
 
-    with patch("src.auth_helpers.auth_disabled", return_value=False):
-        r_401 = client.post(
-            "/api/group/turns",
-            json={"participants": [{"participant_id": "p0", "session_id": "s0"}], "message": "hi"},
-        )
-        assert r_401.status_code == 401
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    r_401 = client.post(
+        "/api/group/turns",
+        json={"participants": [{"participant_id": "p0", "session_id": "s0"}], "message": "hi"},
+    )
+    assert r_401.status_code == 401
 
-    with patch("src.auth_helpers.auth_disabled", return_value=True):
-        r_200 = client.post(
-            "/api/group/turns",
-            json={"participants": [{"participant_id": "p0", "session_id": "s0"}], "message": "hi"},
-        )
-        assert r_200.status_code == 200
-        assert _parse_sse(r_200.text)[-1]["event"] == "round_completed"
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+    r_200 = client.post(
+        "/api/group/turns",
+        json={"participants": [{"participant_id": "p0", "session_id": "s0"}], "message": "hi"},
+    )
+    assert r_200.status_code == 200
+    assert _parse_sse(r_200.text)[-1]["event"] == "round_completed"
 
 
 async def _noop_gen(p: GroupParticipant, msg: str) -> str:
     return f"{p.participant_id}:{msg}"
 
 
-def test_group_turn_from_internal_caller_omits_authority_ticket():
+def test_group_turn_from_internal_caller_omits_authority_ticket(signed_in_group_app):
     seen_headers: list[dict] = []
-    app = FastAPI()
-
-    @app.middleware("http")
-    async def _attach_user(request, call_next):
-        request.state.current_user = "alice"
-        return await call_next(request)
+    app, _ = signed_in_group_app
 
     class _CaptureClient:
         def __init__(self, *args, **kwargs):
@@ -528,36 +560,22 @@ def test_concurrent_ticket_consumption_allows_exactly_one_winner():
     assert winners[0].session_id == "s1"
 
 
-def test_ticket_registry_enforces_max_capacity_and_purges_expired(tmp_path):
-    from sqlalchemy import create_engine, text
-    from sqlalchemy.orm import sessionmaker
-    from src.agent_runtime.authority import _MAX_DELEGATED_TICKETS
+def test_ticket_registry_enforces_max_capacity_and_purges_expired(job_database, monkeypatch):
     from src.delegated_ticket_store import DelegatedTicketStore
-
-    assert _MAX_DELEGATED_TICKETS == 4096
-    engine = create_engine(f"sqlite:///{tmp_path / 'cap.db'}", connect_args={"check_same_thread": False})
-    store = DelegatedTicketStore(sessionmaker(bind=engine), max_tickets=4)
     origin = _grant_authority("alice", "s1", ("web_search",))
-    try:
-        for _ in range(4):
-            store.issue(origin, owner="alice", session_id="s1", ttl_seconds=60.0)
-        with pytest.raises(RuntimeError, match="capacity exceeded"):
-            store.issue(origin, owner="alice", session_id="s1", ttl_seconds=60.0)
+    now = [1_000_000]
+    monkeypatch.setattr("src.delegated_ticket_store._now_ms", lambda: now[0])
+    store = DelegatedTicketStore(job_database, max_tickets=2)
+    store.issue(origin, owner="alice", session_id="s1", ttl_seconds=60)
+    store.issue(origin, owner="alice", session_id="s1", ttl_seconds=1)
+    with pytest.raises(RuntimeError, match="capacity exceeded"):
+        store.issue(origin, owner="alice", session_id="s1", ttl_seconds=60)
 
-        # Mark one row expired in SQLite; next issue() purges it before checking capacity.
-        with store._transaction() as db:
-            one_hash = db.execute(
-                text("SELECT ticket_hash FROM delegated_authority_tickets LIMIT 1")
-            ).scalar()
-            db.execute(
-                text("UPDATE delegated_authority_tickets SET expires_at_ms = :exp WHERE ticket_hash = :h"),
-                {"exp": int((time.time() - 5.0) * 1000), "h": one_hash},
-            )
-        minted = store.issue(origin, owner="alice", session_id="s1", ttl_seconds=60.0)
-        assert minted
-        assert store.count() == 4
-    finally:
-        engine.dispose()
+    # The expired row is purged before checking durable-table capacity.
+    now[0] += 1_001
+    minted = store.issue(origin, owner="alice", session_id="s1", ttl_seconds=60)
+    assert minted
+    assert store.count() == 2
 
 
 def test_consumed_authority_detects_mid_turn_account_revocation():
@@ -587,68 +605,168 @@ def test_internal_tool_request_cannot_submit_user_approval():
     require_user_approval_request(_fake_request(current_user="alice"))
 
 
-def test_participant_failure_isolation_and_ticket_cleanup():
-    captured_tickets: dict[str, str] = {}
-    app = FastAPI()
+def test_group_origin_bridge_appends_only_bound_nonconversational_task(
+    job_database, tmp_path, monkeypatch,
+):
+    from fastapi import HTTPException
+    from core import auth
+    from routes.chat_routes import _append_internal_chat_objective
+    from src.group_jobs import start_turn
+    from src.job_store import JobStore
+    from src.group_task_context import (
+        GROUP_TASK_CLAIM_HEADER, group_objective_digest, group_origin_id,
+        group_workspace_digest, issue_group_task_claim,
+    )
 
-    @app.middleware("http")
-    async def _attach_user(request, call_next):
-        request.state.current_user = "alice"
-        return await call_next(request)
+    class AuthManager:
+        is_configured = True
+        auth_path = str(tmp_path / "auth.json")
 
-    class _MixedStream:
-        def __init__(self, status_code: int, lines: list[str]):
-            self.status_code = status_code
-            self._lines = lines
+        def get_user_created_stamp(self, owner):
+            return 123.0 if owner.casefold() == "alice" else None
 
-        async def __aenter__(self):
-            return self
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: AuthManager())
+    monkeypatch.setattr("src.agent_runtime.authority._owner_created", lambda owner: 123.0)
+    workspace = group_workspace_digest("")
+    store = JobStore()
 
-        async def __aexit__(self, *args):
-            return None
-
-        async def aiter_lines(self):
-            for line in self._lines:
-                yield line
-
-    class _MixedClient:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return None
-
-        def stream(self, method, url, data=None, headers=None):
-            sid = data["session"]
-            captured_tickets[sid] = headers.get(AUTHORITY_TICKET_HEADER, "")
-            if sid == "s0":
-                return _MixedStream(500, [])
-            return _MixedStream(200, [f'data: {{"type": "done", "content": "ok-{sid}"}}'])
-
-        async def post(self, *args, **kwargs):
-            return SimpleNamespace(status_code=200)
-
-    app.include_router(setup_group_routes())
-    client = TestClient(app)
-
-    with patch("routes.group_routes.httpx.AsyncClient", _MixedClient):
-        r = client.post(
-            "/api/group/turns",
-            json={
-                "participants": [
-                    {"participant_id": "p0", "session_id": "s0"},
-                    {"participant_id": "p1", "session_id": "s1"},
-                ],
-                "message": "check status",
-                "mode": "round_robin",
-                "shuffle": False,
+    def admitted_claim(turn_id, objective, caller_kind):
+        objective_digest = group_objective_digest(objective)
+        origin_id = group_origin_id(
+            owner="alice", owner_generation=123.0, turn_id=turn_id,
+            objective_digest=objective_digest, caller_kind=caller_kind,
+            workspace_digest=workspace,
+        )
+        claim = start_turn(
+            store, "alice", 123.0, turn_id, f"request:{turn_id}",
+            context_options={
+                "caller_kind": caller_kind,
+                "workspace_digest": workspace,
+                "origin": {
+                    "origin_id": origin_id,
+                    "source_turn_id": turn_id,
+                    "owner_generation": 123.0,
+                    "caller_kind": caller_kind,
+                    "workspace_digest": workspace,
+                    "objective": objective,
+                    "objective_digest": objective_digest,
+                },
+                "participants": [{"participant_id": "p1", "session_id": "s1"}],
             },
         )
-    assert r.status_code == 200
-    events = _parse_sse(r.text)
+        assert claim is not None
+        store.renew(claim, events=[{
+            "event": "participant_attempt_started",
+            "origin_id": origin_id,
+            "turn_id": turn_id,
+            "participant_id": "p1",
+            "session_id": "s1",
+            "attempt_id": f"{turn_id}:attempt-1",
+            "objective_digest": objective_digest,
+            "caller_kind": caller_kind,
+            "workspace_digest": workspace,
+        }])
+        return issue_group_task_claim(
+            origin_id=origin_id, job_id=claim.job_id, owner="alice",
+            owner_generation=123.0, session_id="s1", turn_id=turn_id,
+            participant_id="p1", attempt_id=f"{turn_id}:attempt-1",
+            objective=objective, caller_kind=caller_kind,
+            workspace_digest=workspace,
+        )
+
+    objective = "Check deployment status."
+    token = admitted_claim("g1", objective, "human")
+    request = SimpleNamespace(headers={GROUP_TASK_CLAIM_HEADER: token})
+    ctx = SimpleNamespace(messages=[], route_messages=[])
+    _append_internal_chat_objective(
+        ctx, request, owner="alice", session_id="s1", message=objective,
+    )
+    assert len(ctx.messages) == len(ctx.route_messages) == 1
+    task = ctx.messages[0]
+    assert task["role"] == "server_task"
+    assert task["metadata"]["request_kind"] == "group_participant"
+    assert task["metadata"]["group_turn_id"] == "g1"
+    assert task["metadata"]["origin_id"]
+    assert task["metadata"]["caller_kind"] == "human"
+    assert task["content"] == objective
+    assert task is ctx.route_messages[0]
+    assert not any(message.get("role") == "user" for message in ctx.messages)
+
+    with pytest.raises(HTTPException) as exc_info:
+        _append_internal_chat_objective(
+            ctx, request, owner="alice", session_id="s1", message=objective,
+        )
+    assert exc_info.value.status_code == 403
+
+    internal_objective = "Summarize the participant updates."
+    internal_claim = admitted_claim("g2", internal_objective, "internal_tool")
+    internal_ctx = SimpleNamespace(messages=[], route_messages=[])
+    _append_internal_chat_objective(
+        internal_ctx,
+        SimpleNamespace(headers={GROUP_TASK_CLAIM_HEADER: internal_claim}),
+        owner="alice", session_id="s1", message=internal_objective,
+    )
+    assert internal_ctx.messages[0]["role"] == "server_task"
+    assert internal_ctx.messages[0]["metadata"]["trusted"] is False
+    assert internal_ctx.messages[0]["metadata"]["tool_gate_untrusted"] is True
+    from src.tool_capabilities import ToolRunSecurityContext
+    security = ToolRunSecurityContext()
+    security.observe_messages(internal_ctx.messages)
+    assert security.external_untrusted_context_seen is True
+    assert security.prompt_external_untrusted_seen is True
+
+
+def test_participant_failure_isolation_and_ticket_cleanup(job_database, tmp_path, monkeypatch):
+    from core import auth
+    from routes.group_routes import GroupTurnCreate, setup_group_routes
+
+    class AuthManager:
+        is_configured = True
+        auth_path = str(tmp_path / "auth.json")
+
+        def get_user_created_stamp(self, owner):
+            return 123.0 if owner.casefold() == "alice" else None
+
+    monkeypatch.setattr(auth, "get_auth_manager", lambda: AuthManager())
+    monkeypatch.setattr("src.agent_runtime.authority._owner_created", lambda owner: 123.0)
+    monkeypatch.setattr("routes.group_routes._require_owner", lambda request: "alice")
+    monkeypatch.setattr("routes.group_routes.is_internal_tool_request", lambda request: True)
+
+    def generate_reply_factory(_owner):
+        async def generate(participant, _message):
+            if participant.participant_id == "p0":
+                raise RuntimeError("participant chat request failed")
+            return "ok-s1"
+        return generate
+
+    async def inject_peer(_owner, _session_id, _payload):
+        return None
+
+    router = setup_group_routes(
+        generate_reply_factory=generate_reply_factory,
+        inject_peer_factory=lambda owner: lambda sid, payload: inject_peer(owner, sid, payload),
+    )
+    endpoint = next(route.endpoint for route in router.routes if route.path == "/api/group/turns")
+    request = _fake_request(current_user="alice")
+    request.state.owner_created = 123.0
+    payload = __import__("routes.group_routes", fromlist=["GroupTurnCreate"]).GroupTurnCreate(
+        participants=[
+            {"participant_id": "p0", "session_id": "s0"},
+            {"participant_id": "p1", "session_id": "s1"},
+        ],
+        message="check status",
+        mode="round_robin",
+        shuffle=False,
+    )
+
+    async def _run_route():
+        response = await endpoint(request, payload)
+        chunks = [chunk async for chunk in response.body_iterator]
+        return response.status_code, "".join(chunks)
+
+    status_code, sse_text = asyncio.run(_run_route())
+    assert status_code == 200
+    events = _parse_sse(sse_text)
     failed = [e for e in events if e["event"] == "participant_failed"]
     completed = [e for e in events if e["event"] == "round_completed"]
     assert len(failed) == 1 and failed[0]["participant_id"] == "p0"
@@ -656,6 +774,13 @@ def test_participant_failure_isolation_and_ticket_cleanup():
     assert completed[0]["failed_count"] == 1
     assert count_delegated_authority_tickets() == 0
 
+
+def test_http_200_participant_sse_error_is_not_an_empty_success():
+    from routes.group_routes import _participant_stream_payload_failed
+
+    assert _participant_stream_payload_failed("error", {"error": "no current request"})
+    assert _participant_stream_payload_failed("message", {"type": "error", "status": 500})
+    assert _participant_stream_payload_failed("message", {"delta": "ok"}) is False
 
 def test_ordinary_and_delegated_authority_policy_parity():
     from src.tool_policy import ToolPolicy
@@ -838,16 +963,11 @@ def test_real_tool_approval_store_fences_inherited_approvals_and_negative_cases(
         assert resumed.owner_is_current() is False
 
 
-def test_group_turn_ignores_client_authority_claims_and_vets_workspace(tmp_path):
+def test_group_turn_ignores_client_authority_claims_and_vets_workspace(tmp_path, signed_in_group_app):
     captured_forms: list[dict] = []
     captured_ctx: list[dict] = []
     vetted_ws = str(tmp_path)
-    app = FastAPI()
-
-    @app.middleware("http")
-    async def _attach_user(request, call_next):
-        request.state.current_user = "alice"
-        return await call_next(request)
+    app, _ = signed_in_group_app
 
     class _FormClient:
         def __init__(self, *args, **kwargs):
@@ -979,17 +1099,11 @@ def test_group_turn_ignores_client_authority_claims_and_vets_workspace(tmp_path)
     assert minted[1].workspace == minted[0].workspace
 
 
-def test_cross_user_cannot_cancel_active_group_turn():
+def test_cross_user_cannot_cancel_active_group_turn(signed_in_group_app):
     """User B POSTing /api/group/turns/{id}/cancel gets 404 and does not cancel user A's turn."""
     import threading
 
-    app = FastAPI()
-    current_user = {"name": "alice"}
-
-    @app.middleware("http")
-    async def _attach_user(request, call_next):
-        request.state.current_user = current_user["name"]
-        return await call_next(request)
+    app, current_user = signed_in_group_app
 
     started = threading.Event()
     release = threading.Event()
@@ -1049,16 +1163,11 @@ def test_cross_user_cannot_cancel_active_group_turn():
     assert "alice-done" in result_holder["body"]
 
 
-def test_allow_bash_toggle_cannot_override_disabled_tool_policy():
+def test_allow_bash_toggle_cannot_override_disabled_tool_policy(signed_in_group_app):
     from src.agent_runtime.authority import ToolPolicy
 
     captured_tickets: list[str] = []
-    app = FastAPI()
-
-    @app.middleware("http")
-    async def _attach_user(request, call_next):
-        request.state.current_user = "alice"
-        return await call_next(request)
+    app, _ = signed_in_group_app
 
     class _CaptureClient:
         def __init__(self, *args, **kwargs):
@@ -1184,7 +1293,7 @@ def test_direct_approval_api_rejects_forged_replayed_and_cross_user_ids():
 
 
 @pytest.mark.asyncio
-async def test_group_turn_stops_detached_run_only_on_explicit_cancel():
+async def test_group_turn_stops_detached_run_only_on_explicit_cancel(group_accounts):
     """stop_agent_run fires on explicit POST /cancel, NEVER on [DONE] or subscriber disconnect."""
     from routes.group_routes import GroupParticipantIn, GroupTurnCreate
 
@@ -1255,7 +1364,7 @@ async def test_group_turn_stops_detached_run_only_on_explicit_cancel():
     req_obj = SimpleNamespace(
         headers={},
         client=SimpleNamespace(host="127.0.0.1"),
-        state=SimpleNamespace(current_user="alice"),
+        state=SimpleNamespace(current_user="alice", owner_created=group_accounts["alice"]),
     )
 
     with (
@@ -1287,7 +1396,7 @@ async def test_group_turn_stops_detached_run_only_on_explicit_cancel():
         )
         it = resp_cancel.body_iterator
         _ = await it.__anext__()
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=5)
         await cancel_ep(request=req_obj, turn_id="grp-cancel-test")
         _ = [frame async for frame in it]
         assert ("s-cancel", "run-cancel-1") in stopped
@@ -1306,7 +1415,7 @@ async def test_group_turn_stops_detached_run_only_on_explicit_cancel():
         )
         it2 = resp_disc.body_iterator
         _ = await it2.__anext__()
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), timeout=5)
         await it2.aclose()
         assert stopped == []
         snap_running = await resume_ep(request=req_obj, turn_id="grp-disc-test", last_event_id=0)
@@ -1350,7 +1459,7 @@ def test_group_turn_rejects_invalid_workspace():
     assert r.status_code == 400
 
 
-def test_full_event_queue_early_disconnect_does_not_block_execution():
+def test_full_event_queue_early_disconnect_does_not_block_execution(monkeypatch):
     """Slow subscriber with full queue is evicted without blocking execution or deadlocking aclose().
 
     Uses subprocess.run(timeout=5.0) instead of asyncio.wait_for() so the observer
@@ -1359,6 +1468,7 @@ def test_full_event_queue_early_disconnect_does_not_block_execution():
     import subprocess
     import sys
 
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     sub_script = """
 import asyncio
 from types import SimpleNamespace
@@ -1398,7 +1508,6 @@ async def main():
     )
     with (
         patch("routes.group_routes.run_group_round", _flood_round),
-        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
     ):
         resp = await endpoint(req=payload, request=req_obj)
         it = resp.body_iterator
@@ -1433,7 +1542,7 @@ asyncio.run(main())
     assert "OK_EXECUTION_COMPLETED_CLEANLY" in res.stdout
 
 
-def test_explicit_cancel_during_stalled_upstream_cleans_up_tasks_and_resources():
+def test_explicit_cancel_during_stalled_upstream_cleans_up_tasks_and_resources(monkeypatch):
     """Subscriber disconnect leaves stalled execution alive; explicit /cancel cleans up all tasks and tickets.
 
     Uses an isolated subprocess with an external watchdog so any hang during
@@ -1442,20 +1551,21 @@ def test_explicit_cancel_during_stalled_upstream_cleans_up_tasks_and_resources()
     import subprocess
     import sys
 
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     sub_script = """
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import patch
 from routes.group_routes import GroupParticipantIn, GroupTurnCreate, setup_group_routes
-from src.agent_runtime.authority import clear_delegated_authority_tickets, count_delegated_authority_tickets
+from src.agent_runtime.authority import count_delegated_authority_tickets
 
 async def main():
-    clear_delegated_authority_tickets()
     stream_entered = asyncio.Event()
     reader_stalled = asyncio.Event()
     stream_closed = False
     reader_cancelled = False
     call_count = 0
+    stalled_execution = None
 
     class _StalledStream:
         status_code = 200
@@ -1502,9 +1612,10 @@ async def main():
             return None
 
         def stream(self, method, url, data=None, headers=None):
-            nonlocal call_count
+            nonlocal call_count, stalled_execution
             call_count += 1
             if call_count == 1:
+                stalled_execution = asyncio.current_task()
                 return _StalledStream()
             return _ImmediateStream()
 
@@ -1528,7 +1639,6 @@ async def main():
 
     with (
         patch("routes.group_routes.httpx.AsyncClient", _FakeClient),
-        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
     ):
         resp = await endpoint(req=payload, request=req_obj)
         it = resp.body_iterator
@@ -1544,15 +1654,10 @@ async def main():
 
         # Explicit authorized cancel terminates execution and cleans up all tasks & tickets.
         await cancel_ep(request=req_obj, turn_id="grp-explicit-cancel")
-        # Wait for durable finalization. The outer process watchdog detects
-        # stalls without injecting a cancellation into the runner.
-        while True:
-            leftover = [
-                t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()
-            ]
-            if not leftover:
-                break
-            await asyncio.sleep(0)
+        assert stalled_execution is not None
+        # Await the producer's durable cleanup. The subprocess watchdog still
+        # fails if cancellation leaves the producer stuck.
+        await stalled_execution
 
     assert reader_cancelled is True
     assert stream_closed is True
@@ -1562,17 +1667,21 @@ async def main():
     assert leftover == []
     assert count_delegated_authority_tickets() == 0
 
-    # An intentional new invocation uses a new ID. Retrying the original
-    # POST cannot safely repeat the already dispatched external work.
-    payload.turn_id = "grp-explicit-next"
+    # A retry replays the cancelled turn. A new turn ID admits new work.
     with (
         patch("routes.group_routes.httpx.AsyncClient", _FakeClient),
-        patch("src.agent_runtime.authority._owner_created", return_value=100.0),
     ):
         resp2 = await endpoint(req=payload, request=req_obj)
         it2 = resp2.body_iterator
         frames = [frame async for frame in it2]
-        assert any("round_completed" in f for f in frames)
+        assert any("round_cancelled" in f for f in frames), frames
+        assert call_count == 1
+        fresh = await endpoint(
+            req=payload.model_copy(update={"turn_id": "grp-after-cancel"}), request=req_obj,
+        )
+        frames = [frame async for frame in fresh.body_iterator]
+        assert any("round_completed" in f for f in frames), frames
+        assert call_count == 2
 
     assert count_delegated_authority_tickets() == 0
 
@@ -1592,7 +1701,7 @@ asyncio.run(main())
 
 
 @pytest.mark.asyncio
-async def test_group_turn_resume_stream_and_pending_approval_recovery():
+async def test_group_turn_resume_stream_and_pending_approval_recovery(group_accounts):
     """Owner reconnects via /resume and /stream to recover missed events & live pending approvals; other user gets 404."""
     import tempfile
     from fastapi import HTTPException
@@ -1652,12 +1761,12 @@ async def test_group_turn_resume_stream_and_pending_approval_recovery():
         alice = SimpleNamespace(
             headers={},
             client=SimpleNamespace(host="127.0.0.1"),
-            state=SimpleNamespace(current_user="alice"),
+            state=SimpleNamespace(current_user="alice", owner_created=group_accounts["alice"]),
         )
         bob = SimpleNamespace(
             headers={},
             client=SimpleNamespace(host="127.0.0.1"),
-            state=SimpleNamespace(current_user="bob"),
+            state=SimpleNamespace(current_user="bob", owner_created=group_accounts["bob"]),
         )
 
         with (
@@ -1678,12 +1787,6 @@ async def test_group_turn_resume_stream_and_pending_approval_recovery():
             first_frame = await it.__anext__()
             assert "id: 1\n" in first_frame
             await it.aclose()
-            # DB writes run in a thread, so a fixed number of loop ticks is
-            # not a completion condition. Observe the owner-facing state.
-            async with asyncio.timeout(5):
-                while not (await resume_ep(request=alice, turn_id="grp-rec", last_event_id=0))["finished"]:
-                    await asyncio.sleep(0)
-
             # Bob cannot inspect or stream Alice's turn.
             with pytest.raises(HTTPException) as exc_r:
                 await resume_ep(request=bob, turn_id="grp-rec", last_event_id=0)
@@ -1692,7 +1795,19 @@ async def test_group_turn_resume_stream_and_pending_approval_recovery():
                 await stream_ep(request=bob, turn_id="grp-rec", last_event_id=0)
             assert exc_s.value.status_code == 404
 
-            # Alice recovers missed events and pending approval via /resume.
+            # Reattach until the durable stream ends, honoring Last-Event-ID.
+            alice_cursor = SimpleNamespace(
+                headers={"last-event-id": "1"},
+                client=SimpleNamespace(host="127.0.0.1"),
+                state=SimpleNamespace(current_user="alice", owner_created=group_accounts["alice"]),
+            )
+            s_resp = await stream_ep(request=alice_cursor, turn_id="grp-rec", last_event_id=0)
+            frames = [f async for f in s_resp.body_iterator]
+            assert len(frames) == 2
+            assert frames[0].startswith("id: 2\n")
+            assert frames[1].startswith("id: 3\n")
+
+            # The snapshot now includes both missed events and the live approval.
             snap = await resume_ep(request=alice, turn_id="grp-rec", last_event_id=1)
             assert snap["status"] == "completed"
             assert snap["finished"] is True
@@ -1701,18 +1816,6 @@ async def test_group_turn_resume_stream_and_pending_approval_recovery():
                 "round_completed",
             ]
             assert [a["approval_id"] for a in snap["pending_approvals"]] == [pending.approval_id]
-
-            # Alice also replays missed events via /stream honoring Last-Event-ID header.
-            alice_cursor = SimpleNamespace(
-                headers={"last-event-id": "1"},
-                client=SimpleNamespace(host="127.0.0.1"),
-                state=SimpleNamespace(current_user="alice"),
-            )
-            s_resp = await stream_ep(request=alice_cursor, turn_id="grp-rec", last_event_id=0)
-            frames = [f async for f in s_resp.body_iterator]
-            assert len(frames) == 2
-            assert frames[0].startswith("id: 2\n")
-            assert frames[1].startswith("id: 3\n")
 
             # Once resolved via deny, consume returns None and peek() is empty.
             assert store.consume(pending.approval_id, owner="alice", session_id="s-rec", decision="deny") is None

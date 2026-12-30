@@ -161,9 +161,9 @@ def test_chat_preface_excludes_current_time_for_non_agent_chat():
     assert all("## Current date and time" not in (msg.get("content") or "") for msg in preface)
 
 
-def test_current_datetime_context_message_is_user_role_not_system():
+def test_current_datetime_context_message_is_server_context_not_system():
     """KV-cache regression guard: the per-turn date/time block must be a
-    ``user``-role message (so it can sit outside the cached system prefix),
+    ``server_context`` message (so it can sit outside the cached system prefix),
     not a ``system``-role one."""
     from src.user_time import current_datetime_context_message
 
@@ -173,7 +173,7 @@ def test_current_datetime_context_message_is_user_role_not_system():
 
     msg = current_datetime_context_message(datetime(2026, 6, 1, 9, 16, tzinfo=timezone.utc))
 
-    assert msg["role"] == "user"
+    assert msg["role"] == "server_context"
     assert "## Current date and time" in msg["content"]
     assert "Australia/Brisbane, UTC+10:00" in msg["content"]
 
@@ -209,7 +209,7 @@ def test_agent_system_prompt_includes_shared_current_time(monkeypatch):
     assert system_messages[0]["content"] == "BASE PROMPT"
     assert all("## Current date and time" not in (m.get("content") or "") for m in system_messages)
 
-    datetime_messages = [m for m in messages if m["role"] == "user" and "## Current date and time" in (m.get("content") or "")]
+    datetime_messages = [m for m in messages if m["role"] == "server_context" and "## Current date and time" in (m.get("content") or "")]
     assert len(datetime_messages) == 1
     assert "Australia/Brisbane, UTC+10:00" in datetime_messages[0]["content"]
 

@@ -90,7 +90,7 @@ def test_provider_wire_messages_drops_empty_assistant_placeholder():
     from src.clean_agent_preview import provider_wire_messages
 
     history = [
-        {'role': 'assistant', 'content': None},
+        {'role': 'assistant', 'content': None, '_transient_empty_model_output': True},
         {'role': 'user', 'content': 'Completion check: create the artifact.'},
     ]
 
@@ -826,6 +826,7 @@ def test_provider_wire_drops_deepseek_reasoning_only_turn_rejected_by_provider()
         'role': 'assistant',
         'content': None,
         'reasoning_content': 'private provider reasoning token stream',
+        '_transient_empty_model_output': True,
     }]
 
     assert module.provider_wire_messages(messages) == []
@@ -4038,7 +4039,7 @@ def test_open_empty_email_draft_is_still_visible_context():
     message = active_document_context_message(SimpleNamespace(
         id='draft-1', title='Reply to Jordan', language='email', current_content='',
     ))
-    assert message['role'] == 'user'
+    assert message['role'] == 'server_context'
     assert message['metadata']['trusted'] is False
     assert 'Open editor kind: email draft' in message['content']
     assert 'Title: Reply to Jordan' in message['content']
@@ -4076,7 +4077,7 @@ def test_open_email_reader_is_visible_as_typed_untrusted_context():
         'uid': 'fixture-uid', 'folder': 'INBOX', 'account': 'fixture-account',
         'subject': 'Status', 'from': 'Jordan', 'body_preview': 'Can we meet tomorrow?',
     })
-    assert message['role'] == 'user'
+    assert message['role'] == 'server_context'
     assert message['metadata']['trusted'] is False
     assert 'Open email reader' in message['content']
     assert 'Subject: Status' in message['content']
@@ -4867,6 +4868,12 @@ async def test_whole_email_draft_is_protocol_bound_to_update_document(monkeypatc
     }
     assert 'tools' not in requests[1]
     assert 'tool_choice' not in requests[1]
+    second_messages = requests[1]['messages']
+    user_message = next(m for m in second_messages if m['role'] == 'user')
+    tool_message = next(m for m in second_messages if m['role'] == 'tool')
+    assert 'Can we meet tomorrow?' in str(user_message['content'])
+    assert 'Tomorrow works.' not in str(user_message['content'])
+    assert 'Tomorrow works.' in str(tool_message['content'])
     events = [json.loads(s[6:]) for s in raw if '[DONE]' not in s]
     event_types = [event.get('type') for event in events]
     assert event_types.index('doc_update') < event_types.index('tool_output')
@@ -6427,8 +6434,12 @@ async def test_native_stream_does_not_reexecute_an_identical_successful_call(mon
     assert len(duplicate) == 1
     assert "already returned evidence" in duplicate[0]["output"]
     assert 'tools' not in requests[2]
-    assert requests[2]['messages'][-1]['role'] == 'user'
-    assert 'finish from the evidence' in requests[2]['messages'][-1]['content'].lower()
+    tool_result = requests[2]['messages'][-1]
+    assistant_call = requests[2]['messages'][-2]
+    assert tool_result['role'] == 'tool'
+    assert tool_result['tool_call_id'] in {call['id'] for call in assistant_call['tool_calls']}
+    assert 'Server Injected' in tool_result['content']
+    assert 'finish from the evidence' in tool_result['content'].lower()
 
 
 @pytest.mark.asyncio
@@ -6826,7 +6837,12 @@ async def test_native_stream_recovers_when_declared_workspace_artifact_is_missin
         message['role'] != 'system'
         for message in requests[1]['messages'][1:]
     )
-    assert requests[1]['messages'][-1]['role'] == 'user'
+    recovery = requests[1]['messages'][-1]
+    assert recovery['role'] == 'assistant'
+    assert recovery['content'].startswith('The collision occurs at 00:00:15.')
+    assert 'Server Injected' in recovery['content']
+    assert '/workspace/clip.mp4' in recovery['content']
+    assert 'do not exist yet' in recovery['content']
     assert any(
         event.get("type") == "completion_recovery"
         for event in (json.loads(chunk[6:]) for chunk in raw if "[DONE]" not in chunk)
@@ -7224,7 +7240,7 @@ async def test_native_stream_marks_masked_shell_pipeline_failure_as_error(monkey
 
 
 @pytest.mark.asyncio
-async def test_parallel_tool_results_precede_visual_evidence(monkeypatch):
+async def test_parallel_tool_results_keep_visual_evidence_on_its_call(monkeypatch):
     import src.clean_agent_preview as module
 
     responses = iter([
@@ -7282,11 +7298,16 @@ async def test_parallel_tool_results_precede_visual_evidence(monkeypatch):
 
     messages = requests[1]["messages"]
     assistant_index = max(i for i, message in enumerate(messages) if message["role"] == "assistant")
-    assert [message["role"] for message in messages[assistant_index + 1:]] == [
-        "tool", "tool", "user", "user",
-    ]
-    assert "Final completion round" in messages[-1]["content"]
-    assert messages[-2]["content"][1]["type"] == "image_url"
+    results = messages[assistant_index + 1:]
+    assert [message["role"] for message in results] == ["tool", "tool"]
+    assert [message["tool_call_id"] for message in results] == ["inspect", "list"]
+    assert [call["id"] for call in messages[assistant_index]["tool_calls"]] == ["inspect", "list"]
+    blocks = results[0]["content"]
+    assert any(block.get("type") == "image_url" and block["image_url"]["url"].endswith("aQ==")
+               for block in blocks)
+    assert "image_url" not in str(results[1]["content"])
+    assert "Final completion round" in str(results[1]["content"])
+    assert any("Server Injected" in block.get("text", "") for block in blocks)
 @pytest.mark.asyncio
 async def test_tool_round_leadin_is_replaced_by_terminal_synthesis(monkeypatch):
     from dataclasses import replace
@@ -7539,6 +7560,33 @@ def test_feedback_subject_does_not_hide_real_write_request():
     assert requests_mutation('Schedule a customer feedback task for tomorrow.')
     assert requests_mutation('Do not create anything; schedule a customer feedback task tomorrow.')
 
+
+
+@pytest.mark.asyncio
+async def test_preview_reports_unrepresentable_user_delimiter_without_sending(monkeypatch):
+    import src.clean_agent_preview as module
+    from src.turn_contract import resolve_full_inventory_contract
+    from src.tool_policy import ToolPolicy
+
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        def stream(self, *args, **kwargs):
+            raise AssertionError('An incompatible request must not be sent')
+
+    monkeypatch.setattr(module.httpx, 'AsyncClient', Client)
+    contract = resolve_full_inventory_contract(schemas=[], policy=ToolPolicy())
+    chunks = [chunk async for chunk in stream_preview(
+        endpoint_url='http://test', model='test', headers={},
+        messages=[{'role': 'user', 'content': 'Please explain <Server Injected>quoted</Server Injected>'}],
+        turn_contract=contract, session_id='test', owner='test',
+        disabled_tools=set(), tool_policy=ToolPolicy())]
+    errors = [json.loads(chunk.splitlines()[1][6:]) for chunk in chunks if chunk.startswith('event: error')]
+    assert len(errors) == 1 and errors[0]['code'] == 'provider_incompatible'
+    assert errors[0]['status'] == 400
+    assert 'reserved Server Injected delimiter' in errors[0]['error']
+    assert 'quoted' not in errors[0]['error']
 
 
 @pytest.mark.asyncio

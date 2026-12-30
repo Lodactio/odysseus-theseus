@@ -641,6 +641,7 @@ class CreateDocumentTool:
                 "language": language,
                 "content": content,
                 "version": 1,
+                "exit_code": 0,
             }
         except Exception as e:
             db.rollback()

@@ -64,7 +64,7 @@ Location: **Settings > Agent Tools > Timeouts**.
 | `first_token_timeout_seconds` | 60 | How long to wait for a model's first token. The `ODYSSEUS_FIRST_TOKEN_TIMEOUT` environment variable overrides it. |
 | `agent_stream_timeout_seconds` | 300 | Stream timeout. The preview and email streams follow it too. |
 | `quick_llm_timeout_seconds` | 30 | Short model side calls (titles, classification). Each call keeps its old fixed value as a floor. |
-| `background_llm_timeout_seconds` | 180 | Longer background model calls, including compaction. |
+| `background_llm_timeout_seconds` | 180 | Longer background model calls, including compaction. Automatic fact extraction and persona memory updates use a 300-second floor before local scaling. |
 | `provider_wait_threads` | 40 | Calls to other servers (web search, speech, vision, model details, memory search) that may wait at the same time (1 to 1000). More of them queue. A waiting call does not hold up unrelated requests ([`src/provider_wait.py`](../../src/provider_wait.py)). |
 | `local_llm_timeout_multiplier` | 2 | Multiplies the quick and background timeouts for local models. |
 | `agent_command_timeout_seconds` | 120 | Wall clock for one agent bash or host shell command. Python commands keep at least one hour. |
@@ -138,7 +138,7 @@ Connecting a server gives an agent no power to use its tools. Every tool of a se
 | --- | --- |
 | Denied | The agent does not see the tool and cannot call it, also when tool approval is off. Every tool starts here. |
 | Ask each time | You approve every call. No approval for a whole task or chat covers it, and it still asks when tool approval is off. |
-| Allowed | Calls within the permission run without asking. After the agent has read outside content, such as a web page, a memory or an earlier answer of another server, the tool still asks. In a group chat even the first call asks each time, because `routes/group_routes.py` sends `X-Odysseus-Internal-Token` and the message is wrapped as an internal tool request. |
+| Allowed | Calls within the permission run without asking. After the agent has read outside content, such as a web page, a memory or an earlier answer of another server, the tool still asks. Human-initiated group chat turns (`origin.caller_kind == "human"`) are not marked untrusted by themselves, so an allowed tool runs on the first call until external/untrusted data enters the run; `internal_tool` group turns and high-impact approvals still ask. |
 
 You decide in **Settings > Integrations**: open the server. Its tools are listed with the ones not decided yet first. Each shows what the server says about it, its inputs and its latest calls. Several tools can be set to ask or to be denied at once, but each is allowed on its own. A tool that you switched off before this version is denied, and stays so.
 
@@ -464,7 +464,7 @@ Settings live in **Settings > Agent Tools > Runtime behaviour** (`data/settings.
 | `tool_output_store_max_mb` | 256 | Disk space for full text of truncated tool results readable via `read_tool_output` (0 to 8192; 0 = off). Oldest removed first. |
 | `tool_output_store_ttl_minutes` | 1440 | Minutes full text of a truncated tool result is kept after it was last read (5 to 10080). |
 | `context_record_enabled` | true | Keep a record of what each chat and agent request held and what was left out: references, sizes, hashes and the provider's token counts, not the text. Temporary chats are never recorded. |
-| `context_record_full_text` | false | Also save the text of each recorded request and its web search query, with secrets and images removed. |
+| `context_record_full_text` | false | Also save the available history, first and latest offered messages, prepared and rendered messages, provider request and web search query for owner-scoped inspection. Common secrets and recognized inline media are removed; other private content can remain. Records follow the context-record retention limits. |
 | `context_record_days` | 30 | Days a request record is kept (1 to 3650). Deleting a chat or an account removes its records at once. Deleting one message of a chat does not. |
 | `context_record_trace_days` | 7 | Days the step-by-step part of a record is kept: searches, trimming and timings (1 to 3650). |
 | `context_record_max_mb` | 256 | Disk space for request records in `data/context_records.db` (1 to 102400). Oldest removed first. |
@@ -486,3 +486,11 @@ Settings live in **Settings > Agent Tools > Runtime behaviour** (`data/settings.
 | `savepoint_keep_per_session` | 50 | Number of turn savepoints kept per session (1 to 10000). Older refs are deleted. |
 | `savepoint_git_timeout_seconds` | 30 | Time limit for each git command run by a savepoint (1 to 3600 seconds). |
 | `db_migration_backups_keep` | 3 | Copies of the database kept before schema migrations run (0 to 100; 0 = off). Older copies are deleted. |
+
+### On-demand skill injection
+
+Saved per user via `PUT /api/prefs/{key}` (not in `data/settings.json`).
+
+| Preference | Default | What it does |
+| --- | --- | --- |
+| `skill_auto_inject` | `false` | When `false` (default), agent turns keep the skill index and `manage_skills` tool available (when `_owner_skills` is non-empty) so the model can inspect eligible names (`list` with `names_only=true`; eligible drafts are marked `(draft)`, and an ineligible-only library returns `"No eligible skills available."`) and load procedures on demand (`view`). Automatic relevance-based procedure injection and skill-based toolset expansion stay off. Explicit `active_skills` activation still injects the requested skill, subject to the existing skill eligibility gate. Set to `true` to opt back in to both automatic relevance-based procedure injection and skill-based toolset expansion. Parsed fail-closed in `src/agent_loop.py` (`_skill_auto_inject_enabled`): booleans and whitespace-trimmed, case-insensitive strings in `TRUTHY_VALUES` (`1`, `true`, `yes`, `on` in `src/flag_values.py`, via `raw.strip().lower() in TRUTHY_VALUES`) enable it; any other value (including non-boolean integers such as `1`) evaluates to `false`. |

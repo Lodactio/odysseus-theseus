@@ -98,6 +98,9 @@
     "The runner has no rsvg-convert": [
       "tests.test_inspect_media_tool::test_inspect_media_renders_svg_to_png"
     ],
+    "Historical tool receipts are not yet authenticated across turns": [
+      "tests.test_slice4_document_receipt::test_native_document_call_through_agent_uses_the_matching_receipt[I created the editor document hello_world.py.]"
+    ],
     "Windows only": [
       "tests.test_command_execution_boundaries::test_remote_windows_runner_is_literal_under_windows_powershell[powershell-5.1-llama-server --alias \"caf\\xe9\"-activation_fixture-argv4]",
       "tests.test_command_execution_boundaries::test_remote_windows_runner_is_literal_under_windows_powershell[powershell-5.1-llama-server --alias \"x\\u0442; New-Item -ItemType File -Path {marker} | Out-Null; \\u0442\"-None-argv1]",

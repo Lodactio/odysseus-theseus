@@ -207,7 +207,7 @@ async def evaluate_run(skill_md: str, task: str, transcript: str,
         instructions = [judge]
         if attempt:
             instructions.append(assembler.slot("skills.eval_retry"))
-        msgs = render_messages(assembler.assemble([*instructions, evidence]), merge_system=True)
+        msgs = render_messages(assembler.assemble([*instructions, evidence]), mode="auxiliary", merge_system=True)
         try:
             raw = await _llm_call(
                 # Generous budget so a heavy reasoner can think AND still have
@@ -255,7 +255,7 @@ async def evaluate_necessity(skill_md: str, others: list, url: str, model: str,
     ])
     try:
         raw = await _llm_call(
-            url, model, render_messages(payload, merge_system=True),
+            url, model, render_messages(payload, mode="auxiliary", merge_system=True),
             temperature=_JUDGE_TEMPERATURE, max_tokens=_RUBRIC_MAX_TOKENS, headers=headers, timeout=background_llm_timeout(_RUBRIC_TIMEOUT_SECONDS, url),
             workload=workload,
             reasoning_effort=_effort_for_call(url, model, owner),
@@ -321,7 +321,7 @@ async def evaluate_retrieval_precision(skill_md: str, others: list,
     ])
     try:
         raw = await _llm_call(
-            url, model, render_messages(payload, merge_system=True),
+            url, model, render_messages(payload, mode="auxiliary", merge_system=True),
             temperature=_JUDGE_TEMPERATURE, max_tokens=_QUICK_CHECK_MAX_TOKENS, headers=headers, timeout=background_llm_timeout(_QUICK_CHECK_TIMEOUT_SECONDS, url),
             workload=workload,
             reasoning_effort=_effort_for_call(url, model, owner),
@@ -366,7 +366,7 @@ async def improve_markdown(skill_md: str, verdict: dict, transcript: str, url, m
     ])
     try:
         raw = await _llm_call(
-            url, model, render_messages(payload, merge_system=True),
+            url, model, render_messages(payload, mode="auxiliary", merge_system=True),
             temperature=_REVISION_TEMPERATURE, max_tokens=_REVISION_MAX_TOKENS, headers=headers,
             timeout=background_llm_timeout(_JUDGE_TIMEOUT_SECONDS, url), workload=workload,
             reasoning_effort=_effort_for_call(url, model, owner),
