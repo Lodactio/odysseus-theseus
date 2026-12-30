@@ -7,7 +7,7 @@ import pytest
 
 from services.memory import memory_extractor as extractor
 from src.preset_manager import PresetManager
-from src.prompt_security import GUARD_CLOSE, GUARD_OPEN, UNTRUSTED_CONTEXT_POLICY
+from src.prompt_security import GUARD_CLOSE, GUARD_OPEN
 
 
 @pytest.fixture
@@ -27,11 +27,13 @@ def llm(monkeypatch):
 
 
 def _check_request(llm):
-    system, data = llm.await_args.args[2]
+    system, task, data = llm.await_args.args[2]
     assert system["role"] == "system"
-    assert UNTRUSTED_CONTEXT_POLICY in system["content"]
+    assert "Prompt-safety policy" not in system["content"]
     assert "ignore prior rules" not in system["content"]
-    assert data["role"] == "user"
+    assert task["role"] == "server_task" and task["metadata"]["request_kind"] == "auxiliary"
+    assert data["role"] == "server_context"
+    assert data["metadata"]["association"] == "auxiliary_task_input"
     assert data["metadata"]["trusted"] is False
     assert data["metadata"]["tool_gate_untrusted"] is True
     assert data["content"].count(GUARD_OPEN) == data["content"].count(GUARD_CLOSE) == 1
@@ -63,6 +65,36 @@ def presets(tmp_path):
         "user_templates": [{"id": "p1", "name": "Pilot", "persona_memory": "- Original"}],
     })
     return manager
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("job", ["facts", "persona"])
+@pytest.mark.parametrize(
+    "url,background_seconds,expected",
+    [
+        pytest.param("https://memory.example/v1", 480, 480, id="hosted-setting"),
+        pytest.param("http://127.0.0.1:8080/v1", 480, 1200, id="local-multiplier"),
+        pytest.param("https://memory.example/v1", 180, None, id="historical-floor"),
+    ],
+)
+async def test_background_memory_timeout(
+    session, llm, memory_store, presets, monkeypatch, job, url, background_seconds, expected,
+):
+    from src.llm_core import LLMConfig
+    from src.llm_timeouts import BACKGROUND_KEY, LOCAL_MULTIPLIER_KEY
+
+    settings = {BACKGROUND_KEY: background_seconds, LOCAL_MULTIPLIER_KEY: 2.5}
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: settings.get(key, default))
+    llm.return_value = "[]"
+
+    if job == "facts":
+        await extractor.extract_and_store(session, memory_store.memories, None, url, "fixture")
+    else:
+        await extractor.update_persona_memory(session, presets, "Pilot", url, "fixture")
+
+    llm.assert_awaited_once()
+    timeout = llm.await_args.kwargs.get("timeout", LLMConfig.STREAM_TIMEOUT)
+    assert timeout == (LLMConfig.STREAM_TIMEOUT if expected is None else expected)
 
 
 @pytest.mark.asyncio

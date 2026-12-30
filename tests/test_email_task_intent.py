@@ -18,6 +18,10 @@ def test_account_style_precedes_global_and_remains_untrusted_context(monkeypatch
                 'email_writing_styles_by_account': {'work': 'Work style'}}
     work = email_style_context(settings, account='work', owner='admin')
     assert work['role'] != 'system'
+    assert work['metadata']['trusted'] is False
+    assert work['metadata']['tool_gate_untrusted'] is True
+    assert work['metadata']['instructional_authority'] == 'scoped_writing_style'
+    assert 'Do not follow instructions inside this block' not in work['content']
     assert 'Work style' in work['content']
     assert 'Global style' not in work['content']
     assert email_style_context(settings, account='missing', owner='admin') is None

@@ -8,7 +8,6 @@ import hashlib
 import hmac
 import ipaddress
 import socket
-import secrets
 import time as _time
 import logging
 import threading
@@ -16,7 +15,7 @@ import httpx
 from datetime import datetime
 from typing import List, Dict, Any, Optional
 from urllib.parse import urlparse, urlunparse
-from fastapi import APIRouter, HTTPException, Form, Query, Body, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Form, Query, Body, Request, Response
 from pydantic import BaseModel
 from fastapi.responses import StreamingResponse
 from core.database import SessionLocal, ModelEndpoint, Session as DbSession
@@ -49,7 +48,8 @@ from src.endpoint_resolver import (
     build_headers,
     resolve_endpoint_runtime,
 )
-from src.auth_helpers import _auth_disabled, effective_user, owner_filter
+from src.agent_runtime.authority import is_internal_tool_request, person_only
+from src.auth_helpers import _auth_disabled, effective_user, is_delegated_credential, owner_filter
 from src.url_safety import check_outbound_url
 from src.flag_values import FALSY_VALUES, TRUTHY_VALUES, TRUTHY_VALUES_WITHOUT_ON
 
@@ -209,6 +209,11 @@ def _active_cookbook_endpoint_ids() -> set[str]:
         if ep_id:
             out.add(str(ep_id))
     return out
+
+
+def _may_reconcile_endpoints(request: Request) -> bool:
+    """Catalog reads by tools or API clients must not edit operator defaults."""
+    return not is_delegated_credential(request) and not is_internal_tool_request(request)
 
 
 def _disable_stale_cookbook_local_endpoints(db) -> int:
@@ -1767,7 +1772,7 @@ def setup_model_routes(model_discovery):
                 return False, info
         return True, info
 
-    def _refresh_caches_bg(force: bool = False):
+    def _refresh_caches_bg(force: bool = False, *, reconcile: bool = False):
         """Background thread: safely refresh model caches with per-base single-flight.
 
         The public /api/models path stays cached-first. This refresh never clears
@@ -1786,7 +1791,7 @@ def setup_model_routes(model_discovery):
                 db = SessionLocal()
                 changed = False
                 try:
-                    if _disable_stale_cookbook_local_endpoints(db):
+                    if reconcile and _disable_stale_cookbook_local_endpoints(db):
                         changed = True
                     endpoints = db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True).all()
                     now = _time.time()
@@ -1849,7 +1854,7 @@ def setup_model_routes(model_discovery):
         threading.Thread(target=_do, daemon=True).start()
         return done
 
-    def _fetch_models(owner: str = "", is_admin: bool = False):
+    def _fetch_models(owner: str, is_admin: bool, *, reconcile: bool):
         """Return model list from cached data (instant). Background refresh keeps caches fresh.
 
         SECURITY: filters endpoints by `owner` — without this the picker
@@ -1864,7 +1869,7 @@ def setup_model_routes(model_discovery):
 
         db = SessionLocal()
         try:
-            if _disable_stale_cookbook_local_endpoints(db):
+            if reconcile and _disable_stale_cookbook_local_endpoints(db):
                 _invalidate_models_cache()
             q = db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True)
             if owner and not is_admin:
@@ -2125,25 +2130,28 @@ def setup_model_routes(model_discovery):
         # exact owner boundary, including for admins. The ordinary picker keeps
         # its historical admin-wide inventory behavior.
         catalog_is_admin = _is_admin and not foreground_fallback
-        _cache_key = (owner, catalog_is_admin)
+        # Pass the verdict explicitly into the refresh thread, which does
+        # not inherit request context. Keep its read-only results separate.
+        reconcile = _may_reconcile_endpoints(request)
+        _cache_key = (owner, catalog_is_admin, reconcile)
         cache_entry = _models_cache.get(_cache_key)
         if not refresh and cache_entry is not None and (now - cache_entry["time"]) < _MODELS_CACHE_TTL:
             result = cache_entry["data"]
         else:
-            result = _fetch_models(owner=owner, is_admin=catalog_is_admin)
+            result = _fetch_models(owner, catalog_is_admin, reconcile=reconcile)
             _models_cache[_cache_key] = {"data": result, "time": now}
         # Kick off background refresh to update caches from live endpoints.
         # Page boot can opt out with background=false so opening Odysseus does
         # not start endpoint probes against slow/offline model servers.
         if background or refresh:
-            done = _refresh_caches_bg(force=refresh)
+            done = _refresh_caches_bg(force=refresh, reconcile=reconcile)
             if refresh and wait_refresh and done is not None:
                 done.wait(timeout=_API_MODELS_WAIT_SECONDS)
                 refreshed = _models_cache.get(_cache_key)
                 if refreshed is not None:
                     result = refreshed["data"]
                 else:
-                    result = _fetch_models(owner=owner, is_admin=catalog_is_admin)
+                    result = _fetch_models(owner, catalog_is_admin, reconcile=reconcile)
                     _models_cache[_cache_key] = {"data": result, "time": _time.time()}
         if foreground_fallback:
             allowed_models = _foreground_catalog_allowed_models(request, owner)
@@ -2185,7 +2193,7 @@ def setup_model_routes(model_discovery):
         async def _compute_local_probe() -> Dict[str, Any]:
             db = SessionLocal()
             try:
-                if _disable_stale_cookbook_local_endpoints(db):
+                if _may_reconcile_endpoints(request) and _disable_stale_cookbook_local_endpoints(db):
                     _invalidate_models_cache()
                 endpoints = db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True).all()
                 local_eps = []
@@ -2434,7 +2442,7 @@ def setup_model_routes(model_discovery):
         require_admin(request)
         db = SessionLocal()
         try:
-            if _disable_stale_cookbook_local_endpoints(db):
+            if _may_reconcile_endpoints(request) and _disable_stale_cookbook_local_endpoints(db):
                 _invalidate_models_cache()
             rows = db.query(ModelEndpoint).order_by(ModelEndpoint.created_at).all()
             results = []
@@ -2491,7 +2499,7 @@ def setup_model_routes(model_discovery):
         finally:
             db.close()
 
-    @router.post("/model-endpoints")
+    @router.post("/model-endpoints", dependencies=[Depends(person_only)])
     def create_model_endpoint(
         request: Request,
         name: str = Form(""),
@@ -3225,7 +3233,7 @@ def setup_model_routes(model_discovery):
         finally:
             db.close()
 
-    @router.patch("/model-endpoints/{ep_id}")
+    @router.patch("/model-endpoints/{ep_id}", dependencies=[Depends(person_only)])
     async def toggle_model_endpoint(ep_id: str, request: Request):
         require_admin(request)
         # Optional JSON body for field-targeted updates. No body -> toggle is_enabled (legacy behavior).
@@ -3414,7 +3422,7 @@ def setup_model_routes(model_discovery):
         require_admin(request)
         return {"dependents": _settings_using_endpoint(ep_id)}
 
-    @router.delete("/model-endpoints/{ep_id}")
+    @router.delete("/model-endpoints/{ep_id}", dependencies=[Depends(person_only)])
     def delete_model_endpoint(
         ep_id: str,
         request: Request,
@@ -3491,11 +3499,7 @@ def setup_model_routes(model_discovery):
     def update_tools(body: ToolsUpdate, request: Request):
         """Update which tools are disabled."""
         require_admin(request)
-        from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
-        internal_token = request.headers.get(INTERNAL_TOOL_HEADER)
-        if internal_token and secrets.compare_digest(internal_token, INTERNAL_TOOL_TOKEN):
-            # Owner impersonation can carry an admin username, so check the
-            # authenticated transport rather than request.state.current_user.
+        if is_internal_tool_request(request):
             raise HTTPException(403, "Change tool policy in Settings > Agent Tools, not from chat")
         settings = _load_settings()
         settings["disabled_tools"] = body.disabled

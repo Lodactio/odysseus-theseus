@@ -14,6 +14,8 @@ this conversion the image block silently never reaches the vision model —
 the model reports "I can't see the image" even though it is vision-capable
 and the request succeeded.
 """
+import pytest
+
 from src import llm_core
 
 
@@ -40,9 +42,8 @@ def test_ollama_payload_converts_openai_image_blocks_to_native_images_array():
     assert msg["images"] == ["AAAA", "BBBB"]
 
 
-def test_ollama_payload_skips_http_image_url():
-    """Non-data-URI image_url values are skipped with a warning because
-    native Ollama images[] accepts base64 only."""
+def test_ollama_payload_reports_http_image_url_incompatibility():
+    """Native Ollama images[] cannot carry an external URL."""
     msg = {
         "role": "user",
         "content": [
@@ -50,11 +51,23 @@ def test_ollama_payload_skips_http_image_url():
             {"type": "image_url", "image_url": {"url": "https://example.com/cat.png"}},
         ],
     }
-    payload = llm_core._build_ollama_payload("gemma4:e4b", [msg], temperature=0.0, max_tokens=0)
-    out = payload["messages"][0]
-    assert out["content"] == "Look"
-    # HTTP URL is NOT added to images — Ollama cannot fetch it.
-    assert "images" not in out
+    with pytest.raises(ValueError, match="non-data image URL"):
+        llm_core._build_ollama_payload("gemma4:e4b", [msg], temperature=0.0, max_tokens=0)
+
+
+def test_ollama_reports_when_text_after_image_cannot_keep_its_position():
+    msg = {"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        {"type": "text", "text": "Explain this image"},
+    ]}
+    with pytest.raises(ValueError, match="text following an image"):
+        llm_core._build_ollama_payload("model", [msg], temperature=0.0, max_tokens=0)
+
+
+def test_ollama_preserves_authored_text_whitespace():
+    msg = {"role": "user", "content": [{"type": "text", "text": "  keep spaces  "}]}
+    payload = llm_core._build_ollama_payload("model", [msg], temperature=0.0, max_tokens=0)
+    assert payload["messages"][0]["content"] == "  keep spaces  "
 
 
 def test_ollama_payload_preserves_native_images_array():

@@ -7,7 +7,7 @@ import pytest
 
 from routes import chat_helpers
 from src import context_receipts, llm_core
-from src.clean_agent_preview import provider_request_messages, provider_wire_messages
+from src.clean_agent_preview import conversation, provider_request_messages, provider_wire_messages
 from src.chat_processor import ChatProcessor, MemoryUse
 
 pytestmark = pytest.mark.area_routes
@@ -60,10 +60,30 @@ def test_a_memory_truncated_away_is_not_listed():
 
 def test_the_compact_runtime_keeps_the_report_but_does_not_send_it():
     preface, use = _context()
-    rebuilt = provider_request_messages(preface)
+    rebuilt = provider_request_messages([
+        *preface, {"role": "user", "content": "what is my retention policy"},
+    ])
     assert all("metadata" not in m for m in provider_wire_messages(rebuilt))
     context_receipts.received(rebuilt)
     assert [m["text"] for m in use.received] == [MEMORY["text"]]
+
+
+def test_compact_conversation_keeps_typed_context_out_of_user_intent():
+    preface, use = _context()
+    authored = {"role": "user", "content": "what is my retention policy"}
+    original = copy.deepcopy([*preface, authored])
+
+    messages = conversation(None, [*preface, authored])
+    typed = conversation(None, [*preface, authored], typed_only=True)
+
+    assert [*preface, authored] == original
+    assert typed == [authored]
+    assert messages[-1] == authored
+    assert any(m.get("role") == "server_context" and "tea" in m.get("content", "") for m in messages)
+    assert any(m.get("role") == "server_context" and "Retention" in m.get("content", "") for m in messages)
+    context_receipts.received(messages)
+    assert [m["text"] for m in use.received] == [MEMORY["text"]]
+    assert [d["filename"] for d in use.documents] == ["policy.txt"]
 
 
 @pytest.mark.parametrize("answers", [True, False])
@@ -160,7 +180,8 @@ async def test_native_providers_and_cut_off_replies_report(monkeypatch, case):
     preface, use = _context()
     sent = []
     _http_answering(monkeypatch, lines, sent)
-    async for _ in llm_core.stream_llm_with_fallback([(url, model, {})], preface):
+    messages = [*preface, {"role": "user", "content": "what is my retention policy"}]
+    async for _ in llm_core.stream_llm_with_fallback([(url, model, {})], messages):
         pass
     assert "tea" in sent[0] and "carries" not in sent[0]
     assert len(use.received) == 1 and len(use.documents) == 1

@@ -2898,21 +2898,24 @@ def test_artifact_body_target_validation_rejects_invalid_json():
     assert al._artifact_body_matches_target('{"status": "done"}', "result.json")
 
 
-def test_artifact_synthesis_messages_keep_user_evidence_but_drop_tool_systems():
+def test_artifact_synthesis_messages_preserve_history_and_replace_tool_systems():
     messages = al._artifact_synthesis_messages(
         [
             {"role": "system", "content": "You have tool access."},
             {"role": "user", "content": "Create the report from source A."},
-            {"role": "assistant", "content": "I need to inspect it."},
-            {"role": "user", "content": "Retained evidence: source A says 42."},
+            {"role": "assistant", "content": None, "tool_calls": [{
+                "id": "call_1", "type": "function", "function": {"name": "read", "arguments": "{}"}
+            }]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "source A says 42."},
             {"role": "system", "content": "Artifact recovery mode is active."},
         ],
         "/tmp_workspace/report.md",
     )
 
     assert [message["role"] for message in messages] == [
-        "system", "user", "user", "user"
+        "system", "user", "assistant", "tool", "server_context"
     ]
+    assert messages[2]["tool_calls"][0]["id"] == messages[3]["tool_call_id"] == "call_1"
     combined = "\n".join(str(message["content"]) for message in messages)
     assert "source A says 42" in combined
     assert "tool access" not in combined
@@ -4163,7 +4166,7 @@ def test_approval_continuation_cannot_fallback_into_host_shell(monkeypatch):
         workspace=None,
         external_untrusted_context_seen=True,
         capabilities=capabilities_for_action("mcp__email__list_emails", content),
-        request_text="What's my latest email?",
+        request_text="yes",
     )
     grant = tool_approval_store.consume(
         pending.approval_id,
@@ -4186,7 +4189,7 @@ def test_approval_continuation_cannot_fallback_into_host_shell(monkeypatch):
     monkeypatch.setattr(al, "stream_llm_with_fallback", _fake_stream, raising=False)
     events = _types(_collect(al.stream_agent_loop(
         "https://api.openai.com/v1", "gpt-4o",
-        [{"role": "user", "content": "Approved the exact action once."}],
+        [{"role": "user", "content": "yes"}],
         max_rounds=2,
         relevant_tools={"mcp__email__list_emails", "host_shell"},
         owner="admin",

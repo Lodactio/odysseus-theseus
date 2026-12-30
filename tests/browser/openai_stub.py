@@ -56,12 +56,10 @@ def _text(content):
 
 
 def _typed_request(messages):
-    """The last line of the user's own last turn (the server puts its date/time context first)."""
+    """Expose the actual last user payload, including any injected text."""
     for m in reversed(messages):
-        text = _text(m.get("content"))
-        if m.get("role") == "user" and "UNTRUSTED" not in text:
-            lines = [line for line in text.splitlines() if line.strip()]
-            return lines[-1] if lines else ""
+        if m.get("role") == "user":
+            return _text(m.get("content"))
     return ""
 
 

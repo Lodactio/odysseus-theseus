@@ -53,6 +53,7 @@ def workspace_artifact_is_usable(path: Path) -> bool:
 
 class EvidenceKind(str, Enum):
     TOOL_RESULT = "tool_result"
+    DOCUMENT_MUTATION = "document_mutation"
     ARTIFACT_MUTATION = "artifact_mutation"
     ARTIFACT_VALIDATION = "artifact_validation"
     VERIFIER_RESULT = "verifier_result"
@@ -104,6 +105,10 @@ class EvidenceEvent:
     execution_id: str = ""
     artifact_id: str = ""
     verification_id: str = ""
+    call_id: str = ""
+    document_id: str = ""
+    document_title: str = ""
+    document_version: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -804,6 +809,9 @@ class EvidenceLedger:
         source: Mapping[str, Any],
         artifact_path: str = "",
         detail: str = "",
+        document_id: str = "",
+        document_title: str = "",
+        document_version: int | None = None,
     ) -> EvidenceEvent:
         command = str(source.get("command") or "")
         output = str(source.get("output") or source.get("error") or "")
@@ -819,6 +827,8 @@ class EvidenceLedger:
             "command_sha256": _digest(command),
             "output_sha256": _digest(output),
         }
+        if document_id:
+            payload.update(document_id=document_id, document_title=document_title, document_version=document_version)
         action_id = str(source.get('action_id') or '')
         execution_id = str(source.get('execution_id') or '')
         if action_id:
@@ -840,6 +850,10 @@ class EvidenceLedger:
             artifact_id=artifact_identity(artifact_path, self.requirements.workspace_root) if artifact_path else '',
             verification_id=('verification-' + _event_id(payload, len(self.events)))
             if kind in {EvidenceKind.VERIFIER_RESULT, EvidenceKind.ARTIFACT_VALIDATION} else '',
+            call_id=str(source.get('call_id') or ''),
+            document_id=document_id,
+            document_title=document_title,
+            document_version=document_version,
         )
         self.events.append(evidence)
         return evidence
@@ -869,6 +883,19 @@ class EvidenceLedger:
             authoritative=authoritative,
             source=event,
         )
+
+        document = event.get("document_receipt")
+        if (tool == "create_document" and authoritative and success
+                and event.get("execution_attempted") is True
+                and event.get("action_id") and event.get("execution_id")
+                and str(event["execution_id"]).startswith(str(event["action_id"]) + ":execution:")
+                and isinstance(document, Mapping)
+                and isinstance(document.get("id"), str) and document["id"].strip()
+                and isinstance(document.get("title"), str) and document["title"].strip()
+                and type(document.get("version")) is int and document["version"] > 0):
+            self._append(kind=EvidenceKind.DOCUMENT_MUTATION, success=True, authoritative=True,
+                         source=event, document_id=document["id"], document_title=document["title"],
+                         document_version=document["version"])
 
         explicit_paths = _explicit_tool_paths(tool, command)
         mutation_paths = list(explicit_paths)

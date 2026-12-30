@@ -66,15 +66,18 @@ def test_replay_payload_is_a_single_non_empty_user_turn_for_anthropic():
 
 
 def test_replay_merges_tool_output_after_the_request_with_its_fence_intact():
-    # Dropping the empty assistant turn leaves two adjacent user messages, which
-    # the sanitizer merges. Pin that shape: the tool output must still sit
-    # behind its untrusted fence and must not precede the operator's request.
+    # The replay result attaches to the authored request as scoped reference
+    # data, after the request and inside both provider and reference delimiters.
     sanitized = llm_core._sanitize_llm_messages(_replay_messages())
     user_turns = [m for m in sanitized if m.get("role") == "user"]
     assert len(user_turns) == 1
     merged = user_turns[0]["content"]
-    assert merged.index("run the command") < merged.index("UNTRUSTED SOURCE DATA")
-    assert merged.index("UNTRUSTED SOURCE DATA") < merged.index("hello")
+    assert (merged.index("run the command")
+            < merged.index('<Server Injected source="tool execution results">')
+            < merged.index("&lt;&lt;&lt;UNTRUSTED_SOURCE_DATA&gt;&gt;&gt;")
+            < merged.index("hello")
+            < merged.index("&lt;&lt;&lt;END_UNTRUSTED_SOURCE_DATA&gt;&gt;&gt;")
+            < merged.index("</Server Injected>"))
 
 
 def test_a_round_with_prose_still_appends_its_assistant_turn():

@@ -105,6 +105,16 @@
       "file": "routes/email/email_routes.py",
       "function": "google_oauth_callback",
       "reason": "Google sends the browser here: the signed state in the address is the credential, and src/mail/server/google.py verifies it and that its user owns the account"
+    },
+    {
+      "file": "app.py",
+      "function": "serve_local_sign_in",
+      "reason": "Local sign-in page (static HTML) for login off; it holds no secret and no user data"
+    },
+    {
+      "file": "routes/auth_routes.py",
+      "function": "local_sign_in",
+      "reason": "Local sign-in for login off; the one-time code in the body is the credential"
     }
   ]
 }

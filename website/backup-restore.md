@@ -58,6 +58,10 @@ By default the snapshot includes everything under `data/` **except**
 `deep_research/` and `mail-attachments/`. Personal uploads and documents are
 included.
 
+The key for using Theseus without a login (`data/local_access_key`) is never
+included or restored. After a restore each browser opens a new
+[sign-in link](setup.md#using-theseus-without-a-login).
+
 ```bash
 # Snapshot straight to a mounted NAS path
 ./scripts/odysseus-backup snapshot --out /mnt/nas/odysseus-$(date +%F).tar.gz

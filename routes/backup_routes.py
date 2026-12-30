@@ -4,10 +4,11 @@ import json
 import logging
 from datetime import datetime
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from core.middleware import require_admin
 from services.memory.skill_format import DEFAULT_SKILL_CONFIDENCE
 from src.memory import MemoryOwnerUnknown, MemoryStoreUnreadable
+from src.agent_runtime.authority import person_only
 from src.auth_helpers import get_current_user
 from src.settings import load_settings, save_settings, load_features, save_features
 
@@ -88,7 +89,7 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
             headers={"Content-Disposition": f"attachment; filename={filename}"},
         )
 
-    @router.post("/api/import")
+    @router.post("/api/import", dependencies=[Depends(person_only)])
     async def import_data(request: Request):
         """Import user data from a previously exported JSON file. Merges with existing data."""
         require_admin(request)

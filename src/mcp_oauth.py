@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import time
+import uuid
 from typing import Dict, Optional, Tuple
 from urllib.parse import urlparse, parse_qs
 
@@ -106,6 +107,9 @@ class DbTokenStorage:
             from core.database import SessionLocal
             session_factory = SessionLocal
         self._sf = session_factory
+        # Set when a person has signed in, so that the tokens that follow are
+        # told apart from a renewal.
+        self.signed_in_anew = False
 
     def _load(self) -> dict:
         from core.database import McpServer
@@ -120,8 +124,8 @@ class DbTokenStorage:
             db.close()
         return {}
 
-    def _update(self, key: str, value: dict) -> None:
-        """Load, set one key, and persist the oauth_tokens JSON in a single
+    def _update(self, values: dict) -> None:
+        """Load, set these keys, and persist the oauth_tokens JSON in a single
         session/commit (avoids the load+save double round-trip per write)."""
         from core.database import McpServer
         db = self._sf()
@@ -132,7 +136,7 @@ class DbTokenStorage:
             data = json.loads(srv.oauth_tokens) if srv.oauth_tokens else {}
             if not isinstance(data, dict):
                 data = {}
-            data[key] = value
+            data.update(values)
             srv.oauth_tokens = json.dumps(data)
             db.commit()
         finally:
@@ -144,7 +148,16 @@ class DbTokenStorage:
         return OAuthToken.model_validate(data) if data else None
 
     async def set_tokens(self, tokens) -> None:
-        self._update("tokens", json.loads(tokens.model_dump_json()))
+        values = {"tokens": json.loads(tokens.model_dump_json())}
+        if self.signed_in_anew:
+            values["sign_in"] = uuid.uuid4().hex
+        self._update(values)
+        self.signed_in_anew = False
+
+    def note_sign_in(self) -> None:
+        """Someone signed in to this server, perhaps to another account, which
+        ends the permissions for its tools (``src/tool_permissions.py``)."""
+        self._update({"sign_in": uuid.uuid4().hex})
 
     async def get_client_info(self):
         from mcp.shared.auth import OAuthClientInformationFull
@@ -152,7 +165,59 @@ class DbTokenStorage:
         return OAuthClientInformationFull.model_validate(data) if data else None
 
     async def set_client_info(self, client_info) -> None:
-        self._update("client_info", json.loads(client_info.model_dump_json()))
+        self._update({"client_info": json.loads(client_info.model_dump_json())})
+
+
+def _signs_in_only_to_connect():
+    import httpx
+    from mcp.client.auth import OAuthClientProvider
+    from mcp.client.auth.utils import extract_field_from_www_auth
+
+    class Provider(OAuthClientProvider):
+        """Asks a person to sign in while a connection is made, and not later.
+
+        The SDK would hold a tool call until somebody has signed in, perhaps to
+        another account, and then send that same call there. Once connected, a
+        request that needs a new sign-in fails instead. Renewals go on.
+        """
+
+        connected = False
+        # Called with the status (401 or 403) of a call that the server refused,
+        # and the WWW-Authenticate header if it needs more rights than the
+        # sign-in gave, or "".
+        on_refused = staticmethod(lambda status, rights: None)
+        # Such a header, to sign in for those rights with this connection.
+        rights_needed = ""
+
+        async def async_auth_flow(self, request):
+            flow = super().async_auth_flow(request)
+            try:
+                outgoing = await flow.__anext__()
+                while True:
+                    if self.rights_needed and outgoing is request and not self.connected:
+                        # The SDK signs in anew for the refusal that the call got.
+                        response = httpx.Response(
+                            403, headers={"www-authenticate": self.rights_needed}, request=request)
+                        self.rights_needed = ""
+                        outgoing = await flow.asend(response)
+                        continue
+                    response = yield outgoing
+                    if self.connected and outgoing is request and response.status_code in (401, 403):
+                        more_rights = response.status_code == 403 and extract_field_from_www_auth(
+                            response, "error") == "insufficient_scope"
+                        self.on_refused(
+                            response.status_code, response.headers["www-authenticate"] if more_rights else "")
+                        # The transport ends the call at once for a 404. For
+                        # these two it would never answer the call.
+                        response.status_code = 404
+                        return
+                    outgoing = await flow.asend(response)
+            except StopAsyncIteration:
+                return
+            finally:
+                await flow.aclose()
+
+    return Provider
 
 
 def build_provider(server_id: str, url: str, on_redirect=None):
@@ -164,7 +229,6 @@ def build_provider(server_id: str, url: str, on_redirect=None):
     to publish 'needs_auth' + auth_url to connection state regardless of how
     long discovery/DCR took.
     """
-    from mcp.client.auth import OAuthClientProvider
     from mcp.shared.auth import OAuthClientMetadata
 
     client_metadata = OAuthClientMetadata(
@@ -179,6 +243,8 @@ def build_provider(server_id: str, url: str, on_redirect=None):
         scope=None,
         token_endpoint_auth_method="none",
     )
+
+    storage = DbTokenStorage(server_id)
 
     async def redirect_handler(authorization_url: str) -> None:
         state = (parse_qs(urlparse(authorization_url).query).get("state") or [None])[0]
@@ -200,15 +266,16 @@ def build_provider(server_id: str, url: str, on_redirect=None):
             raise RuntimeError("No pending OAuth flow for this server")
         try:
             code, ret_state = await asyncio.wait_for(fut, timeout=AUTH_WAIT_SECONDS)
+            storage.signed_in_anew = True
             return code, ret_state
         finally:
             _discard_pending(state)
             _auth_urls.pop(server_id, None)
 
-    return OAuthClientProvider(
+    return _signs_in_only_to_connect()(
         server_url=url,
         client_metadata=client_metadata,
-        storage=DbTokenStorage(server_id),
+        storage=storage,
         redirect_handler=redirect_handler,
         callback_handler=callback_handler,
     )

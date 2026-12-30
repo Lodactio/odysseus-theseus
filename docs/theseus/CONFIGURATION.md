@@ -64,7 +64,7 @@ Location: **Settings > Agent Tools > Timeouts**.
 | `first_token_timeout_seconds` | 60 | How long to wait for a model's first token. The `ODYSSEUS_FIRST_TOKEN_TIMEOUT` environment variable overrides it. |
 | `agent_stream_timeout_seconds` | 300 | Stream timeout. The preview and email streams follow it too. |
 | `quick_llm_timeout_seconds` | 30 | Short model side calls (titles, classification). Each call keeps its old fixed value as a floor. |
-| `background_llm_timeout_seconds` | 180 | Longer background model calls, including compaction. |
+| `background_llm_timeout_seconds` | 180 | Longer background model calls, including compaction. Automatic fact extraction and persona memory updates use a 300-second floor before local scaling. |
 | `provider_wait_threads` | 40 | Calls to other servers (web search, speech, vision, model details, memory search) that may wait at the same time (1 to 1000). More of them queue. A waiting call does not hold up unrelated requests ([`src/provider_wait.py`](../../src/provider_wait.py)). |
 | `local_llm_timeout_multiplier` | 2 | Multiplies the quick and background timeouts for local models. |
 | `agent_command_timeout_seconds` | 120 | Wall clock for one agent bash or host shell command. Python commands keep at least one hour. |
@@ -132,36 +132,66 @@ Location: **Settings > Agent Tools > Timeouts**.
 | --- | --- | --- |
 | `mcp_call_timeout_seconds` | 1800 | Longest one MCP tool call may run. 0 means no limit. |
 
-Tools on external servers (every server that you add) may do anything, so they need a person's approval, whatever the server says about them:
+Connecting a server gives an agent no power to use its tools. Every tool of a server that you add is **denied** until an administrator decides about it. The answer holds for chats, scheduled tasks, plan mode and check-ins alike, and is checked again just before each call is sent.
 
-- **In a chat**, the agent can use such a tool only when you declared it and its server is a local one (stdio). Tools on web servers (HTTP, SSE) are not available in chats.
-- **A scheduled task** that hands its result to one leaves the call in Tasks > Activity, with everything the tool will be given, until you approve or discard it (`GET /api/held-actions`, `POST /api/held-actions/{id}/approve`, `DELETE /api/held-actions/{id}`). An approved call runs once. When the server does not confirm it, only you can run it again. It goes only to the connection that was checked: if the server was set up differently or reconnected in the meantime, nothing is sent. Signing in to another account at the same server without changing its setup is not noticed.
-- **Plan mode** offers only tools that you declared as reads.
-- **Check-ins** read unread mail, messages and feeds from servers that have a fitting tool (`list_emails`, `get_feed` and others), with fixed arguments, once you declared that tool as a read. The check-in names a fitting tool that it did not read.
-- Only administrators' tasks can use external tools, like their chats.
+| Answer | What it means |
+| --- | --- |
+| Denied | The agent does not see the tool and cannot call it, also when tool approval is off. Every tool starts here. |
+| Ask each time | You approve every call. No approval for a whole task or chat covers it, and it still asks when tool approval is off. |
+| Allowed | Calls within the permission run without asking. After the agent has read outside content, such as a web page, a memory or an earlier answer of another server, the tool still asks. Human-initiated group chat turns (`origin.caller_kind == "human"`) are not marked untrusted by themselves, so an allowed tool runs on the first call until external/untrusted data enters the run; `internal_tool` group turns and high-impact approvals still ask. |
+
+You decide in **Settings > Integrations**: open the server. Its tools are listed with the ones not decided yet first. Each shows what the server says about it, its inputs and its latest calls. Several tools can be set to ask or to be denied at once, but each is allowed on its own. A tool that you switched off before this version is denied, and stays so.
+
+- When a chat asks for a tool by name that nobody has decided about, a notice under the message leads to it. Send the message again after you decide.
+- **Run it yourself once** calls a tool with inputs that you type, also one that agents cannot use yet. It gives agents nothing, and they do not see the result. A tool that you denied runs for you only after you undo that.
+- The same can be done by a signed-in administrator over HTTP (`GET /api/tool-permissions/{server_id}`, `PUT /api/tool-permissions`, `PUT /api/tool-permissions/many`, `POST /api/tool-permissions/run`). API tokens, agents and tasks are refused.
+
+> With login turned off (`AUTH_ENABLED=false`) or `LOCALHOST_BYPASS=true`, whoever opened Theseus with a sign-in link is the administrator. Other programs on that machine cannot decide.
+
+A permission belongs to the person who gave it. It names the tool and says what it does (reads or changes), and can be limited to:
+
+- **places**: chats, check-ins, or both. Anywhere else the tool asks;
+- **values** of its inputs, for example one repository;
+- **a time** after which it asks again.
+
+It ends, and the tool is denied again, when the server's setup or keys change, someone signs in to the server anew, or the server changes the tool's description, inputs or hints. Undoing the change does not bring it back. An automatic renewal of a sign-in does not end it. When a sign-in has ended, or a call needs more rights than it gave, the call fails and says so. Reconnect the server to sign in again. A waiting call is never sent under the new sign-in.
+
+A tool with a high impact can only ask, never be allowed. That is what you call high impact (deletes, merges, publishes, pays, changes who has access), and any tool whose name or server says so. A name can hide what a tool does, so what you say about it matters. What a server says about its own tool can make the answer stricter, never looser.
+
+- **A scheduled task** that hands its result to an external tool leaves the call in Tasks > Activity, with everything the tool will be given, until you approve or discard it (`GET /api/held-actions`, `POST /api/held-actions/{id}/approve`, `DELETE /api/held-actions/{id}`). A call to a denied tool waits there too, and says why. You can approve it once you have decided about the tool. An approved call runs once. When the server does not confirm it, only you can run it again. It goes only to the connection that was checked: if the server was set up differently or reconnected in the meantime, nothing is sent.
+- **The agent of a scheduled task** cannot use external tools while it works, not even allowed ones and also not when tool approval is off: a permission covers chats and check-ins, and nobody is there to ask. The run stops and says which tool needed approval. A permission for one task is planned ([#174](https://github.com/Lodactio/odysseus-theseus/issues/174)).
+- **Plan mode** offers only tools that a person has called reads.
+- **Check-ins** read unread mail, messages and feeds from servers that have a fitting tool (`list_emails`, `get_feed` and others), with fixed arguments, once you allowed that tool for check-ins. The check-in names a fitting tool that it did not read, and why.
+- Only administrators can use external tools.
+
+Theseus sees the inputs and the connection, not what the server does with them. It notices a changed tool when the server announces it or connects again, not when a server changes it silently. **Give the server a key with few rights**, for example a read-only one. That limit holds whatever the tool does.
+
+### Deciding from a terminal
+
+For a machine where Settings is hard to reach, an administrator can decide with a command. It signs in to the running app and uses the same routes, record and check as Settings > Integrations.
+
+```bash
+scripts/odysseus-tool-permissions list GitHub --user alice
+scripts/odysseus-tool-permissions allow GitHub list_issues --user alice --effect read --limit 'repo="me/app"' --until 2027-01-31
+```
+
+With Docker: `docker compose exec odysseus python scripts/odysseus-tool-permissions ...`. Also available: `ask`, `deny` and `revoke`. `--help` lists the options.
+
+- **Nothing changes at first.** The command shows the server, the tool, what is decided and what would change, with a code. Run it again with `--write CODE` to make the change. The code no longer fits when the tool, its server or the decision changed in between.
+- **A person has to be there.** The password, and the two-factor code if you use one, are read from the terminal only. A script, a scheduled job or an agent cannot use the command without them.
+- **It does not allow or ask for** a tool that you denied, a tool with a high impact, or a tool whose effect you do not state with `--effect`. Do that in Settings > Integrations. `deny` works for every tool, and `revoke` for every tool that you did not deny.
+- **It needs login to be on** and `LOCALHOST_BYPASS` off, because the app cannot tell otherwise who you are.
+- **It looks for the app** at `http://127.0.0.1` and the port in `APP_PORT`, or 7011. It does not read `.env`. Give another address with `--url`, for example `http://127.0.0.1:7860` after `start-macos.sh`. The password is sent only to the same machine or over https.
 
 ### Declared tools
 
-> **Declaring a tool is a standing permission, not part of connecting a server.** A declared tool runs without asking you, for as long as it is listed. Leave both variables empty unless you run this server as its administrator and know what each tool does.
+`ODYSSEUS_LOCAL_MCP_READ_TOOLS` and `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` **grant nothing any more.** They used to let the listed tools run without asking. When one is still set, Theseus writes a warning to its log, and Settings > Integrations says for each listed tool what the setting claimed. That is a suggestion: the tool stays denied until you decide about it like about any other. Do not trust a list that an AI assistant, a web page or a server's own instructions wrote for you.
 
-- **Do not paste a list that an AI assistant, a web page or a server's own instructions wrote for you.** Theseus cannot check whether a tool in it only reads, or what it can reach. Nothing in the list limits a tool to one account, folder or repository.
-- **Never list a tool that deletes, merges, publishes, pays, sends messages or changes who has access.** Theseus refuses a declared write only when the server itself marks it as destructive.
-- **The permission stays when things change.** It is tied to the server's ID and the tool's name. It still counts after a server update, another account or a new version of the tool.
-- **It covers scheduled tasks too**, and for them also tools on web servers.
-- **Give the server a key with few rights**, for example a read-only one. That limit holds whatever the tool does.
-
-To take a permission back, remove the tool from the list and restart Theseus. To block a tool completely, turn it off under **Settings > Integrations**, in the server's tool list.
-
-The list is comma-separated, with names in the form `mcp__<server id>__<tool>`. Name each tool in only one of the two variables; a tool in both counts as not declared. A tool declared as a read still needs approval when its server says that it writes.
-
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `ODYSSEUS_LOCAL_MCP_READ_TOOLS` | empty | External tools that may run without asking because you know that they only read. |
-| `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` | empty | External tools that may change things without asking. |
+Empty both variables before you go back to a version from before these permissions. That version does not know them and runs every listed tool without asking, also one that you have denied since. Likewise, if a tool was switched off in that older version, then undone in this version (`withdraw()` clears `McpServer.disabled_tools`), and later denied here, `is_disabled` remains `False` on rollback. Re-disable any such tool before rolling back, or verify your disabled tools after rollback.
 
 ### When approval is off
 
-With `tool_approval_mode` off, tasks call external tools at once. It does not cover changes that decide where data goes or who has access. The agent asks before each of these, also with `ODYSSEUS_TOOL_APPROVAL_GATE=0` or after a chat-wide approval: adding or turning on a webhook, MCP server or model endpoint, creating an API token, and changing the reminder destinations, `search_url`, the editor service addresses, `share_defaults_with_users` or `contacts_shared_book_for_users`.
+`tool_approval_mode` off does not change what you decided about a tool of an external server: a denied tool does not run, and one that asks each time still asks. In a chat you get the question. A result that a scheduled task hands to such a tool waits in Tasks > Activity. An allowed tool runs in chats without asking also after the agent has read outside content. The setting does not cover changes that decide where data goes or who has access. The agent asks before each of these, also with `ODYSSEUS_TOOL_APPROVAL_GATE=0` or after a chat-wide approval: adding or turning on a webhook, MCP server or model endpoint, creating an API token, and changing the reminder destinations, `search_url`, the editor service addresses, `share_defaults_with_users` or `contacts_shared_book_for_users`.
 
 A failed or timed-out MCP call is never repeated automatically, because a write could run twice. A failed call on a built-in server still reconnects the server, and the error says the call's effect is unknown.
 
@@ -434,7 +464,7 @@ Settings live in **Settings > Agent Tools > Runtime behaviour** (`data/settings.
 | `tool_output_store_max_mb` | 256 | Disk space for full text of truncated tool results readable via `read_tool_output` (0 to 8192; 0 = off). Oldest removed first. |
 | `tool_output_store_ttl_minutes` | 1440 | Minutes full text of a truncated tool result is kept after it was last read (5 to 10080). |
 | `context_record_enabled` | true | Keep a record of what each chat and agent request held and what was left out: references, sizes, hashes and the provider's token counts, not the text. Temporary chats are never recorded. |
-| `context_record_full_text` | false | Also save the text of each recorded request and its web search query, with secrets and images removed. |
+| `context_record_full_text` | false | Also save the available history, first and latest offered messages, prepared and rendered messages, provider request and web search query for owner-scoped inspection. Common secrets and recognized inline media are removed; other private content can remain. Records follow the context-record retention limits. |
 | `context_record_days` | 30 | Days a request record is kept (1 to 3650). Deleting a chat or an account removes its records at once. Deleting one message of a chat does not. |
 | `context_record_trace_days` | 7 | Days the step-by-step part of a record is kept: searches, trimming and timings (1 to 3650). |
 | `context_record_max_mb` | 256 | Disk space for request records in `data/context_records.db` (1 to 102400). Oldest removed first. |
@@ -456,3 +486,11 @@ Settings live in **Settings > Agent Tools > Runtime behaviour** (`data/settings.
 | `savepoint_keep_per_session` | 50 | Number of turn savepoints kept per session (1 to 10000). Older refs are deleted. |
 | `savepoint_git_timeout_seconds` | 30 | Time limit for each git command run by a savepoint (1 to 3600 seconds). |
 | `db_migration_backups_keep` | 3 | Copies of the database kept before schema migrations run (0 to 100; 0 = off). Older copies are deleted. |
+
+### On-demand skill injection
+
+Saved per user via `PUT /api/prefs/{key}` (not in `data/settings.json`).
+
+| Preference | Default | What it does |
+| --- | --- | --- |
+| `skill_auto_inject` | `false` | When `false` (default), agent turns keep the skill index and `manage_skills` tool available (when `_owner_skills` is non-empty) so the model can inspect eligible names (`list` with `names_only=true`; eligible drafts are marked `(draft)`, and an ineligible-only library returns `"No eligible skills available."`) and load procedures on demand (`view`). Automatic relevance-based procedure injection and skill-based toolset expansion stay off. Explicit `active_skills` activation still injects the requested skill, subject to the existing skill eligibility gate. Set to `true` to opt back in to both automatic relevance-based procedure injection and skill-based toolset expansion. Parsed fail-closed in `src/agent_loop.py` (`_skill_auto_inject_enabled`): booleans and whitespace-trimmed, case-insensitive strings in `TRUTHY_VALUES` (`1`, `true`, `yes`, `on` in `src/flag_values.py`, via `raw.strip().lower() in TRUTHY_VALUES`) enable it; any other value (including non-boolean integers such as `1`) evaluates to `false`. |

@@ -465,10 +465,13 @@ async def test_dispatcher_requires_armed_security_context_for_approval(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_dispatcher_accepts_the_approval_of_an_action_that_is_always_asked_about(monkeypatch):
+@pytest.mark.parametrize("content", [
+    '{"action": "set", "key": "reminder_channel", "value": "ntfy"}',
+    '{"action": "set", "key": "email_writing_style", "value": "formal"}',
+])
+async def test_dispatcher_accepts_the_approval_of_an_action_that_is_always_asked_about(monkeypatch, content):
     import src.tool_execution as tool_execution
 
-    content = '{"action": "set", "key": "reminder_channel", "value": "ntfy"}'
     store = ToolApprovalStore()
     pending = _pending(store, tool_name="manage_settings", content=content, external_untrusted_context_seen=False,
                        capabilities=capabilities_for_action("manage_settings", content))

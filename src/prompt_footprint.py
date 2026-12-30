@@ -69,6 +69,7 @@ _SOURCE_PARTS = (
     ("youtube transcript", "attachments"),
     ("current chat uploaded files", "attachments"),
     ("active editor document", "document"),
+    ("document writing style", "document"),
     ("active email", "document"),
     ("email writing style", "document"),
     ("available skills index", "skills"),

@@ -531,6 +531,16 @@ DEFAULT_FEATURES = {
 # ── Settings (data/settings.json) ──
 
 def load_settings() -> dict:
+    """Untrusted requests must never mutate the shared cache before a refused save."""
+    from core.settings_authority import settings_restricted
+    settings = _cached_settings()
+    if settings_restricted():
+        from copy import deepcopy
+        return deepcopy(settings)
+    return settings
+
+
+def _cached_settings() -> dict:
     """Load settings merged with defaults. Always returns a complete dict."""
     global _settings_cache
     now = time.monotonic()

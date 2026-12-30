@@ -34,8 +34,16 @@ def _arm_messages(task: str, md: str | None) -> list[dict]:
             assembler.slot("skills.eval_fixture", scenario=task),
             assembler.slot("skills.eval_request"),
         ])
-    messages = render_messages(assembler.assemble(slots), merge_system=True)
-    if not isinstance(task, _SkillScenario):
+    if isinstance(task, _SkillScenario):
+        messages = render_messages(
+            assembler.assemble(slots), mode="auxiliary", merge_system=True,
+            auxiliary_task_slots=["skills.eval_request"],
+        )
+    else:
+        messages = render_messages(assembler.assemble(slots), merge_system=True)
+        for message in messages:
+            if (message.get("metadata") or {}).get("trusted") is False:
+                message["role"] = "server_context"
         messages.append({"role": "user", "content": task})
     return messages
 

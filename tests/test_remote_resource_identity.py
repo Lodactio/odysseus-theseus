@@ -17,6 +17,7 @@ from src.mcp_manager import McpManager
 from src.tool_approvals import ToolApprovalStore
 from src.tool_capabilities import ToolRunSecurityContext, capabilities_for_action
 from src.tool_types import ToolBlock
+from tests.helpers.tool_permissions import permit_everything
 
 
 def grant(*tools, resources=None):
@@ -44,6 +45,7 @@ def manager(monkeypatch):
     from src import tool_execution as execution
     value = McpManager()
     monkeypatch.setattr(execution, "get_mcp_manager", lambda: value)
+    permit_everything(monkeypatch)
     monkeypatch.setattr(execution, "_owner_is_admin", lambda owner: True)
     return value
 
@@ -335,8 +337,9 @@ async def test_external_bash_marker_cannot_switch_to_local_background_execution(
     launch = AsyncMock()
     monkeypatch.setattr(bg_jobs, "launch", launch)
     _, result = await dispatch(grant("bash"), "bash", "#!bg\npwd")
-    assert result["exit_code"] == 0
-    assert session.call_tool.await_count == 1
+    # A server under this name is an external one, and this call names no person.
+    assert result["failure_kind"] == "tool_permission_denied"
+    session.call_tool.assert_not_awaited()
     launch.assert_not_called()
 
 

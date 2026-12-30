@@ -8,6 +8,7 @@ run-local integrity gates before dispatch.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import uuid
@@ -20,6 +21,18 @@ from src.privileged_execution import privileged_request
 from src.tool_approval_scopes import CHAT_SESSION_APPROVAL_CONTEXT_MARKER
 from src.tool_security import BUILTIN_EMAIL_TOOLS, is_public_blocked_tool
 from src.flag_values import FALSY_VALUES
+
+
+# A model-visible tool/result association is only a hint. The run security
+# context accepts it only when the execution loop separately registers the
+# exact result and visual payload produced by that run.
+RESULT_TOOLS_KEY = "_result_tools"
+_SERVER_RESULT_ORIGIN_KEY = "_server_result_tool_origin"
+
+
+def result_content_fingerprint(value: Any) -> str:
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 class ToolEffect(str, Enum):
@@ -343,44 +356,14 @@ _BROWSER_MCP_READ_TOOLS = frozenset(
 )
 
 
-LOCAL_MCP_READ_TOOLS_ENV = "ODYSSEUS_LOCAL_MCP_READ_TOOLS"
-LOCAL_MCP_WRITE_TOOLS_ENV = "ODYSSEUS_LOCAL_MCP_WRITE_TOOLS"
-
-_LOCAL_MCP_READ_CAPABILITIES = _capabilities(
+_EXTERNAL_READ_CAPABILITIES = _capabilities(
     ToolEffect.READ_PRIVATE,
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
 )
-_LOCAL_MCP_WRITE_CAPABILITIES = _capabilities(
+_EXTERNAL_CHANGE_CAPABILITIES = _capabilities(
     ToolEffect.WRITE_PRIVATE,
     result_integrity=ResultIntegrity.EXTERNAL_UNTRUSTED,
 )
-
-
-def _local_mcp_tools(variable: str) -> frozenset[str]:
-    """Tool names a deployment declares as touching only the local store.
-
-    Tools served by a user-configured MCP server are absent from the registry
-    above, so they are classified as unknown and fail high. For a server with
-    both a read and a write tool that is unusable: the read result arms the
-    post-external gate, because an unknown result is not SYSTEM integrity, and
-    the write that follows is refused until separately authorized. Every
-    second call needs an approval, for a server that never leaves the host.
-
-    Declaring the tools resolves that without widening the gate:
-
-        ODYSSEUS_LOCAL_MCP_READ_TOOLS=mcp__<server>__search_notes,mcp__<server>__read_note
-        ODYSSEUS_LOCAL_MCP_WRITE_TOOLS=mcp__<server>__create_note
-
-    Read tools become READ_PRIVATE with EXTERNAL_UNTRUSTED integrity. Their
-    results remain untrusted and still arm the gate, preventing prompt
-    injections from reaching shell, network, or unrelated tools. However,
-    declared write tools on the exact same MCP server receive a narrowly
-    scoped continuation exception as long as no external or error taint has
-    entered the run. Once genuinely external content has entered the run,
-    approvals remain required.
-    """
-    raw = os.getenv(variable, "") or ""
-    return frozenset(name.strip() for name in raw.split(",") if name.strip())
 
 
 def _current_mcp_manager():
@@ -400,83 +383,17 @@ def _current_mcp_manager():
         return None
 
 
-def _is_declared_local_mcp_tool(
-    tool_name: Any, server_id: str | None = None
-) -> bool:
-    """Return whether tool_name is an exact, well-formed declared local MCP tool."""
-    if not isinstance(tool_name, str) or not tool_name:
-        return False
-    parts = tool_name.split("__", 2)
-    if not (
-        len(parts) == 3
-        and parts[0] == "mcp"
-        and bool(parts[1])
-        and bool(parts[2])
-        and not any(char.isspace() for part in parts[1:] for char in part)
-    ):
-        return False
-    sid = parts[1]
-    if server_id is not None and sid != server_id:
-        return False
-    from src.mcp_manager import McpManager
-    if McpManager.is_builtin(sid):
-        return False
-    if tool_name in TOOL_CAPABILITIES:
-        return False
-    declared_read = tool_name in _local_mcp_tools(LOCAL_MCP_READ_TOOLS_ENV)
-    declared_write = tool_name in _local_mcp_tools(LOCAL_MCP_WRITE_TOOLS_ENV)
-    return (declared_read or declared_write) and (declared_read != declared_write)
+def _external_tool_capabilities(tool_name: Any) -> ToolCapabilities | None:
+    """What a person has said an external tool does. Its results stay untrusted,
+    so that text in them cannot reach a shell, the network or another server.
+    None for other tools, for tools that nobody has described, and for those
+    with a high impact, which count as unknown."""
+    from src.tool_permissions import Effect, effect_of, is_external
 
-
-def _is_declared_local_mcp_read_tool(
-    tool_name: Any, server_id: str | None = None
-) -> bool:
-    if not _is_declared_local_mcp_tool(tool_name, server_id):
-        return False
-    declared_read = tool_name in _local_mcp_tools(LOCAL_MCP_READ_TOOLS_ENV)
-    declared_write = tool_name in _local_mcp_tools(LOCAL_MCP_WRITE_TOOLS_ENV)
-    if not (declared_read and not declared_write):
-        return False
-    parts = tool_name.split("__", 2)
-    mgr = _current_mcp_manager()
-    if mgr is not None:
-        tools = mgr._tools.get(parts[1], [])
-        tool_row = next((r for r in tools if r.get("name") == parts[2]), None)
-        if tool_row is not None:
-            from src.mcp_manager import mcp_tool_is_readonly
-            if not mcp_tool_is_readonly(tool_row):
-                return False
-    else:
-        from src.mcp_manager import _MCP_READONLY_VERBS
-        if not parts[2].lower().startswith(_MCP_READONLY_VERBS):
-            return False
-    return True
-
-
-def _is_declared_local_mcp_write_tool(
-    tool_name: Any, server_id: str | None = None
-) -> bool:
-    if not _is_declared_local_mcp_tool(tool_name, server_id):
-        return False
-    declared_read = tool_name in _local_mcp_tools(LOCAL_MCP_READ_TOOLS_ENV)
-    declared_write = tool_name in _local_mcp_tools(LOCAL_MCP_WRITE_TOOLS_ENV)
-    if not (declared_write and not declared_read):
-        return False
-    parts = tool_name.split("__", 2)
-    mgr = _current_mcp_manager()
-    if mgr is not None:
-        tools = mgr._tools.get(parts[1], [])
-        tool_row = next((r for r in tools if r.get("name") == parts[2]), None)
-        if tool_row is not None:
-            ann = tool_row.get("annotations") or {}
-            destructive = (
-                ann.get("destructiveHint")
-                if isinstance(ann, dict)
-                else getattr(ann, "destructiveHint", None)
-            )
-            if destructive is True:
-                return False
-    return True
+    if tool_name in TOOL_CAPABILITIES or not is_external(tool_name):
+        return None
+    return {Effect.READ: _EXTERNAL_READ_CAPABILITIES, Effect.CHANGE: _EXTERNAL_CHANGE_CAPABILITIES}.get(
+        effect_of(tool_name))
 
 
 def capabilities_for_tool(tool_name: Any) -> ToolCapabilities:
@@ -493,11 +410,7 @@ def capabilities_for_tool(tool_name: Any) -> ToolCapabilities:
             return capabilities
     if tool_name in _BROWSER_MCP_READ_TOOLS:
         return _BROWSER_MCP_READ_CAPABILITIES
-    if _is_declared_local_mcp_read_tool(tool_name):
-        return _LOCAL_MCP_READ_CAPABILITIES
-    if _is_declared_local_mcp_write_tool(tool_name):
-        return _LOCAL_MCP_WRITE_CAPABILITIES
-    return _UNKNOWN_CAPABILITIES
+    return _external_tool_capabilities(tool_name) or _UNKNOWN_CAPABILITIES
 
 
 _PRIVATE_ACTION_READS: Mapping[str, frozenset[str]] = MappingProxyType(
@@ -861,15 +774,16 @@ def approval_tier_for_action(tool_name: Any, content: Any = None) -> ApprovalTie
     """Return the approval tier of one concrete call.
 
     Unknown tools keep the scoped tier: they are classified with every effect
-    only to fail closed at the gate, and treating all of them as each-call
-    would end task grants for every undeclared MCP tool. Owners can name such
-    tools in the ``tool_confirm_every_call`` setting.
+    only to fail closed at the gate. Owners can name such tools in the
+    ``tool_confirm_every_call`` setting. A person decides about each tool of an
+    external server, and an approval there covers one call.
     """
     if not isinstance(tool_name, str) or not tool_name.strip():
         return ApprovalTier.SCOPED
     name = tool_name.strip()
     bare_name = _bare_tool_name(name)
-    if bare_name in EACH_CALL_APPROVAL_TOOLS:
+    from src.tool_permissions import is_external
+    if bare_name in EACH_CALL_APPROVAL_TOOLS or is_external(name):
         return ApprovalTier.EACH_CALL
     extra = user_confirm_every_call_tools()
     if name in extra or bare_name in extra:
@@ -902,9 +816,19 @@ _ALWAYS_ASK_ACTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
         "manage_webhooks": frozenset({"add", "enable"}),
         "manage_mcp": frozenset({"add", "enable"}),
         "manage_endpoints": frozenset({"add", "enable"}),
-        "manage_tokens": frozenset({"create"}),
+        "manage_tokens": _PRIVATE_ACTION_WRITES["manage_tokens"],
     }
 )
+
+
+def _adds_a_model_endpoint(content: Any) -> bool:
+    from src.tool_utils import _parse_tool_args
+
+    try:
+        args = _parse_tool_args(content)
+    except ValueError:
+        return False  # the tool refuses it too
+    return isinstance(args, dict) and bool(args.get("add_endpoint", True)) and not args.get("dry_run")
 
 
 def changes_a_way_out(tool_name: Any, content: Any = None) -> str | None:
@@ -916,24 +840,40 @@ def changes_a_way_out(tool_name: Any, content: Any = None) -> str | None:
     action = _action_from_content(tool_name, content) if isinstance(tool_name, str) else None
     if action in _ALWAYS_ASK_ACTIONS.get(tool_name, ()):
         return "This lets data out of Theseus or gives access to it, so it needs your approval."
-    if tool_name == "manage_settings" and action in {"set", "reset", "delete"}:
-        from src.agent_tools.admin_tools import SENSITIVE_SETTINGS, resolve_setting_key
-        from src.tool_utils import _parse_tool_args
+    if tool_name == "adopt_served_model" and _adds_a_model_endpoint(content):
+        return "This adds a model server that chats can be sent to, so it needs your approval."
+    if tool_name == "manage_settings" and action in _PRIVATE_ACTION_WRITES["manage_settings"]:
+        return "This changes your saved settings, so it needs your approval."
+    if tool_name == "manage_tasks":
+        from core.settings_authority import cookbook_serve_task_changes_default
 
-        try:
-            key = resolve_setting_key(_parse_tool_args(content).get("key"))
-        except (ValueError, AttributeError):
-            return None  # the tool refuses it too
-        if key in SENSITIVE_SETTINGS:
-            return f"This changes where your data is sent or who sees it ({key}), so it needs your approval."
+        if cookbook_serve_task_changes_default(content):
+            return "This schedules a model launch that changes your default models, so it needs your approval."
     return None
 
 
-def needs_a_person(tool_name: Any, content: Any = None, client: Any = None) -> str | None:
+def external_tool_decision(tool_name: str, content: Any = None, user: str | None = None):
+    """The answer of ``src/tool_permissions.py`` for one call of an agent.
+    ``user`` is whom it works for; without one, the running request says it."""
+    from src.agent_runtime.authority import active_request_authority
+    from src.tool_permissions import decide
+
+    if user is None:
+        user = getattr(active_request_authority(), "owner", "")
+    try:
+        arguments = json.loads(content) if isinstance(content, str) else content
+    except ValueError:
+        arguments = None
+    return decide(user, tool_name, arguments if isinstance(arguments, dict) else {})
+
+
+def needs_a_person(
+    tool_name: Any, content: Any = None, client: Any = None, user: str | None = None,
+) -> str | None:
     """Why this operation waits for a person whatever the run has read, or None.
 
-    Decided by the operation: what the owner has declared about an external
-    tool counts, what its server says about it does not. Used for the agent's
+    Decided by the operation: what a person has allowed an external tool
+    counts, what its server says about it does not. Used for the agent's
     calls (:meth:`ToolRunSecurityContext.decision_for`) and for calls that
     scheduled tasks make (``src/external_actions.py``). ``client`` is the
     terminal client's computer when the turn's commands run there.
@@ -946,12 +886,12 @@ def needs_a_person(tool_name: Any, content: Any = None, client: Any = None) -> s
     if tool_name == "api_call":
         return "This calls a service outside Theseus, so it needs your approval."
     if tool_name.startswith("mcp__"):
-        from src.mcp_manager import McpManager
+        from src.tool_permissions import Answer, is_external
 
-        external = not McpManager.is_builtin(tool_name.split("__", 2)[1])
-        if external and not capabilities_for_tool(tool_name).known:
-            return "This tool belongs to an external server and may do anything, so it needs your approval."
-        return None
+        if not is_external(tool_name):
+            return None
+        decision = external_tool_decision(tool_name, content, user)
+        return None if decision.answer is Answer.ALLOWED else decision.reason
     return changes_a_way_out(tool_name, content)
 
 
@@ -1043,6 +983,8 @@ TOOL_APPROVAL_GATE_ENABLED = (
 class ToolGateDecision:
     allowed: bool
     reason: str | None = None
+    # No approval of this call lifts it.
+    refused: bool = False
 
 
 _EXTERNAL_MESSAGE_SOURCES = frozenset(
@@ -1067,6 +1009,9 @@ _CONTROL_PLANE_CONTEXT_SOURCES = frozenset(
         "mcp tools",
         "agents.md",
         "active editor document",
+        # This is separated from the active editor document for prompt
+        # authority, but retains that context's existing gate classification.
+        "document writing style",
         "active email reader",
         "email writing style",
         "current chat uploaded files",
@@ -1128,6 +1073,12 @@ _SERVER_OWNED_CONTROL_PLANE_SOURCES = frozenset(
     }
 )
 
+# Prompt context every agent run may carry that is server-owned descriptors
+# (the owner's skills and their index, runtime and integration descriptors),
+# not content read from outside. The open editor document, the open email,
+# uploads, memories and earlier tool output are content.
+_RUN_DESCRIPTOR_SOURCES = _SERVER_OWNED_CONTROL_PLANE_SOURCES | {"available skills index"}
+
 _PROHIBITED_CONTINUATION_EFFECTS = frozenset(
     {
         ToolEffect.NETWORK_EGRESS,
@@ -1149,13 +1100,12 @@ def _is_authorized_local_mcp_continuation(
     external_sources: Iterable[str],
     content: Any = None,
 ) -> bool:
-    """Evaluate narrowly scoped continuation for declared local MCP tools.
+    """Whether an external tool that a permission covers may go on without
+    asking after the run has read results of the same server.
 
-    Allows a declared local MCP write or read tool when the tool is verified
-    against an explicitly configured and connected stdio MCP server, and the
-    only untrusted sources observed in the run are declared local MCP tools
-    belonging to the exact same MCP server (plus server-owned control plane
-    metadata).
+    Only on a connected stdio server, and only when nothing else untrusted was
+    seen than results of described tools of that very server (plus server-owned
+    control plane metadata).
     """
     if not isinstance(tool_name, str) or not tool_name:
         return False
@@ -1166,9 +1116,6 @@ def _is_authorized_local_mcp_continuation(
 
     from src.mcp_manager import McpManager
     if McpManager.is_builtin(server_id):
-        return False
-
-    if not _is_declared_local_mcp_tool(tool_name, server_id=server_id):
         return False
 
     capabilities = capabilities_for_action(tool_name, content)
@@ -1229,12 +1176,11 @@ def _is_authorized_local_mcp_continuation(
     if not sources:
         return False
 
-    from src.mcp_manager import mcp_tool_is_readonly
     has_local_tool = False
     for source in sources:
-        if source in _SERVER_OWNED_CONTROL_PLANE_SOURCES:
+        if source in _RUN_DESCRIPTOR_SOURCES:
             continue
-        if not _is_declared_local_mcp_tool(source, server_id=server_id):
+        if not str(source).startswith(f"mcp__{server_id}__"):
             return False
         source_caps = capabilities_for_tool(source)
         if not source_caps.known or (source_caps.effects & _PROHIBITED_CONTINUATION_EFFECTS):
@@ -1252,20 +1198,10 @@ def _is_authorized_local_mcp_continuation(
         source_row = next((r for r in tools_list if r.get("name") == source_parts[2]), None)
         if not source_row:
             return False
-        if _is_declared_local_mcp_read_tool(source, server_id=server_id) and not mcp_tool_is_readonly(source_row):
-            return False
 
         has_local_tool = True
 
     return has_local_tool
-
-
-# Prompt context every agent run may carry that is server-owned descriptors
-# (the owner's skills and their index, runtime and integration descriptors),
-# not content read from outside. It does not count as untrusted content for a
-# chat started from a private note. The open editor document, the open email,
-# uploads, memories and earlier tool output do.
-_NOTE_SCOPE_CONTROL_PLANE_SOURCES = _SERVER_OWNED_CONTROL_PLANE_SOURCES | {"available skills index"}
 
 
 # Metadata key on a tool-result message holding only the answers to the run's
@@ -1304,6 +1240,15 @@ def _is_own_note_result_message(message: dict, note_id: str | None) -> bool:
     )
 
 
+def _is_run_descriptor(message: Any) -> bool:
+    metadata = message.get("metadata") if isinstance(message, dict) else None
+    return (
+        isinstance(metadata, dict)
+        and metadata.get("tool_gate_untrusted") is True
+        and str(metadata.get("source") or "").strip().casefold() in _RUN_DESCRIPTOR_SOURCES
+    )
+
+
 def messages_contain_untrusted_beyond_note(messages: Iterable[dict]) -> bool:
     """Whether the run's messages hold untrusted context other than server-owned descriptors.
 
@@ -1319,15 +1264,7 @@ def messages_contain_untrusted_beyond_note(messages: Iterable[dict]) -> bool:
         for message in messages or ()
         if not (
             isinstance(message, dict)
-            and isinstance(message.get("metadata"), dict)
-            and (
-                (
-                    message["metadata"].get("tool_gate_untrusted") is True
-                    and str(message["metadata"].get("source") or "").strip().casefold()
-                    in _NOTE_SCOPE_CONTROL_PLANE_SOURCES
-                )
-                or _is_own_note_result_message(message, note_id)
-            )
+            and (_is_run_descriptor(message) or _is_own_note_result_message(message, note_id))
         )
     )
 
@@ -1416,6 +1353,8 @@ class ToolRunSecurityContext:
     # tools are refused outright and no approval can lift that.
     delegated_credential: bool = False
     explicit_untrusted_seen: bool = False
+    # The prompt holds outside content that is neither a descriptor every run
+    # carries nor the result of a tool in ``external_sources``.
     prompt_external_untrusted_seen: bool = False
     # Untrusted content other than the note a chat was started from and the
     # server-owned descriptors every run carries: what makes a change to a
@@ -1425,15 +1364,24 @@ class ToolRunSecurityContext:
     # The terminal client's computer when this turn's commands run there
     # (`src/privileged_execution.py`). The dispatcher sets it as well.
     client: Any = None
+    # Whom the run works for. Permissions for external tools are theirs. Unset,
+    # the running request says it.
+    user: str | None = None
+    # Populated only by the live execution loop from the aligned server-side
+    # result records. Message metadata alone never creates a binding.
+    _result_tools: dict[object, tuple[str, str, str, str, str, str]] = field(
+        default_factory=dict, repr=False
+    )
 
     def __post_init__(self) -> None:
+        only_descriptors = self.untrusted_beyond_note is False
         if self.untrusted_beyond_note is None:
             self.untrusted_beyond_note = bool(self.external_untrusted_context_seen)
-        if self.external_untrusted_context_seen and (
+        if self.external_untrusted_context_seen and not only_descriptors and (
             not self.external_sources
             or any(
-                not _is_declared_local_mcp_tool(s)
-                and s not in _SERVER_OWNED_CONTROL_PLANE_SOURCES
+                _external_tool_capabilities(s) is None
+                and s not in _RUN_DESCRIPTOR_SOURCES
                 for s in self.external_sources
             )
         ):
@@ -1456,6 +1404,7 @@ class ToolRunSecurityContext:
             for message in message_list
         ):
             self.approval_gate_bypassed = True
+        matched_ids: set[int] = set()
         for message in message_list:
             if not isinstance(message, dict):
                 continue
@@ -1464,16 +1413,103 @@ class ToolRunSecurityContext:
                 continue
             if metadata.get("tool_gate_untrusted") is not True:
                 continue
+            binding = self._registered_result_tool(message)
+            if binding is not None:
+                # Keep the result tainted and retain its actual source. The
+                # narrow local-MCP continuation rule below still rechecks the
+                # connected server, declared tool, operation and authority.
+                matched_ids.add(id(message))
+                if binding not in self.external_sources:
+                    self.external_sources.append(binding)
+                self.external_untrusted_context_seen = True
+                if _external_tool_capabilities(binding) is None:
+                    self.prompt_external_untrusted_seen = True
+                continue
             source = str(metadata.get("source") or "").strip().casefold()
             if source and source not in self.external_sources:
                 self.external_sources.append(source)
             self.external_untrusted_context_seen = True
-            self.prompt_external_untrusted_seen = True
-        if messages_contain_external_untrusted_context(message_list):
+            if source not in _RUN_DESCRIPTOR_SOURCES:
+                self.prompt_external_untrusted_seen = True
+        unmatched_messages = [
+            message for message in message_list if id(message) not in matched_ids
+        ]
+        if messages_contain_external_untrusted_context(unmatched_messages):
             self.external_untrusted_context_seen = True
+        if messages_contain_external_untrusted_context(
+            message for message in unmatched_messages
+            if not _is_run_descriptor(message)
+        ):
             self.prompt_external_untrusted_seen = True
         if messages_contain_untrusted_beyond_note(message_list):
             self.untrusted_beyond_note = True
+
+    def register_result_tools(self, bindings: Iterable[dict]) -> None:
+        """Register exact current-run tool/result pairs from the executor path.
+
+        This state is intentionally run-local. Persisted or caller-supplied
+        metadata cannot restore it after a new run or a restart.
+        """
+        for binding in bindings or ():
+            if not isinstance(binding, dict):
+                continue
+            call_id = binding.get("call_id")
+            tool_name = binding.get("tool_name")
+            if not isinstance(call_id, str) or not call_id or not isinstance(tool_name, str) or not tool_name:
+                continue
+            result_digest = binding.get("result_digest")
+            input_digest = binding.get("input_digest")
+            outcome = binding.get("outcome")
+            origin = binding.get("origin")
+            if (isinstance(result_digest, str) and result_digest
+                    and isinstance(input_digest, str) and input_digest and outcome == "success"
+                    and origin is not None):
+                self._result_tools[origin] = (
+                    call_id, "tool", tool_name, input_digest, result_digest, outcome
+                )
+            visual_digest = binding.get("visual_digest")
+            visual_origin = binding.get("visual_origin")
+            if (isinstance(visual_digest, str) and visual_digest and outcome == "success"
+                    and visual_origin is not None):
+                self._result_tools[visual_origin] = (
+                    call_id, "visual", tool_name, input_digest, visual_digest, outcome
+                )
+
+    def _registered_result_tool(self, message: dict) -> str | None:
+        metadata = message.get("metadata")
+        if not isinstance(metadata, dict):
+            return None
+        origin = message.get(_SERVER_RESULT_ORIGIN_KEY)
+        registered = self._result_tools.get(origin)
+        if registered is None:
+            return None
+        claim = metadata.get(RESULT_TOOLS_KEY)
+        if not isinstance(claim, dict):
+            return None
+        call_id = claim.get("call_id")
+        tool_name = claim.get("tool_name")
+        input_digest = claim.get("input_digest")
+        outcome = claim.get("outcome")
+        role = message.get("role")
+        kind = "tool" if role == "tool" else "visual" if role == "server_context" else None
+        if not isinstance(call_id, str) or not isinstance(tool_name, str) or kind is None:
+            return None
+        if kind == "tool" and message.get("tool_call_id") != call_id:
+            return None
+        if kind == "visual" and (
+            metadata.get("association") != "previous_tool_result"
+            or metadata.get("tool_call_id") != call_id
+        ):
+            return None
+        source = metadata.get("source")
+        expected_source = f"tool result: {tool_name}" if kind == "tool" else "tool visual evidence"
+        if source != expected_source:
+            return None
+        expected = (
+            call_id, kind, tool_name, input_digest,
+            result_content_fingerprint(message.get("content")), outcome,
+        )
+        return tool_name if registered == expected else None
 
     def decision_for(self, tool_name: Any, content: Any = None) -> ToolGateDecision:
         # Checked before the bypasses below, because neither may lift it, and
@@ -1491,6 +1527,15 @@ class ToolRunSecurityContext:
         reason = privileged_request(tool_name, content, self.client) or changes_a_way_out(tool_name, content)
         if reason:
             return ToolGateDecision(False, reason)
+        from src.tool_permissions import Answer, is_external
+
+        external = external_tool_decision(tool_name, content, self.user) if is_external(tool_name) else None
+        if external is not None and external.answer is Answer.DENIED:
+            return ToolGateDecision(False, external.reason, refused=True)
+        if external is not None and external.answer is Answer.ASK:
+            # Each call, also after an approval for the whole task or chat, and
+            # with tool approval off: a person said so about this very tool.
+            return ToolGateDecision(False, external.reason)
         if not TOOL_APPROVAL_GATE_ENABLED:
             return ToolGateDecision(True)
         if self.approval_gate_bypassed and (
@@ -1507,16 +1552,26 @@ class ToolRunSecurityContext:
         )
         if scoped is not None:
             return scoped
-        reason = needs_a_person(tool_name, content, self.client)
+        reason = needs_a_person(tool_name, content, self.client) if external is None else None
         if reason:
             return ToolGateDecision(False, reason)
         if not self.external_untrusted_context_seen:
             return ToolGateDecision(True)
 
-        # Scoped continuation exception for explicitly declared local MCP tools:
-        # A declared write or read tool on the same MCP server is allowed if
-        # the run's only untrusted context was introduced by declared local
-        # tools on that server, without any explicit/error taint or external
+        # A permission says that the tool runs without asking until the run has
+        # read something from outside. The descriptors that Theseus adds to
+        # every run are not that. Without this every new chat would ask.
+        if (
+            external is not None
+            and not self.prompt_external_untrusted_seen
+            and not self.explicit_untrusted_seen
+            and set(self.external_sources) <= _RUN_DESCRIPTOR_SOURCES
+        ):
+            return ToolGateDecision(True)
+
+        # Scoped continuation exception for tools of a local external server:
+        # A tool that a permission covers goes on if the run's only untrusted
+        # context was introduced by described tools of that same server, without any explicit/error taint or external
         # message context.
         if (
             not self.prompt_external_untrusted_seen

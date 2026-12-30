@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
+<title>Odysseus — Sign in this browser</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #1a1c23; color: #d1d4e0; font: 15px/1.5 system-ui, sans-serif; }
+  main { box-sizing: border-box; width: min(30rem, 100%); padding: 1.5rem; }
+  h1 { font-size: 1.3rem; margin: 0 0 .5rem; }
+  code { display: block; padding: .6rem .8rem; margin: .5rem 0 1rem; border-radius: 6px; background: #262933; overflow-wrap: anywhere; }
+  label { display: block; margin-bottom: .3rem; }
+  input, button { box-sizing: border-box; width: 100%; padding: .6rem .8rem; border-radius: 6px; font: inherit; }
+  input { border: 1px solid #4a4f5e; background: #262933; color: inherit; }
+  button { margin-top: .8rem; border: 0; background: #e06c75; color: #1a1c23; font-weight: 600; cursor: pointer; }
+  [role=alert] { min-height: 1.5em; margin: .6rem 0 0; color: #f0a0a6; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sign in this browser</h1>
+  <p>Login is off, so there is no password. Theseus only needs to know once that this browser is yours. Run this command in the folder where Theseus is installed. Or use Open Odysseus in the tray menu, if you have the app with a tray icon.</p>
+  <code>python -m src.local_operator</code>
+  <p>With Docker Compose, run this one instead.</p>
+  <code>docker compose exec odysseus python -m src.local_operator</code>
+  <form id="form">
+    <label for="link">Open the link it shows, or paste the link here</label>
+    <input id="link" type="password" autocomplete="off" required autofocus>
+    <button type="submit">Sign in</button>
+    <p id="error" role="alert"></p>
+  </form>
+</main>
+<script nonce="{{CSP_NONCE}}">
+(function () {
+  var page = '/local-sign-in';
+  var root = location.pathname.endsWith(page) ? location.pathname.slice(0, -page.length) : '';
+  var error = document.getElementById('error');
+
+  function destination() {
+    var next = new URLSearchParams(location.search).get('next') || '/';
+    var url;
+    try { url = new URL(root + next, location.origin); } catch (_) { return root + '/'; }
+    return next.charAt(0) === '/' && url.origin === location.origin ? url.href : root + '/';
+  }
+
+  async function signIn(text) {
+    var code = text.trim().split('#code=').pop();
+    error.textContent = '';
+    try {
+      var answer = await fetch(root + '/api/auth/local', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: code })
+      });
+      if (answer.ok) { location.replace(destination()); return; }
+      error.textContent = answer.status === 401
+        ? 'This link does not work. Each link works once and for 10 minutes. Run the command again and use the new link.'
+        : 'Theseus could not sign this browser in (error ' + answer.status + ').';
+    } catch (_) {
+      error.textContent = 'Theseus did not answer. Check that it is running.';
+    }
+  }
+
+  document.getElementById('form').addEventListener('submit', function (event) {
+    event.preventDefault();
+    signIn(document.getElementById('link').value);
+  });
+  function openLink() {
+    if (location.hash.indexOf('#code=') !== 0) return;
+    var link = location.hash;
+    history.replaceState(null, '', location.pathname + location.search);
+    signIn(link);
+  }
+  // Another link in the same tab changes only the hash and loads no page.
+  window.addEventListener('hashchange', openLink);
+  openLink();
+})();
+</script>
+</body>
+</html>

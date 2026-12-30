@@ -22,6 +22,7 @@ This spec covers shell and MCP behavior in:
 - built-in servers in `mcp_servers/*.py`;
 - Settings/Admin UI in `static/js/settings.js` and `static/js/admin.js`;
 - CLI helper `scripts/odysseus-mcp`;
+- `scripts/odysseus-tool-permissions`, which signs in to the running app to decide about tools of external servers;
 - Docker/native dependency context in `Dockerfile` and `docker-compose.yml`.
 
 Cookbook model-serving shell flows are covered in `cookbook-hwfit.md`; this spec owns the shared shell and MCP surfaces they reuse.
@@ -148,7 +149,7 @@ The shell/MCP audit ran the targeted venv subset with 78 passing tests and one w
 
 ## Contained Execution And Native Browser Identity
 
-Model-reachable native shell/Python execution uses `src.containment.agent_spec()` with enforcing filesystem, process-tree, and wall-clock requirements. Missing required mechanisms return containment-unavailable results before code runs; optional network/memory/process-count dimensions are recorded separately and must not be assumed enforced. Bubblewrap provides the Linux filesystem/namespace path when available. With login off (`src.owner_identity.loopback_is_trusted()`), the block on the app's own port is required as well: without Landlock network rules commands return containment-unavailable, and `src.port_guard` refuses to start the agent's browsers. Direct admin HTTP shell routes remain a distinct operator surface. Host/client bridges declare external execution rather than claiming local sandbox enforcement. `src.privileged_execution` names the calls that leave the sandbox; each needs a person's one-call approval, which no setting, grant or unattended run lifts.
+Model-reachable native shell/Python execution uses `src.containment.agent_spec()` with enforcing filesystem, process-tree, and wall-clock requirements. Missing required mechanisms return containment-unavailable results before code runs; optional network/memory/process-count dimensions are recorded separately and must not be assumed enforced. Bubblewrap provides the Linux filesystem/namespace path when available. With login off (`src.owner_identity.login_is_off()`), the block on the app's own port is required as well: without Landlock network rules commands return containment-unavailable, and `src.port_guard` refuses to start the agent's browsers. Direct admin HTTP shell routes remain a distinct operator surface. Host/client bridges declare external execution rather than claiming local sandbox enforcement. `src.privileged_execution` names the calls that leave the sandbox; each needs a person's one-call approval, which no setting, grant or unattended run lifts.
 
 Process identity is PID plus start token, not PID alone. `src.process_ownership` probes identities; `src.process_lifecycle` protects the server process group and reports death only after observation. Durable callers require positive PID/start-token identity; the generic tree helper also retains a compatibility mode without that requirement, so this is not a universal signaling guarantee. Background jobs persist launch generation, containment, and process identity so stop/restart paths can refuse stale targets.
 
