@@ -88,51 +88,71 @@ def _boost_entities_in_query(base_query: str, entities: Dict[str, List[str]]) ->
     return " ".join(parts)
 
 
+_TIME_FILTER_MAP = {"day": "d", "week": "w", "month": "m", "year": "y"}
+
+
 def enhance_query(original_query: str) -> Tuple[str, Optional[str]]:
-    """Process the original query: site filter, question type boosts, entity extraction."""
+    """Normalize whitespace and extract ``site:`` while preserving query semantics.
+
+    Natural-language Boolean intent (``or`` / ``and``) and multi-word proper
+    geographic or product names are preserved verbatim rather than rewritten
+    into OR-boosted fragments or forced AND conjunctions.
+    """
     if not isinstance(original_query, str):
-        original_query = ""
+        return "", None
     query_without_site, site = _extract_site_filter(original_query)
-    sub_queries = _split_multi_part(query_without_site)
-
-    enhanced_subs: List[str] = []
-    for sub in sub_queries:
-        qtype = _detect_question_type(sub)
-        boost_keywords = []
-        if qtype == "who":
-            boost_keywords.append("person")
-        elif qtype == "when":
-            boost_keywords.append("date")
-        elif qtype == "where":
-            boost_keywords.append("location")
-        elif qtype == "why":
-            boost_keywords.append("reason")
-        elif qtype == "how":
-            boost_keywords.append("method")
-        entities = _extract_entities(sub)
-        boosted = _boost_entities_in_query(sub, entities)
-        if boost_keywords:
-            boosted = f'({boosted}) OR ({" OR ".join(boost_keywords)})'
-        enhanced_subs.append(boosted)
-
-    final_query = " AND ".join(f"({s})" for s in enhanced_subs)
+    normalized = re.sub(r"\s+", " ", query_without_site).strip()
     if site:
-        final_query = f"{final_query} site:{site}"
-    return final_query, site
+        final_query = f"{normalized} site:{site}".strip() if normalized else f"site:{site}"
+        return final_query, site
+    return normalized, None
+
+
+def adapt_query_for_provider(
+    query: str,
+    provider: str = "",
+    time_filter: Optional[str] = None,
+) -> Dict[str, object]:
+    """Adapt a query explicitly for a search provider while preserving intent.
+
+    Returns both ``original_query`` and ``submitted_query`` so callers can log
+    and audit any provider-specific syntax adaptation.
+    """
+    original = query if isinstance(query, str) else ""
+    submitted, site = enhance_query(original)
+    prov = str(provider or "").strip().lower()
+    adapted = submitted != original.strip()
+    reasons: List[str] = []
+    if adapted:
+        reasons.append("whitespace_or_site_normalization")
+
+    if time_filter in _TIME_FILTER_MAP:
+        if prov == "brave":
+            # Brave accepts freshness as a dedicated API parameter; avoid
+            # appending a duplicate after: operator to q.
+            reasons.append("time_filter_via_provider_param")
+        else:
+            submitted = f"{submitted} after:{_TIME_FILTER_MAP[time_filter]}".strip()
+            adapted = True
+            reasons.append(f"time_filter_after_{_TIME_FILTER_MAP[time_filter]}")
+
+    return {
+        "original_query": original,
+        "submitted_query": submitted,
+        "provider": prov,
+        "site": site,
+        "adapted": adapted,
+        "adaptation_reason": ";".join(reasons),
+    }
 
 
 def build_enhanced_query(query: str, time_filter: str = None) -> str:
-    """Build an enhanced search query with optional time filtering."""
-    enhanced_query, _ = enhance_query(query)
-
-    if time_filter:
-        time_map = {"day": "d", "week": "w", "month": "m", "year": "y"}
-        if time_filter in time_map:
-            enhanced_query = f"{enhanced_query} after:{time_map[time_filter]}"
-            logger.info(f"Added time filter '{time_filter}' to query")
-
-    logger.info(f"Enhanced query: '{query}' -> '{enhanced_query}'")
-    return enhanced_query
+    """Build a semantics-preserving search query with optional time filtering."""
+    result = adapt_query_for_provider(query, provider="", time_filter=time_filter)
+    submitted = str(result["submitted_query"])
+    if result["adapted"]:
+        logger.info("Query adapted: '%s' -> '%s' (%s)", query, submitted, result["adaptation_reason"])
+    return submitted
 
 
 # ----------------------------------------------------------------------

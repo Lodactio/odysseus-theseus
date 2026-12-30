@@ -46,6 +46,11 @@ class ResearchPage:
     success: bool = False
     retrieval: str = "fetch"
     error: str = ""
+    failure_kind: str = ""
+    retryable: bool = True
+    final_url: str = ""
+    redirected: bool = False
+    status_code: int | None = None
 
 
 @dataclass(frozen=True)
@@ -169,6 +174,10 @@ class ResearchNavigator:
         # worked and found nothing is not in it.
         self.failed_searches: dict[str, str] = {}
         self.browser_fetches = 0
+        # Set when the browser producer reports a non-retryable capability
+        # denial so later fallback calls in the same run fail truthfully
+        # without repeating denied invocations.
+        self.browser_unavailable_reason = ""
 
     async def search(self, query: str, *, count: int = _DEFAULT_SEARCH_COUNT) -> list[dict[str, Any]]:
         """Run a provider-chain web search and return structured results."""
@@ -234,6 +243,15 @@ class ResearchNavigator:
 
     async def browser_read(self, url: str, *, timeout: int = _BROWSER_READ_TIMEOUT_SECONDS) -> ResearchPage:
         """Read a JS-heavy page through the private browser tool."""
+        if self.browser_unavailable_reason:
+            return ResearchPage(
+                url=url,
+                success=False,
+                retrieval="browser",
+                error=self.browser_unavailable_reason,
+                failure_kind="browser_page_authority_unavailable",
+                retryable=False,
+            )
         from src.agent_tools.web_tools import PrivateBrowserTool
 
         if self._progress:
@@ -245,11 +263,18 @@ class ResearchNavigator:
         )
         output = str(result.get("output") or "").strip()
         if result.get("exit_code") != 0 or not output:
+            error = str(result.get("error") or output or "browser returned no readable content")
+            failure_kind = str(result.get("failure_kind") or "")
+            retryable = bool(result.get("retryable", True))
+            if failure_kind == "browser_page_authority_unavailable" and not retryable:
+                self.browser_unavailable_reason = error
             return ResearchPage(
                 url=url,
                 success=False,
                 retrieval="browser",
-                error=str(result.get("error") or output or "browser returned no readable content"),
+                error=error,
+                failure_kind=failure_kind,
+                retryable=retryable,
             )
         self.browser_fetches += 1
         return ResearchPage(
@@ -263,14 +288,33 @@ class ResearchNavigator:
     @staticmethod
     def _normalize_fetch_page(url: str, page: Any) -> ResearchPage:
         if not isinstance(page, dict):
-            return ResearchPage(url=url, success=False, error="fetch returned non-object result")
+            return ResearchPage(
+                url=url,
+                success=False,
+                error="fetch returned non-object result",
+                failure_kind="malformed_fetch_result",
+                retryable=False,
+            )
         content = str(page.get("content") or "").strip()
+        success = bool(page.get("success") and content)
+        error = str(page.get("error") or "")
+        if not success and not error:
+            error = "no readable text content"
+        final_url = str(page.get("final_url") or "")
+        redirected = bool(page.get("redirected") or (final_url and final_url != url))
+        raw_status = page.get("status_code")
+        status_code = raw_status if isinstance(raw_status, int) and not isinstance(raw_status, bool) else None
         return ResearchPage(
             url=url,
             title=str(page.get("title") or ""),
             content=content,
             og_image=str(page.get("og_image") or ""),
-            success=bool(page.get("success") and content),
+            success=success,
             retrieval="fetch",
-            error=str(page.get("error") or ""),
+            error=error,
+            failure_kind=str(page.get("failure_kind") or ""),
+            retryable=bool(page.get("retryable", True)),
+            final_url=final_url,
+            redirected=redirected,
+            status_code=status_code,
         )

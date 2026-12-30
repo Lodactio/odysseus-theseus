@@ -14,7 +14,7 @@ from bs4 import BeautifulSoup
 
 from src.constants import SEARXNG_INSTANCE, REQUEST_TIMEOUT, WEB_FETCH_USER_AGENT
 from .analytics import RateLimitError, error_logger
-from .query import build_enhanced_query
+from .query import adapt_query_for_provider, build_enhanced_query
 
 logger = logging.getLogger(__name__)
 
@@ -409,7 +409,8 @@ def brave_search(query: str, count: Optional[int] = None, time_filter: Optional[
 
 def _brave_search_impl(query: str, count: int, time_filter: Optional[str] = None, search_config: dict = None) -> List[dict]:
     """Core Brave API call. Returns a list of result dicts or an empty list on failure."""
-    enhanced_query = build_enhanced_query(query, time_filter)
+    adapted = adapt_query_for_provider(query, provider="brave", time_filter=time_filter)
+    submitted_query = str(adapted["submitted_query"])
     config = search_config or {}
 
     brave_api_key = config.get("brave_api_key")
@@ -422,7 +423,7 @@ def _brave_search_impl(query: str, count: int, time_filter: Optional[str] = None
 
     headers = {"X-Subscription-Token": brave_api_key, "Accept": "application/json"}
     params = {
-        "q": enhanced_query,
+        "q": submitted_query,
         "count": count,
         "safesearch": _safesearch_for("brave"),
     }
@@ -431,7 +432,10 @@ def _brave_search_impl(query: str, count: int, time_filter: Optional[str] = None
         if time_filter in time_map:
             params["freshness"] = time_map[time_filter]
 
-    logger.info(f"Executing Brave search with query: {enhanced_query}")
+    logger.info(
+        "Executing Brave search: original=%r submitted=%r adapted=%s",
+        adapted["original_query"], submitted_query, adapted["adapted"],
+    )
     try:
         response = httpx.get(
             "https://api.search.brave.com/res/v1/web/search",

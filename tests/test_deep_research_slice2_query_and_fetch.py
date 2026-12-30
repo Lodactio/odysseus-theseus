@@ -1,0 +1,145 @@
+"""Slice 2 tests: search query fidelity and truthful fetch/browser recovery (Part of #290)."""
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import patch
+
+import src.deep_research as dr
+from services.search import query as search_query
+from src.research_navigator import ResearchNavigator, ResearchPage
+
+
+def test_enhance_query_preserves_geography_and_boolean_or():
+    raw = "Northern Island or Southern Island monthly fee"
+    enhanced, site = search_query.enhance_query(raw)
+    assert enhanced == raw
+    assert site is None
+    assert "AND" not in enhanced
+    assert '"Northern" OR "Island"' not in enhanced
+
+
+def test_enhance_query_normalizes_whitespace_and_keeps_site_filter():
+    raw = "  San   Francisco   ferry   schedule  site:agency.invalid  "
+    enhanced, site = search_query.enhance_query(raw)
+    assert enhanced == "San Francisco ferry schedule site:agency.invalid"
+    assert site == "agency.invalid"
+
+
+def test_adapt_query_for_provider_brave_avoids_duplicate_after_operator():
+    result = search_query.adapt_query_for_provider(
+        "Northern Island or Southern Island pricing",
+        provider="brave",
+        time_filter="month",
+    )
+    assert result["original_query"] == "Northern Island or Southern Island pricing"
+    assert result["submitted_query"] == "Northern Island or Southern Island pricing"
+    assert "after:" not in result["submitted_query"]
+    assert result["adaptation_reason"] == "time_filter_via_provider_param"
+
+    generic = search_query.adapt_query_for_provider(
+        "Northern Island or Southern Island pricing",
+        provider="searxng",
+        time_filter="month",
+    )
+    assert generic["submitted_query"] == "Northern Island or Southern Island pricing after:m"
+    assert generic["adapted"] is True
+
+
+def test_normalize_fetch_page_handles_malformed_empty_and_redirected_pages():
+    malformed = ResearchNavigator._normalize_fetch_page("https://a.invalid", "not-a-dict")
+    assert malformed.success is False
+    assert malformed.failure_kind == "malformed_fetch_result"
+    assert malformed.retryable is False
+
+    empty = ResearchNavigator._normalize_fetch_page(
+        "https://b.invalid", {"success": True, "content": "   ", "status_code": 200}
+    )
+    assert empty.success is False
+    assert empty.error == "no readable text content"
+    assert empty.status_code == 200
+
+    redirected = ResearchNavigator._normalize_fetch_page(
+        "https://c.invalid/old",
+        {
+            "success": True,
+            "content": "Actual content",
+            "final_url": "https://c.invalid/new",
+            "status_code": 200,
+        },
+    )
+    assert redirected.success is True
+    assert redirected.final_url == "https://c.invalid/new"
+    assert redirected.redirected is True
+
+
+def test_browser_read_caches_non_retryable_capability_denial():
+    calls = 0
+
+    class _DeniedBrowserTool:
+        async def execute(self, payload, ctx):
+            nonlocal calls
+            calls += 1
+            return {
+                "exit_code": 1,
+                "error": "local-launch mode cannot bind captured page",
+                "failure_kind": "browser_page_authority_unavailable",
+                "retryable": False,
+                "executed": False,
+            }
+
+    nav = ResearchNavigator()
+    with patch("src.agent_tools.web_tools.PrivateBrowserTool", _DeniedBrowserTool):
+        first = asyncio.run(nav.browser_read("https://one.invalid"))
+        second = asyncio.run(nav.browser_read("https://two.invalid"))
+
+    assert calls == 1
+    assert first.success is False
+    assert first.failure_kind == "browser_page_authority_unavailable"
+    assert first.retryable is False
+    assert second.success is False
+    assert second.failure_kind == "browser_page_authority_unavailable"
+    assert second.retryable is False
+
+
+def test_fetch_and_extract_skips_redundant_browser_fallback_after_denial():
+    browser_calls = 0
+
+    class _Nav(ResearchNavigator):
+        async def fetch(self, url, *, timeout=10, max_bytes=None):
+            return ResearchPage(url=url, success=False, error="HTTP 403", status_code=403)
+
+        async def browser_read(self, url, *, timeout=45):
+            nonlocal browser_calls
+            browser_calls += 1
+            self.browser_unavailable_reason = "browser authority unavailable"
+            return ResearchPage(
+                url=url,
+                success=False,
+                retrieval="browser",
+                error=self.browser_unavailable_reason,
+                failure_kind="browser_page_authority_unavailable",
+                retryable=False,
+            )
+
+    r = dr.DeepResearcher.__new__(dr.DeepResearcher)
+    r.max_content_chars = 15000
+    r.extraction_timeout = 30
+    r.search_provider_override = None
+    r.navigator = _Nav()
+    r.urls_fetched = set()
+    r.analyzed_urls = [
+        {"url": "https://one.invalid", "title": "One"},
+        {"url": "https://two.invalid", "title": "Two"},
+    ]
+    r.navigation_trace = []
+    r.unavailable = {}
+    r._progress = None
+
+    with patch("src.settings.get_setting", return_value=True):
+        assert asyncio.run(r._fetch_and_extract("https://one.invalid", "q", "One")) is None
+        assert asyncio.run(r._fetch_and_extract("https://two.invalid", "q", "Two")) is None
+
+    assert browser_calls == 1
+    assert r.analyzed_urls[0]["outcome"] == "fetch_error"
+    assert r.analyzed_urls[1]["outcome"] == "fetch_error"
+    assert any(item.get("status") == "browser_unavailable" for item in r.navigation_trace)

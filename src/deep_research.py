@@ -1501,7 +1501,12 @@ class DeepResearcher:
                 status="no_content" if page.success else "error",
                 retrieval=page.retrieval,
                 error=getattr(page, "error", "") or "",
+                failure_kind=getattr(page, "failure_kind", "") or "",
+                retryable=getattr(page, "retryable", True),
             )
+            self._mark_analyzed_url(url, outcome="no_content" if page.success else "fetch_error")
+            if getattr(page, "retryable", True) is False and getattr(page, "failure_kind", "") == "browser_page_authority_unavailable":
+                return None
             browser_page = await self._browser_fallback(url, title, page)
             if browser_page and browser_page.success and browser_page.content:
                 page = browser_page
@@ -1665,6 +1670,19 @@ class DeepResearcher:
         navigator = getattr(self, "navigator", None)
         if navigator is None:
             return None
+        unavailable_reason = str(getattr(navigator, "browser_unavailable_reason", "") or "")
+        if unavailable_reason:
+            self._record_navigation(
+                "browser_read",
+                url=url,
+                title=title or url,
+                status="browser_unavailable",
+                retrieval="browser",
+                error=unavailable_reason,
+                failure_kind="browser_page_authority_unavailable",
+                retryable=False,
+            )
+            return None
         reason = getattr(page, "error", "") or "no readable text content"
         logger.info("Research browser fallback for %s: %s", url, reason)
         self._emit(phase="navigating", url=url, title=title or url, message="Opening page in private browser")
@@ -1678,6 +1696,8 @@ class DeepResearcher:
                     status="no_content" if getattr(browser_page, "success", False) else "error",
                     retrieval="browser",
                     error=getattr(browser_page, "error", "") or "browser returned no readable content",
+                    failure_kind=getattr(browser_page, "failure_kind", "") or "",
+                    retryable=getattr(browser_page, "retryable", True),
                 )
             return browser_page
         except Exception as e:
@@ -1702,11 +1722,15 @@ class DeepResearcher:
             "tool": str(tool or ""),
             "status": str(fields.get("status") or ""),
             "query": str(fields.get("query") or "")[:240],
+            "submitted_query": str(fields.get("submitted_query") or "")[:240],
             "url": str(fields.get("url") or "")[:500],
             "title": str(fields.get("title") or "")[:240],
             "retrieval": str(fields.get("retrieval") or ""),
             "error": str(fields.get("error") or "")[:240],
+            "failure_kind": str(fields.get("failure_kind") or "")[:80],
         }
+        if "retryable" in fields:
+            item["retryable"] = bool(fields.get("retryable"))
         for key in ("results", "source_score"):
             try:
                 value = int(fields.get(key))
