@@ -190,10 +190,10 @@ Verified from `git log` and merged pull requests on `dev` through `d1c7f02b748ef
 
 ## 2026-12-29 — Campaign #284 Slices 1–3 merged on `dev`
 
-Verified from `git log` on `dev` through `b2f40741` (no runtime suites re-run during this documentation pass).
+Verified from `git log` on `dev` through `b2f40741` and subsequent `46dd6a37` (PR `#302` / `#301` fix, synced to `dev-exec` at `fdf45bc7`; no runtime suites re-run during this documentation pass).
 
 - [PR #296](https://github.com/Lodactio/odysseus-theseus/pull/296) (head `67e34820`, merge `b2f40741`, synced to `dev-exec` at `b134bccd`) merged Campaign [#284](https://github.com/Lodactio/odysseus-theseus/issues/284) Slices 1–3 into `dev`:
   - Slice 1 (`75d5ac28`): `#273`/`#274` verification and `#283` group client lifecycle polish (`static/js/group.js`, `scripts/verify_group_runtime.mjs`, `tests/test_group_routes.py`).
   - Slice 2 (`29c3672a`): [#261](https://github.com/Lodactio/odysseus-theseus/issues/261) atomic SQLite-backed single-use delegated ticket store (`src/delegated_ticket_store.py`, `core/database.py`, `src/agent_runtime/authority.py`).
   - Slice 3 (`67e34820`): cross-process per-owner lifecycle guard (`core/account_lifecycle.py`), group/job/research recovery fencing against account deletion (`src/group_jobs.py`, `src/job_store.py`, `routes/group_routes.py`, `routes/job_routes.py`, `routes/research/research_routes.py`), and removal of the stale strict `xfail` on `test_snapshot_admitted_before_delete_finishes_acquisition_before_delete` in `tests/test_group_restart.py`.
-- Open residual on `dev`: `tests/ci-skips.json` tracks `tests.test_research_job_access::test_recreated_account_cannot_read_unstamped_research_job` for `#278`/`#290`. Slices 4 and 5 of `#284` are not merged on `dev` here.
+- Open residual on `dev`: `tests/ci-skips.json` tracks `tests.test_research_job_access::test_recreated_account_cannot_read_unstamped_research_job` for `#278`/`#290`. Slices 4 (`#256`) and 5 (`#219`) of `#284` are prepared on `dev-exec` (draft [PR #299](https://github.com/Lodactio/odysseus-theseus/pull/299)) and are not merged on `dev` yet.
