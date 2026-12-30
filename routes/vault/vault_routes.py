@@ -12,12 +12,13 @@ import shutil
 import asyncio
 from pathlib import Path
 from datetime import datetime
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi import HTTPException
 from pydantic import BaseModel
 
 from core.middleware import require_admin
 from core.platform_compat import IS_WINDOWS, safe_chmod, which_tool
+from src.agent_runtime.authority import person_only
 from src.constants import VAULT_FILE as _VAULT_FILE
 
 logger = logging.getLogger(__name__)
@@ -166,7 +167,7 @@ def setup_vault_routes():
             "bw_installed": await _check_bw_installed(),
         }
 
-    @router.post("/config")
+    @router.post("/config", dependencies=[Depends(person_only)])
     async def save_config(req: VaultConfig, request: Request):
         """Save vault URL + email. Runs 'bw config server' to point at Vaultwarden."""
         require_admin(request)

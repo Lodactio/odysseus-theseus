@@ -8,6 +8,8 @@ import pytest
 from src import mcp_result
 from src.mcp_manager import McpManager
 from src.mcp_result import normalize_call_result, tool_ui_resource_uri
+from src.tool_permissions import ExternalCall
+from tests.helpers.tool_permissions import permit_everything
 
 
 def _result(content, **kwargs):
@@ -155,7 +157,8 @@ def manager(monkeypatch):
     return value
 
 
-def test_call_tool_attaches_the_listed_tool_ui_uri(manager):
+def test_call_tool_attaches_the_listed_tool_ui_uri(manager, monkeypatch):
+    permit_everything(monkeypatch)
     async def call_tool(name, arguments):
         return _result([types.TextContent(type="text", text="drawn")],
                        structuredContent={"bars": [1, 2]})
@@ -163,7 +166,7 @@ def test_call_tool_attaches_the_listed_tool_ui_uri(manager):
     manager._sessions["charts"] = SimpleNamespace(call_tool=call_tool)
     manager._tools["charts"] = [{"name": "bar", "ui_resource_uri": "ui://charts/bar"}]
 
-    result = asyncio.run(manager.call_tool("mcp__charts__bar", {}))
+    result = asyncio.run(manager.call_tool("mcp__charts__bar", {}, call=ExternalCall("admin")))
 
     assert result["stdout"] == "drawn"
     assert result["mcp_ui"] == {

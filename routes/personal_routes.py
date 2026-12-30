@@ -13,6 +13,7 @@ from core.account_operations import AccountBusy, account_write, admitted_account
 from core.constants import PERSONAL_DIR
 from src import library_folders
 from src.rag_singleton import get_rag_manager
+from src.agent_runtime.authority import person_only
 from src.auth_helpers import request_account_id, require_privilege, require_user
 from core.middleware import require_admin
 from src.path_confinement import confine
@@ -106,7 +107,7 @@ def setup_personal_routes(personal_docs_manager, rag_manager, rag_available):
             await run_in_threadpool(personal_docs_manager.refresh_index)
         return {"ok": True, "count": len(personal_docs_manager.index)}
     
-    @router.post("/add_directory")
+    @router.post("/add_directory", dependencies=[Depends(person_only)])
     async def add_directory_to_rag(
         request: Request,
         directory_request: DirectoryRequest,

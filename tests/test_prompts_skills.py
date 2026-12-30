@@ -27,7 +27,7 @@ def test_generated_scenario_is_guarded_in_both_arms():
     baseline = prompts._skill_baseline_messages(task)
     assert skill[-2:] == baseline[-2:]
     assert "private procedure" not in str(baseline)
-    assert "private procedure" in skill[1]["content"]
+    assert any("private procedure" in message["content"] for message in skill)
     for messages in (skill, baseline):
         assert "external-input" not in messages[0]["content"]
         assert "external-input" in messages[-2]["content"]
@@ -45,10 +45,12 @@ async def test_retry_reuses_guarded_evidence_without_requesting_reasoning():
     )
     assert verdict["verdict"] == "needs_work"
     first, retry = [entry.args[2] for entry in call.await_args_list]
-    assert first[1:] == retry[1:]
+    assert first[-1] == retry[-1]
+    assert first[1]["metadata"]["request_kind"] == retry[1]["metadata"]["request_kind"] == "auxiliary"
     assert "Retry the review" in retry[0]["content"]
-    for system, evidence in (first, retry):
+    for system, task, evidence in (first, retry):
         assert "<think>" not in system["content"]
+        assert task["role"] == "server_task"
         assert evidence["metadata"]["trusted"] is False
         for marker in ("skill-marker", "task-marker", "trace-marker"):
             assert marker in evidence["content"] and marker not in system["content"]

@@ -38,10 +38,24 @@ def _internal_headers() -> dict:
     return {INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN}
 
 
+async def delete_serve_endpoint(endpoint_id: str, serve_session_id: str) -> httpx.Response:
+    """Authorize one server cleanup. DELETE also checks current serve ownership."""
+    from urllib.parse import quote
+    from src.agent_runtime.authority import own_request
+
+    path = f"/api/model-endpoints/{quote(endpoint_id, safe='')}"
+    async with httpx.AsyncClient(timeout=_ENDPOINT_DELETE_TIMEOUT_SECONDS) as client:
+        with own_request(path) as proof:
+            return await client.delete(
+                f"{internal_api_base()}{path}",
+                params={"expected_cookbook_serve_session_id": serve_session_id},
+                headers={**_internal_headers(), **proof},
+            )
+
+
 async def _delete_endpoint_for_task(task: dict) -> None:
     """Remove a stopped serve's endpoint using the normal deletion contract."""
     import re
-    from urllib.parse import quote
 
     endpoint_id = str(task.get("_endpointId") or task.get("endpointId") or "").strip()
     serve_session_id = str(task.get("sessionId") or task.get("id") or "").strip()
@@ -53,12 +67,7 @@ async def _delete_endpoint_for_task(task: dict) -> None:
         return
 
     try:
-        async with httpx.AsyncClient(timeout=_ENDPOINT_DELETE_TIMEOUT_SECONDS) as client:
-            response = await client.delete(
-                f"{internal_api_base()}/api/model-endpoints/{quote(endpoint_id, safe='')}",
-                params={"expected_cookbook_serve_session_id": serve_session_id},
-                headers=_internal_headers(),
-            )
+        response = await delete_serve_endpoint(endpoint_id, serve_session_id)
         if response.status_code == 200:
             logger.info(
                 "cookbook_serve_lifecycle: deleted endpoint %s for serve %s",

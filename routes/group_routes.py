@@ -43,7 +43,8 @@ logger = logging.getLogger(__name__)
 _HTTP_TIMEOUT_SECONDS = 120.0
 _MAX_PARTICIPANTS = 32
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
-_FORWARDED_TOOL_EVENTS = frozenset(("tool_start", "tool_output", "approval_required", "generated_image"))
+_FORWARDED_TOOL_EVENTS = frozenset((
+    "tool_start", "tool_output", "approval_required", "generated_image", "tools_undecided"))
 
 
 def _validate_safe_id(value: str, field_name: str) -> str:
@@ -70,6 +71,10 @@ class _GroupTurnExecution:
 
     owner: str
     turn_id: str
+    caller_kind: str = "human"
+    workspace_digest: str = ""
+    origin_id: str = ""
+    participant_attempts: dict[str, str] = field(default_factory=dict)
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     status: Literal["running", "completed", "cancelled", "failed"] = "running"
     events: list[tuple[int, dict[str, Any]]] = field(default_factory=list)
@@ -227,6 +232,15 @@ def _extract_sse_text(payload: dict[str, Any], accumulated: str) -> str:
     return accumulated
 
 
+def _participant_stream_payload_failed(event_name: str, payload: Any) -> bool:
+    """Treat HTTP-200 SSE errors as failed participant runs, not empty replies."""
+    return (
+        str(event_name or "").strip().casefold() == "error"
+        or isinstance(payload, dict)
+        and (payload.get("type") == "error" or bool(payload.get("error")))
+    )
+
+
 def _tool_event_from_sse(
     payload: dict[str, Any],
     *,
@@ -243,22 +257,29 @@ def _tool_event_from_sse(
         and ask_user.get("kind") == "tool_approval"
         and ask_user.get("approval_id")
     ):
-        return {
+        approval = {
             "event": "approval_required",
             "turn_id": turn_id,
             "participant_id": participant.participant_id,
             "session_id": participant.session_id,
             "approval_id": ask_user["approval_id"],
             "tool": payload.get("tool") or ask_user.get("tool") or ask_user.get("tool_name") or "tool",
-            "reason": ask_user.get("reason") or ask_user.get("question") or ask_user.get("message") or "",
+            "reason": (ask_user.get("reason") or ask_user.get("description") or ask_user.get("question")
+                       or ask_user.get("message") or ""),
         }
+        # The person approves this exact call, so the card has to show all of it.
+        action = ask_user.get("action")
+        if isinstance(action, dict) and action.get("content"):
+            approval["content"] = action["content"]
+        return approval
     event: dict[str, Any] = {
         "event": ev_type,
         "turn_id": turn_id,
         "participant_id": participant.participant_id,
         "session_id": participant.session_id,
     }
-    for key in ("tool", "command", "output", "url", "approval_id", "message", "reason"):
+    for key in ("tool", "command", "output", "url", "approval_id", "message", "reason",
+                "server_id", "server", "tools"):
         if key in payload and payload[key] is not None:
             event[key] = payload[key]
     return event
@@ -395,6 +416,25 @@ def setup_group_routes(
                 return ""
             ticket = execution.tickets.get(participant.participant_id, "")
             headers = _internal_headers(owner, authority_ticket=ticket)
+            from src.group_task_context import (
+                GROUP_TASK_CLAIM_HEADER, group_objective_digest, issue_group_task_claim,
+            )
+            attempt_id = execution.participant_attempts.get(participant.participant_id)
+            if not attempt_id:
+                raise RuntimeError("participant attempt was not durably admitted")
+            headers[GROUP_TASK_CLAIM_HEADER] = issue_group_task_claim(
+                origin_id=execution.origin_id,
+                job_id=execution.claim.job_id,
+                owner=owner,
+                owner_generation=execution.generation,
+                session_id=participant.session_id,
+                turn_id=execution.turn_id,
+                participant_id=participant.participant_id,
+                attempt_id=attempt_id,
+                objective=message,
+                caller_kind=execution.caller_kind,
+                workspace_digest=execution.workspace_digest,
+            )
             form_data = {"message": message, "session": participant.session_id, **extra_form}
             accumulated = ""
             async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT_SECONDS) as client:
@@ -418,6 +458,8 @@ def setup_group_routes(
                             run_id,
                         )
                     line_iter = resp.aiter_lines().__aiter__()
+                    current_event = ""
+                    stream_error_seen = False
                     line_task: Optional[asyncio.Task[str]] = None
                     cur_task = asyncio.current_task()
                     base_cancelling = cur_task.cancelling() if cur_task is not None else 0
@@ -439,7 +481,15 @@ def setup_group_routes(
                                 break
                             finally:
                                 line_task = None
-                            if not line or not line.startswith("data: "):
+                            if not line:
+                                current_event = ""
+                                continue
+                            if line.startswith("event: "):
+                                current_event = line[7:].strip().casefold()
+                                if current_event == "error":
+                                    stream_error_seen = True
+                                continue
+                            if not line.startswith("data: "):
                                 continue
                             if line == "data: [DONE]":
                                 break
@@ -449,6 +499,8 @@ def setup_group_routes(
                                 continue
                             if not isinstance(data, dict):
                                 continue
+                            if _participant_stream_payload_failed(current_event, data):
+                                raise RuntimeError("participant chat request failed")
                             tool_ev = _tool_event_from_sse(
                                 data, turn_id=execution.turn_id, participant=participant
                             )
@@ -489,6 +541,8 @@ def setup_group_routes(
                                         and cur_task.cancelling() > base_cancelling
                                     ):
                                         raise
+                    if stream_error_seen:
+                        raise RuntimeError("participant chat request failed")
             return accumulated
 
         return _generate
@@ -607,8 +661,39 @@ def setup_group_routes(
         is_internal = is_internal_tool_request(request)
         generation = getattr(request.state, "owner_created", None)
         digest = hashlib.sha256(req.model_dump_json().encode()).hexdigest()
+        from src.group_task_context import (
+            group_objective_digest, group_origin_id, group_workspace_digest,
+        )
+        caller_kind = "internal_tool" if is_internal else "human"
+        workspace_digest = group_workspace_digest(resolved_workspace)
+        objective_digest = group_objective_digest(req.message)
+        origin_id = group_origin_id(
+            owner=owner, owner_generation=generation, turn_id=turn_id,
+            objective_digest=objective_digest, caller_kind=caller_kind,
+            workspace_digest=workspace_digest,
+        )
+        context_options = {
+            "caller_kind": caller_kind,
+            "workspace_digest": workspace_digest,
+            "origin": {
+                "origin_id": origin_id,
+                "source_turn_id": turn_id,
+                "owner_generation": generation,
+                "caller_kind": caller_kind,
+                "workspace_digest": workspace_digest,
+                "objective": req.message,
+                "objective_digest": objective_digest,
+            },
+            "participants": [
+                {"participant_id": participant.participant_id, "session_id": participant.session_id}
+                for participant in members
+            ],
+        }
         try:
-            claim = await asyncio.to_thread(start_turn, store, owner, generation, turn_id, digest)
+            claim = await asyncio.to_thread(
+                start_turn, store, owner, generation, turn_id, digest,
+                context_options=context_options,
+            )
         except ExecutionError as exc:
             if exc.code == ErrorCode.NOT_ALLOWED:
                 raise HTTPException(404, "Group turn not found") from exc
@@ -617,7 +702,11 @@ def setup_group_routes(
             # The store has verified the same owner, key and input. Reattach to
             # the existing durable attempt; never issue tickets or rerun it.
             return await stream_group_turn(request, turn_id, last_event_id=0)
-        execution = _GroupTurnExecution(owner, turn_id, claim=claim, generation=generation)
+        execution = _GroupTurnExecution(
+            owner, turn_id, caller_kind=caller_kind,
+            workspace_digest=workspace_digest, origin_id=origin_id,
+            claim=claim, generation=generation,
+        )
         turns[turn_key] = execution
         try:
             if not is_internal:
@@ -656,6 +745,20 @@ def setup_group_routes(
 
         async def _generate(participant, message):
             await _write(execution)
+            from src.group_task_context import group_objective_digest
+            attempt_id = uuid.uuid4().hex
+            execution.participant_attempts[participant.participant_id] = attempt_id
+            await _write(execution, {
+                "event": "participant_attempt_started",
+                "origin_id": origin_id,
+                "turn_id": turn_id,
+                "participant_id": participant.participant_id,
+                "session_id": participant.session_id,
+                "attempt_id": attempt_id,
+                "objective_digest": group_objective_digest(message),
+                "caller_kind": caller_kind,
+                "workspace_digest": workspace_digest,
+            })
             return await gen_fn(participant, message)
 
         async def _inject(session_id, payload):

@@ -1,0 +1,54 @@
+{
+  "provenance": {
+    "kind": "sanitized_reconstruction",
+    "issue": "https://github.com/Lodactio/odysseus-theseus/issues/291",
+    "pinned_base": "216dc8714237988b934fe69bddb53c469aec07c8",
+    "note": "Reconstructed from source paths and the issue report; private logs were unavailable. The exit_code 0 receipt is a hypothetical normalized event, not a captured create_document result. The producer previously omitted exit_code. This fixture deliberately lacks a document receipt and remains a negative evidence case. The quoted issue text names the leading notice; the trailing completed-operation sentence appears when the receipt carries an action_id."
+  },
+  "instruction": "create hello_world.py",
+  "client_runtime_context": {
+    "surface": "odysseus-native",
+    "completion_requirements": {
+      "required_artifacts": [],
+      "verifier_required": false,
+      "executable_verifier_available": false,
+      "verifier_commands": []
+    }
+  },
+  "tool_receipt": {
+    "tool": "create_document",
+    "command": "{\"title\": \"hello_world.py\", \"language\": \"python\", \"content\": \"print(\\\"hello, world!\\\")\\n\"}",
+    "exit_code": 0,
+    "error": false,
+    "action_id": "run:action:1",
+    "execution_id": "run:action:1:execution:1"
+  },
+  "model_response": "I created hello_world.py.",
+  "expected_current": {
+    "token": {
+      "required_artifacts": [],
+      "verifier_required": false,
+      "executable_verifier_available": false,
+      "verifier_commands": []
+    },
+    "decision": {
+      "status": "unverified",
+      "can_complete": true,
+      "reason": "no declared artifact or executable verifier was available",
+      "missing_artifacts": []
+    },
+    "answer": "Unsupported execution claims were omitted: no matching artifact mutation supports the execution claim. Completed this turn: create_document.",
+    "reason": "no matching artifact mutation supports the execution claim"
+  },
+  "expected_if_requirements_inferred": {
+    "decision": {
+      "status": "blocked",
+      "can_complete": false,
+      "reason": "required artifacts lack successful mutation evidence",
+      "missing_artifacts": [
+        "hello_world.py"
+      ]
+    },
+    "answer": "The task is incomplete: required artifacts lack successful mutation evidence. Missing artifacts: hello_world.py."
+  }
+}

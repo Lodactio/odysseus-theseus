@@ -28,7 +28,6 @@ _MESSAGES = [
     {"role": "system", "content": "You are Odysseus. Use <tool>read_file</tool> protocol when needed."},
     {"role": "user", "content": "List the repo"},
     {"role": "assistant", "content": "<tool>read_file</tool>"},
-    {"role": "tool", "content": "README.md"},
 ]
 _ALLOWED_KEYS = {"model", "instructions", "input", "stream", "store", "temperature"}
 
@@ -46,7 +45,7 @@ def test_responses_payload_has_no_native_tool_surfaces():
     # Odysseus protocol text is preserved as plain instructions/input.
     assert "<tool>read_file</tool>" in payload["instructions"]
     roles = [item["role"] for item in payload["input"]]
-    assert roles == ["user", "assistant", "user"]  # tool results become user input text
+    assert roles == ["user", "assistant"]
     assert "system" not in roles
 
 
@@ -221,11 +220,10 @@ def test_provisioned_endpoint_supports_tools_false(monkeypatch):
         db.close()
 
 
-def test_responses_input_never_carries_tool_call_structures():
-    items = chatgpt_subscription.build_responses_input([
+def test_responses_input_reports_unsupported_native_tool_history():
+    messages = [
         {"role": "assistant", "content": None, "tool_calls": [{"id": "x", "function": {"name": "run_shell", "arguments": "{}"}}]},
         {"role": "tool", "tool_call_id": "x", "content": "output"},
-    ])
-    for item in items:
-        assert set(item) == {"role", "content"}
-        assert "tool_calls" not in json.dumps(item)
+    ]
+    with pytest.raises(ValueError, match="native tool history"):
+        chatgpt_subscription.build_responses_input(messages)

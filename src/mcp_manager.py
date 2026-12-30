@@ -11,8 +11,10 @@ import os
 import re
 import asyncio 
 import contextlib
+import contextvars
+from collections import Counter
 from contextvars import ContextVar
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from src.database import McpServer, SessionLocal
 
 from src.mcp_result import normalize_call_result, tool_ui_resource_uri
@@ -24,6 +26,10 @@ BROWSER_MCP_SERVER_ID = "builtin_browser"
 
 _HTTP_CONNECT_WAIT_SECONDS = 8.0
 _STARTUP_CONNECT_TIMEOUT_SECONDS = 20
+# What the MCP SDK says when a server answers a call with 404 (src/mcp_oauth.py).
+_SDK_ENDED_CALL = "Session terminated"
+# Pauses before a changed tool list that could not be read is asked for again.
+_TOOL_LIST_RETRY_SECONDS = (1, 5, 30)
 
 
 def browser_mcp_call_timeout() -> float:
@@ -156,6 +162,58 @@ _MCP_READONLY_VERBS = (
 )
 
 
+def _tool_rows(tools: Any) -> List[Dict[str, Any]]:
+    """The tools that a server lists, without any name it lists twice: nobody
+    could tell which of the two a permission is for."""
+    names = Counter(tool.name for tool in tools)
+    for name, count in names.items():
+        if count > 1:
+            logger.warning("An MCP server lists %d tools named %r. None of them can be used.", count, name)
+    return [_tool_row(tool) for tool in tools if names[tool.name] == 1]
+
+
+def _tool_row(tool: Any) -> Dict[str, Any]:
+    """What this app keeps of one tool that a server lists."""
+    return {
+        "name": tool.name,
+        "description": tool.description or "",
+        "input_schema": tool.inputSchema or {},
+        # readOnlyHint / destructiveHint. Absent on many servers.
+        "annotations": tool.annotations,
+        # MCP Apps view (``_meta.ui.resourceUri``), carried to tool events.
+        "ui_resource_uri": tool_ui_resource_uri(tool),
+    }
+
+
+_DESTRUCTIVE_WORDS = frozenset({
+    "delete", "deletes", "remove", "removes", "erase", "destroy", "drop", "purge", "wipe", "truncate",
+    "uninstall", "rm"})
+# Not after a word for reading, as in list_merge_requests.
+_HIGH_IMPACT_WORDS = frozenset({
+    "merge", "publish", "unpublish", "pay", "payment", "payments", "purchase", "purchases", "refund",
+    "refunds", "transfer", "transfers", "grant", "revoke", "trash", "charge",
+    "payout", "reset"})
+_READING_WORDS = frozenset({
+    "list", "get", "read", "search", "fetch", "query", "find", "describe", "show", "view", "lookup",
+    "inspect", "check", "retrieve", "summarize", "summarise"})
+
+
+def mcp_tool_name_has_high_impact(name: Any) -> bool:
+    """Whether a tool's name says that it deletes, merges, publishes or pays.
+    A name can hide it, so this only adds to what a person says."""
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", str(name or ""))
+    words = re.split(r"[^a-z]+", name.lower())
+    if _DESTRUCTIVE_WORDS.intersection(words):
+        return True
+    reads = False
+    for word in words:
+        if word in _HIGH_IMPACT_WORDS and not reads:
+            return True
+        # In fetch_and_merge the reading ends at "and".
+        reads = word in _READING_WORDS or (reads and word not in {"and", "then", "or"})
+    return False
+
+
 def mcp_tool_is_readonly(tool: Dict) -> bool:
     """Classify an MCP tool as safe (non-mutating) for plan mode.
 
@@ -186,6 +244,11 @@ def mcp_tool_is_readonly(tool: Dict) -> bool:
 
 # The endpoint that the running connect_server call is for. A slow connect must
 # not register its session under the setup of a newer one.
+class _Superseded(Exception):
+    """The server was connected anew, switched off or deleted while it was
+    connecting."""
+
+
 _connecting_endpoint: ContextVar[Optional[tuple]] = ContextVar("mcp_connecting_endpoint", default=None)
 
 
@@ -220,6 +283,15 @@ class McpManager:
         self._resource_connections = {}
         self._resource_endpoints = {}
         self._resource_owners = {}
+        # server_id -> its last announcement of a tool list that is not read yet
+        self._unread_tool_lists: Dict[str, object] = {}
+        # server_id -> why its last call needs a person to sign in
+        self._sign_in_problems: Dict[str, str] = {}
+        # server_id -> (its address, the rights that a refused call needs), and
+        # the tool and inputs of that call. The next connection signs in for them.
+        self._rights_needed: Dict[str, Tuple[str, str]] = {}
+        self._rights_needed_by: Dict[str, Tuple[str, Dict]] = {}
+        self._tool_list_reads: Set[asyncio.Task] = set()
 
     async def connect_server(
         self,
@@ -243,7 +315,11 @@ class McpManager:
                 endpoint_identity(url) if transport in {"sse", "http"} else f"{transport}:{server_id}",
                 server_configuration(transport, url, command, args, env))
             self._resource_endpoints[server_id] = endpoint
+            self._give_up_connecting(server_id)
             _connecting_endpoint.set(endpoint)
+            if not self.is_builtin(server_id):
+                from src.tool_permissions import end_outdated
+                end_outdated(server_id)  # also when this setup never connects
             if server_id == "memory":
                 effective_env = env or {}
                 self._resource_owners[server_id] = (
@@ -251,14 +327,17 @@ class McpManager:
                     or str(effective_env.get("ODYSSEUS_MEMORY_OWNER") or "").strip()
                 )
             if transport == "stdio":
-                res = await self._connect_stdio(
+                connecting_stdio = self._connect_stdio(
                     server_id, name, command, args or [], env or {},
                     describe_env_identity=describe_env_identity,
                 )
+                # Built-in servers are connected by a task that holds them already.
+                res = await (connecting_stdio if self.is_builtin(server_id)
+                             else self._hold_when_connected(server_id, connecting_stdio))
             elif transport == "in_process" and in_process_server is not None:
                 res = await self._connect_in_process(server_id, name, in_process_server)
             elif transport == "sse":
-                res = await self._connect_sse(server_id, name, url)
+                res = await self._hold_when_connected(server_id, self._connect_sse(server_id, name, url))
             elif transport == "http":
                 res = await self._start_http_connect(server_id, name, url)
             else:
@@ -268,6 +347,13 @@ class McpManager:
                 self._generation += 1
             return res
         except Exception as e:
+            earlier = self._is_wanted(server_id) and server_id in self._owner_tasks and not self.is_builtin(server_id)
+            if earlier:
+                await self.disconnect_server(server_id)
+            if not self._is_wanted(server_id) and not (earlier and server_id not in self._resource_endpoints):
+                logger.info("Gave up connecting %s (%s): something newer was asked for", name, server_id)
+                return (not self.is_builtin(server_id)  # its caller would hold the newer one
+                        and self._connections.get(server_id, {}).get("status") == "connected")
             logger.error(f"Failed to connect MCP server {name} ({server_id}): {e}")
             error_message = _format_mcp_connection_error(name, command or "", args or [], e)
             self._connections[server_id] = {"status": "error", "error": error_message, "name": name}
@@ -275,6 +361,59 @@ class McpManager:
             return False
         finally:
             _connecting_endpoint.reset(connecting)
+
+    def _is_wanted(self, server_id: str) -> bool:
+        """Whether the connection being made is the one asked for last. That
+        one counts, not the one that finishes last."""
+        endpoint = _connecting_endpoint.get()
+        return endpoint is None or self._resource_endpoints.get(server_id) is endpoint
+
+    def _still_wanted(self, server_id: str) -> None:
+        """Asked just before a connection is registered."""
+        if not self._is_wanted(server_id):
+            raise _Superseded
+
+    def _give_up_connecting(self, server_id: str) -> None:
+        task = self._connect_tasks.pop(server_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _hold_when_connected(self, server_id: str, connecting: Any) -> bool:
+        """Connect in a task of its own, which also closes the connection. When
+        the request that asked for it ends, the tasks it started are cancelled,
+        and those that serve the connection must not be among them."""
+        ready = asyncio.get_running_loop().create_future()
+
+        async def _own():
+            try:
+                connected = await connecting
+            except BaseException as e:
+                if not ready.done():
+                    ready.set_exception(e if isinstance(e, Exception) else ConnectionError("The connection was given up"))
+                if not isinstance(e, Exception):
+                    raise
+                return
+            finally:
+                connecting.close()  # when it never started
+            if not ready.done():
+                ready.set_result(connected)
+            if connected:
+                await self.hold_owned_connection(server_id)
+
+        task = self._connect_tasks[server_id] = asyncio.create_task(_own())
+        # Giving up can cancel the task before it ever runs.
+        task.add_done_callback(lambda _task: ready.done() or ready.set_exception(_Superseded()))
+        try:
+            return await ready
+        except asyncio.CancelledError:
+            # Not when it was given up already: a second cancel would interrupt
+            # the closing of the server's process.
+            if self._connect_tasks.get(server_id) is task:
+                task.cancel()
+            raise
+        finally:
+            if self._connect_tasks.get(server_id) is task:  # from here on it is an owner
+                self._connect_tasks.pop(server_id)
 
     async def _connect_stdio(
         self, server_id: str, name: str, command: str, args: List[str], env: Dict[str, str],
@@ -300,24 +439,13 @@ class McpManager:
             try:
                 transport = await stack.enter_async_context(stdio_client(server_params))
                 read_stream, write_stream = transport
-                session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+                session = await stack.enter_async_context(ClientSession(
+                    read_stream, write_stream, message_handler=self._on_server_message(server_id)))
 
                 await session.initialize()
                 tools_result = await session.list_tools()
 
-                tools = []
-                for tool in tools_result.tools:
-                    tools.append({
-                        "name": tool.name,
-                        "description": tool.description or "",
-                        "input_schema": tool.inputSchema if hasattr(tool, "inputSchema") else {},
-                        # MCP tool annotations (readOnlyHint / destructiveHint) drive
-                        # plan-mode read-only gating. Absent on many servers, so we
-                        # fall back to a name heuristic in mcp_tool_is_readonly().
-                        "annotations": getattr(tool, "annotations", None),
-                        # MCP Apps view (``_meta.ui.resourceUri``), carried to tool events.
-                        "ui_resource_uri": tool_ui_resource_uri(tool),
-                    })
+                tools = _tool_rows(tools_result.tools)
 
                 # Extract identity hints from env vars (e.g. email address, API name)
                 # so tool descriptions can distinguish between multiple instances of
@@ -332,6 +460,7 @@ class McpManager:
                             identity_hints.append(v)
                 identity = ", ".join(identity_hints) if identity_hints else ""
 
+                self._still_wanted(server_id)
                 self._sessions[server_id] = session
                 self._register_resource_connection(server_id, session)
                 self._stacks[server_id] = stack
@@ -351,6 +480,7 @@ class McpManager:
                     await stack.aclose()
 
             logger.info(f"MCP server connected: {name} ({server_id}) - {len(tools)} tools via stdio")
+            self._end_outdated_permissions(server_id)
             return True
 
         except ImportError:
@@ -369,7 +499,6 @@ class McpManager:
         may connect or disconnect. It starts with an empty context, so tool
         calls inherit nothing from whoever connected.
         """
-        import contextvars
         from mcp.shared.memory import create_connected_server_and_client_session
 
         ready = asyncio.get_running_loop().create_future()
@@ -398,13 +527,7 @@ class McpManager:
         self._owner_tasks[server_id] = task
         self._sessions[server_id] = session
         self._register_resource_connection(server_id, session)
-        self._tools[server_id] = [{
-            "name": tool.name,
-            "description": tool.description or "",
-            "input_schema": tool.inputSchema or {},
-            "annotations": tool.annotations,
-            "ui_resource_uri": tool_ui_resource_uri(tool),
-        } for tool in listed]
+        self._tools[server_id] = _tool_rows(listed)
         self._connections[server_id] = {
             "status": "connected",
             "name": name,
@@ -428,24 +551,15 @@ class McpManager:
             try:
                 transport = await stack.enter_async_context(sse_client(url))
                 read_stream, write_stream = transport
-                session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+                session = await stack.enter_async_context(ClientSession(
+                    read_stream, write_stream, message_handler=self._on_server_message(server_id)))
 
                 await session.initialize()
                 tools_result = await session.list_tools()
 
-                tools = []
-                for tool in tools_result.tools:
-                    tools.append({
-                        "name": tool.name,
-                        "description": tool.description or "",
-                        "input_schema": tool.inputSchema if hasattr(tool, 'inputSchema') else {},
-                        # MCP tool annotations (readOnlyHint / destructiveHint) drive
-                        # plan-mode read-only gating. Absent on many servers, so we
-                        # fall back to a name heuristic in mcp_tool_is_readonly().
-                        "annotations": getattr(tool, 'annotations', None),
-                        "ui_resource_uri": tool_ui_resource_uri(tool),
-                    })
+                tools = _tool_rows(tools_result.tools)
 
+                self._still_wanted(server_id)
                 self._sessions[server_id] = session
                 self._register_resource_connection(server_id, session)
                 self._stacks[server_id] = stack
@@ -460,6 +574,7 @@ class McpManager:
                 registered = True
 
                 logger.info(f"MCP server connected: {name} ({server_id}) - {len(tools)} tools via SSE")
+                self._end_outdated_permissions(server_id)
                 return True
 
             finally:
@@ -483,9 +598,12 @@ class McpManager:
         if task in done:
             try:
                 return task.result()
+            except asyncio.CancelledError:
+                raise _Superseded from None
             except Exception as e:
                 self._connections[server_id] = {"status": "error", "error": str(e), "name": name}
                 return False
+        self._still_wanted(server_id)  # an old attempt can take long to end
         # Still running → either awaiting authorization, or discovery/DCR is
         # still in flight. If _on_redirect already published needs_auth+auth_url,
         # leave it; otherwise mark needs_auth (auth_url filled in once it fires).
@@ -515,11 +633,15 @@ class McpManager:
                 }
 
             provider = build_provider(server_id, url, on_redirect=_on_redirect)
+            asked_at, rights = self._rights_needed.pop(server_id, ("", ""))
+            if asked_at == url:
+                provider.rights_needed = rights
             stack = AsyncExitStack()
             try:
                 transport = await stack.enter_async_context(streamablehttp_client(url, auth=provider))
                 read_stream, write_stream, _get_session_id = transport
-                session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+                session = await stack.enter_async_context(ClientSession(
+                    read_stream, write_stream, message_handler=self._on_server_message(server_id)))
                 await session.initialize()
 
                 tools_result = await session.list_tools()
@@ -531,15 +653,27 @@ class McpManager:
                 with contextlib.suppress(Exception):
                     await stack.aclose()
                 raise
-            tools = []
-            for tool in tools_result.tools:
-                tools.append({
-                    "name": tool.name,
-                    "description": tool.description or "",
-                    "input_schema": tool.inputSchema if hasattr(tool, "inputSchema") else {},
-                    "ui_resource_uri": tool_ui_resource_uri(tool),
-                })
+            tools = _tool_rows(tools_result.tools)
 
+            def _on_refused(status, rights):
+                if self._sessions.get(server_id) is not session:
+                    return
+                if rights:
+                    self._rights_needed[server_id] = (url, rights)
+                    self._sign_in_problems[server_id] = (
+                        "This call needs more rights than the sign-in to this server gave. "
+                        "Reconnect the server to sign in with them.")
+                    return
+                if status == 403:
+                    self._sign_in_problems[server_id] = "The server refused this call (HTTP 403)."
+                    return
+                problem = "The sign-in to this server has ended. Reconnect it to sign in again."
+                self._sign_in_problems[server_id] = problem
+                self._connections[server_id] = {
+                    **self._connections[server_id], "status": "error", "error": problem}
+
+            provider.on_refused = _on_refused
+            provider.connected = True
             self._sessions[server_id] = session
             self._register_resource_connection(server_id, session)
             self._stacks[server_id] = stack
@@ -554,6 +688,7 @@ class McpManager:
             # to invalidate the tool-prompt cache.
             self._generation += 1
             logger.info(f"MCP server connected: {name} ({server_id}) - {len(tools)} tools via http")
+            self._end_outdated_permissions(server_id)
             return True
         except ImportError:
             logger.warning("MCP package not installed. Install with: pip install mcp")
@@ -566,11 +701,9 @@ class McpManager:
 
     async def disconnect_server(self, server_id: str):
         """Disconnect from an MCP server."""
-        # Cancel any in-flight HTTP/OAuth background connect so it stops
+        # Cancel any in-flight connect so it stops
         # publishing status for a server that may be getting deleted.
-        task = self._connect_tasks.pop(server_id, None)
-        if task is not None and not task.done():
-            task.cancel()
+        self._give_up_connecting(server_id)
         try:
             from src.mcp_oauth import clear_auth_url
             clear_auth_url(server_id)
@@ -580,8 +713,13 @@ class McpManager:
         # Built-in stdio transports are entered by a long-lived owner task.
         # Signal it and let that task close the stack; closing it here would
         # violate AnyIO cancel-scope task affinity and leak subprocesses.
-        owner_event = self._owner_shutdown_events.get(server_id)
-        owner_task = self._owner_tasks.get(server_id)
+        owner_event = self._owner_shutdown_events.pop(server_id, None)
+        owner_task = self._owner_tasks.pop(server_id, None)
+        stack = self._stacks.pop(server_id, None)
+        # Before anything is awaited: another connection may be made meanwhile,
+        # and this must not remove it.
+        self._resource_endpoints.pop(server_id, None)  # ends what is connecting
+        self._forget_connection(server_id)
         if owner_event is not None:
             owner_event.set()
             if owner_task is not None and owner_task is not asyncio.current_task():
@@ -591,22 +729,21 @@ class McpManager:
                     pass
                 except Exception as e:
                     logger.warning(f"Error closing MCP server {server_id}: {e}")
-            self._owner_shutdown_events.pop(server_id, None)
-            self._owner_tasks.pop(server_id, None)
-        else:
-            stack = self._stacks.pop(server_id, None)
-            if stack:
-                try:
-                    await stack.aclose()
-                except Exception as e:
-                    logger.warning(f"Error closing MCP server {server_id}: {e}")
+        elif stack:
+            try:
+                await stack.aclose()
+            except Exception as e:
+                logger.warning(f"Error closing MCP server {server_id}: {e}")
 
+        logger.info(f"MCP server disconnected: {server_id}")
+
+    def _forget_connection(self, server_id: str) -> None:
         self._sessions.pop(server_id, None)
+        self._sign_in_problems.pop(server_id, None)
         self._resource_connections.pop(server_id, None)
         self._tools.pop(server_id, None)
         self._connections.pop(server_id, None)
         self._generation += 1
-        logger.info(f"MCP server disconnected: {server_id}")
 
     async def hold_owned_connection(self, server_id: str):
         """Keep a built-in connection owner alive until it is disconnected.
@@ -615,26 +752,38 @@ class McpManager:
         ``AsyncExitStack``. On shutdown this task closes the stack in its
         ``finally`` block, satisfying AnyIO's cancel-scope ownership rule.
         """
-        event = asyncio.Event()
+        event, task, stack = asyncio.Event(), asyncio.current_task(), self._stacks.get(server_id)
+        session = self._sessions.get(server_id)
+        replaced = self._owner_shutdown_events.get(server_id)
+        if replaced is not None:  # two connections overlapped, and this is the later one
+            replaced.set()
         self._owner_shutdown_events[server_id] = event
-        self._owner_tasks[server_id] = asyncio.current_task()
+        self._owner_tasks[server_id] = task
         try:
             await event.wait()
         finally:
-            self._owner_shutdown_events.pop(server_id, None)
-            self._owner_tasks.pop(server_id, None)
-            stack = self._stacks.pop(server_id, None)
+            # Only its own: a later connection may have replaced it.
+            if self._owner_tasks.get(server_id) is task:
+                self._owner_shutdown_events.pop(server_id, None)
+                self._owner_tasks.pop(server_id, None)
+            if self._stacks.get(server_id) is stack:
+                self._stacks.pop(server_id, None)
+            if session is not None and self._sessions.get(server_id) is session:  # cancelled
+                self._forget_connection(server_id)
             if stack:
                 await stack.aclose()
 
     async def disconnect_all(self):
         """Disconnect from all MCP servers."""
-        ids = list(self._sessions.keys())
+        ids = list({**self._sessions, **self._resource_endpoints})  # also those that are connecting
         for sid in ids:
             await self.disconnect_server(sid)
 
 
     async def connect_all_enabled(self):
+        if os.getenv("ODYSSEUS_LOCAL_MCP_READ_TOOLS") or os.getenv("ODYSSEUS_LOCAL_MCP_WRITE_TOOLS"):
+            logger.warning("ODYSSEUS_LOCAL_MCP_READ_TOOLS and ODYSSEUS_LOCAL_MCP_WRITE_TOOLS grant nothing any more. "
+                           "See \"MCP tool calls\" in docs/theseus/CONFIGURATION.md")
         db = SessionLocal()
         try:
             servers = db.query(McpServer).filter(McpServer.is_enabled == True).all()
@@ -668,6 +817,8 @@ class McpManager:
             )
         except asyncio.TimeoutError:
             logger.warning("Timed out connecting to %s", srv.name)
+            if srv.id not in self._resource_endpoints or self._connections.get(srv.id, {}).get("status") == "connected":
+                return  # a person switched it off or connected it meanwhile
             self._connections[srv.id] = {
                 "status": "timeout",
                 "error": f"Timed out after 20 seconds",
@@ -724,12 +875,67 @@ class McpManager:
         qualified = f"mcp__{server_id}__{tool_name}"
         return self._dispatch_block_reason(server_id, tool_name, qualified) is not None
 
+    def _on_server_message(self, server_id: str):
+        """Follows a server that announces another tool list. Until the new one
+        is read, its tools count as unknown (:meth:`tool_on`)."""
+        async def handle(message: Any) -> None:
+            from mcp.types import ServerNotification, ToolListChangedNotification
+
+            if not isinstance(message, ServerNotification) or not isinstance(
+                    message.root, ToolListChangedNotification):
+                return
+            self._unread_tool_lists[server_id] = object()
+            if self._sessions.get(server_id) is not None:  # otherwise registering the session reads it
+                self._start_reading_tool_list(server_id)
+        return handle
+
+    def _start_reading_tool_list(self, server_id: str) -> None:
+        # In a task: the session delivers no answer while it handles a message.
+        task = asyncio.create_task(self._read_tool_list(server_id), context=contextvars.Context())
+        self._tool_list_reads.add(task)
+        task.add_done_callback(self._tool_list_reads.discard)
+
+    async def _read_tool_list(self, server_id: str) -> None:
+        announced = self._unread_tool_lists.get(server_id)
+        session = self._sessions.get(server_id)
+        if session is None:
+            return
+
+        def is_current() -> bool:  # another announcement or connection has its own reader
+            return (self._sessions.get(server_id) is session
+                    and self._unread_tool_lists.get(server_id) is announced)
+
+        for pause in (*_TOOL_LIST_RETRY_SECONDS, None):
+            try:
+                listed = await asyncio.wait_for(session.list_tools(), _STARTUP_CONNECT_TIMEOUT_SECONDS)
+                break
+            except Exception as e:
+                logger.warning("The changed tool list of MCP server %s could not be read: %s", server_id, e)
+                if pause is None:
+                    return
+                await asyncio.sleep(pause)
+                if not is_current():
+                    return
+        if is_current():
+            self._tools[server_id] = _tool_rows(listed.tools)
+            self._connections[server_id]["tool_count"] = len(self._tools[server_id])
+            self._unread_tool_lists.pop(server_id, None)
+            self._generation += 1
+            self._end_outdated_permissions(server_id)
+
+    def _end_outdated_permissions(self, server_id: str) -> None:
+        if not self.is_builtin(server_id):
+            from src.tool_permissions import end_outdated
+            end_outdated(server_id, self)
+
     def _register_resource_connection(self, server_id, session):
         from uuid import uuid4
         endpoint = _connecting_endpoint.get() or self._resource_endpoints.get(server_id)
         if endpoint:
             self._resource_connections[server_id] = (endpoint, uuid4().hex, session,
                                                      self._resource_owners.get(server_id, ""))
+        if server_id in self._unread_tool_lists:
+            self._start_reading_tool_list(server_id)
 
     def resource_identity(self, qualified_name):
         from src.agent_runtime.resources import ExternalResource
@@ -737,6 +943,8 @@ class McpManager:
         if len(parts) != 3 or parts[0] != "mcp" or not parts[1] or not parts[2]:
             return None
         _, server, tool = parts
+        if any(c in tool for c in "\0\n\r"):  # refused by ExternalResource
+            return None
         # The builtin memory producer uses a fixed owner, not model arguments.
         # The builtin RAG producer has no owner contract; its legacy global
         # store cannot acquire private read scope through discovery.
@@ -759,13 +967,39 @@ class McpManager:
             return None
         return resource
 
-    async def call_tool(self, qualified_name: str, arguments: Dict, *, expected=None) -> Dict:
+    def tool_on(self, qualified_name: str, configuration: str) -> Optional[Dict]:
+        """What the server says about the tool now, or None when it is not
+        connected with this :func:`server_configuration` or has announced
+        changes that are not read yet."""
+        resource = self.connection_with(qualified_name, configuration)
+        if resource is None or resource.server_id in self._unread_tool_lists:
+            return None
+        name = qualified_name.split("__", 2)[2]
+        return next(row for row in self._tools[resource.server_id] if row.get("name") == name)
+
+    async def call_tool(self, qualified_name: str, arguments: Dict, *, expected=None, call=None) -> Dict:
         """Call an MCP tool by its qualified name (mcp__{server_id}__{tool_name}).
 
         With ``expected``, a :meth:`resource_identity`, the call is made on that
-        very connection or not at all.
+        very connection or not at all. A tool of an external server is called
+        only with ``call``, a :class:`src.tool_permissions.ExternalCall`, and
+        only while its permission still holds.
         Returns a result dict compatible with agent_tools format.
         """
+        # Only calls of tools that a server lists are noted, not names made up by a model.
+        if call is None or self.resource_identity(qualified_name) is None:
+            return await self._call_once(qualified_name, arguments, expected, call)
+        from src.tool_permissions import note_call
+        try:
+            result = await self._call_once(qualified_name, arguments, expected, call)
+        except asyncio.CancelledError:
+            # Not here: a locked database would hold up everything else.
+            asyncio.get_running_loop().run_in_executor(None, note_call, call, qualified_name, None)
+            raise
+        await asyncio.to_thread(note_call, call, qualified_name, result)
+        return result
+
+    async def _call_once(self, qualified_name: str, arguments: Dict, expected, call) -> Dict:
         parts = qualified_name.split("__", 2)
         if len(parts) != 3 or parts[0] != "mcp":
             return {"error": f"Invalid MCP tool name: {qualified_name}", "exit_code": 1}
@@ -784,12 +1018,23 @@ class McpManager:
 
         from src.agent_runtime.remote_resources import active_backend_operation
         bound_backend = active_backend_operation()
-        # Nothing may be awaited between here and the use of ``session``.
-        current = self.resource_identity(qualified_name)
-        if ((bound_backend is not None and current != bound_backend.resource)
-                or (expected is not None and current != expected)):
-            return {"error": "MCP resource binding changed", "exit_code": 1,
-                    "failure_kind": "resource_identity_denied"}
+
+        def refused() -> Optional[Dict]:
+            """The last check. ``_do_call`` makes it right before it sends."""
+            current = self.resource_identity(qualified_name)
+            if (self._sessions.get(server_id) is not session
+                    or (bound_backend is not None and current != bound_backend.resource)
+                    or (expected is not None and current != expected)):
+                return {"error": "MCP resource binding changed", "exit_code": 1,
+                        "failure_kind": "resource_identity_denied"}
+            if not self.is_builtin(server_id):
+                from src.tool_permissions import refusal
+                reason = refusal(call, qualified_name, arguments, self)
+                if reason:
+                    logger.info("Did not call the external tool %s: %s", qualified_name, reason)
+                    return {"error": reason, "exit_code": 1, "blocked": True,
+                            "failure_kind": "tool_permission_denied"}
+            return None
 
         ui_uri = self._tool_ui_resource_uri(server_id, tool_name)
         general_limit = mcp_call_timeout()
@@ -802,7 +1047,7 @@ class McpManager:
                     limit = min(limit, general_limit)
                 try:
                     return await asyncio.wait_for(
-                        self._do_call(session, tool_name, arguments, ui_uri), timeout=limit
+                        self._do_call(session, tool_name, arguments, ui_uri, refused), timeout=limit
                     )
                 except asyncio.TimeoutError:
                     logger.warning("Browser MCP call %s timed out after %ss", tool_name, limit)
@@ -815,11 +1060,11 @@ class McpManager:
                         "exit_code": 1,
                     }
             if general_limit is None:
-                result = await self._do_call(session, tool_name, arguments, ui_uri)
+                result = await self._do_call(session, tool_name, arguments, ui_uri, refused)
             else:
                 try:
                     result = await asyncio.wait_for(
-                        self._do_call(session, tool_name, arguments, ui_uri), timeout=general_limit
+                        self._do_call(session, tool_name, arguments, ui_uri, refused), timeout=general_limit
                     )
                 except asyncio.TimeoutError:
                     # Abandoned, never repeated: the server may have acted.
@@ -858,8 +1103,22 @@ class McpManager:
                     "exit_code": 1,
                 }
             logger.error(f"MCP tool call failed: {qualified_name}: {e}")
+            if str(e) == _SDK_ENDED_CALL:
+                if server_id in self._rights_needed:
+                    self._rights_needed_by[server_id] = (tool_name, arguments)
+                return {"error": self._sign_in_problems.get(server_id) or str(e), "exit_code": 1}
             return {"error": str(e), "exit_code": 1}
 
+        if self._rights_needed_by.get(server_id) == (tool_name, arguments) and "error" not in result:
+            # The sign-in is enough after all.
+            self._rights_needed.pop(server_id, None)
+            del self._rights_needed_by[server_id]
+        if self._sign_in_problems and self._sessions.get(server_id) is session and "error" not in result:
+            # The server accepts the sign-in after all.
+            if self._sign_in_problems.pop(server_id, None):
+                connection = {**self._connections[server_id], "status": "connected"}
+                connection.pop("error", None)
+                self._connections[server_id] = connection
         return result
 
     def _tool_ui_resource_uri(self, server_id: str, tool_name: str) -> Optional[str]:
@@ -869,12 +1128,15 @@ class McpManager:
         return None
 
     async def _do_call(self, session, tool_name: str, arguments: Dict,
-                       ui_uri: Optional[str] = None) -> Dict:
+                       ui_uri: Optional[str] = None, refused: Callable[[], Optional[Dict]] = lambda: None) -> Dict:
         """Execute a single MCP tool call and return the normalised result dict.
 
         See ``src/mcp_result.py``: text for the model, plus structured content,
         resource metadata, root ``_meta`` and the MCP Apps view reference.
         """
+        refusal = refused()
+        if refusal is not None:
+            return refusal
         result = await session.call_tool(tool_name, arguments)
         return normalize_call_result(result, tool_ui_uri=ui_uri)
 
@@ -959,9 +1221,8 @@ class McpManager:
     def plan_mode_blocked_mcp(self) -> Tuple[Dict[str, Set[str]], Set[str]]:
         """Plan mode: block every MCP tool that isn't known to only read.
 
-        A tool on an external server counts as such only when the owner has
-        declared it (``ODYSSEUS_LOCAL_MCP_READ_TOOLS``). The server's own word,
-        or the tool's name, can only take that away.
+        A tool on an external server counts as such only when a person has said
+        so (:func:`src.tool_permissions.effect_of`).
 
         Returns (disabled_map, qualified_names):
           - disabled_map: {server_id: {tool_name, ...}} to hide write tools from
@@ -969,15 +1230,15 @@ class McpManager:
           - qualified_names: {"mcp__<server>__<tool>", ...} for runtime rejection
             in execute_tool_block (which matches the qualified name).
         """
-        from src.tool_capabilities import LOCAL_MCP_READ_TOOLS_ENV, _local_mcp_tools
+        from src.tool_permissions import Effect, effects
 
-        declared = _local_mcp_tools(LOCAL_MCP_READ_TOOLS_ENV)
+        said = effects(self)
         disabled_map: Dict[str, Set[str]] = {}
         qualified: Set[str] = set()
         for server_id, tools in self._tools.items():
             for tool in tools:
                 name = f"mcp__{server_id}__{tool['name']}"
-                if not ((self.is_builtin(server_id) or name in declared) and mcp_tool_is_readonly(tool)):
+                if not (mcp_tool_is_readonly(tool) if self.is_builtin(server_id) else said.get(name) is Effect.READ):
                     disabled_map.setdefault(server_id, set()).add(tool["name"])
                     qualified.add(name)
         return disabled_map, qualified

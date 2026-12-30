@@ -534,7 +534,7 @@ def test_endpoint_listing_exposes_account_metadata_without_credentials(monkeypat
         r.endpoint for r in router.routes
         if getattr(r, "path", "") == "/api/model-endpoints" and "GET" in getattr(r, "methods", set())
     )
-    rows = list_endpoints(SimpleNamespace(state=SimpleNamespace(current_user="bob")))
+    rows = list_endpoints(SimpleNamespace(headers={}, state=SimpleNamespace(current_user="bob")))
     by_id = {r["id"]: r for r in rows}
     assert by_id[a["id"]]["provider"] == "chatgpt-subscription"
     assert by_id[a["id"]]["provider_auth_id"] == a["provider_auth_id"]

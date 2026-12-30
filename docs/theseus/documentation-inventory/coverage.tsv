@@ -866,6 +866,7 @@ scripts/odysseus-skills	excluded_source	CLI entry point, not a prose guide
 scripts/odysseus-smoke	excluded_source	CLI entry point, not a prose guide
 scripts/odysseus-tasks	excluded_source	CLI entry point, not a prose guide
 scripts/odysseus-theme	excluded_source	CLI entry point, not a prose guide
+scripts/odysseus-tool-permissions	excluded_source	CLI entry point, not a prose guide
 scripts/odysseus-webhook	excluded_source	CLI entry point, not a prose guide
 scripts/odysseus_conversation_qa.py	excluded_source	Product, test, frontend, or tooling source
 scripts/odysseus_domain_audit.py	excluded_source	Product, test, frontend, or tooling source
@@ -4178,3 +4179,8 @@ website/theme.webm	excluded_binary	Binary asset, media, font, or archive
 docs/theseus/validation/2026-12-26-integration-of-approved-fixes.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/rules/acceptance.md	inventoried_document	Has a row in documents.tsv
 docs/theseus/validation/2026-12-26-dev-thin-campaign-case-study.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/audits/2026-12-28-c1-chat-context-assembly.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/audits/2026-12-28-c1-local-comparison.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/audits/2026-12-29-c8-compact-toolbox-and-auxiliary-budgets.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/audits/2026-12-28-context-serialization-design.md	inventoried_document	Has a row in documents.tsv
+docs/theseus/audits/2026-12-28-skill-discovery.md	inventoried_document	Has a row in documents.tsv

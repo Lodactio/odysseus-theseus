@@ -66,6 +66,23 @@ _NON_REPORT_SCOPE = re.compile(
     r'\b(?:says?|said|states?|stated|example)\b', re.I)
 
 
+def _document_fact(scope: str, ledger: EvidenceLedger) -> str:
+    """Use a committed editor receipt without asserting a filesystem mutation."""
+    if not re.search(r'\bcreated\b', scope, re.I) or re.search(
+            r'\b(?:file|filesystem|workspace|directory|path)\b', scope, re.I):
+        return ''
+    documents = [event for event in ledger.events
+                 if event.kind == EvidenceKind.DOCUMENT_MUTATION and event.authoritative and event.success]
+    paths = [match.group().rstrip('.') for match in _CLAIM_PATH.finditer(scope)]
+    matching = [event for event in documents if paths and all(path == event.document_title for path in paths)]
+    if not paths and re.search(r'\bdocument\b', scope, re.I) and len(documents) == 1:
+        matching = documents
+    if len(matching) != 1:
+        return ''
+    title = ' '.join(matching[0].document_title.split()).replace('`', '')
+    return f'Created editor document: {title}.'
+
+
 def _current_run_claims(statement: str, *, execution_required: bool) -> list[tuple[str, str]]:
     """Classify asserted execution, separately from the turn's obligation.
 
@@ -112,8 +129,10 @@ def _supported_prose(text: str, ledger: EvidenceLedger, decision: CompletionDeci
     terminal_claims = execution_required or bool(ledger.unverified_external_effects())
     kept = []
     removed = ''
+    rewritten = False
     for statement, scoped in _unquoted_statements(text):
         why = ''
+        document_fact = ''
         for claim, scope in _current_run_claims(scoped, execution_required=terminal_claims):
             paths = tuple(match.group().rstrip('.') for match in _CLAIM_PATH.finditer(scope))
             if claim == 'metric':
@@ -125,7 +144,9 @@ def _supported_prose(text: str, ledger: EvidenceLedger, decision: CompletionDeci
                     why = 'no current passing executable verification supports the claim'
             elif claim == 'mutation':
                 if not ledger._supports_artifact_claim(EvidenceKind.ARTIFACT_MUTATION, paths):
-                    why = 'no matching artifact mutation supports the execution claim'
+                    document_fact = _document_fact(scope, ledger)
+                    if not document_fact:
+                        why = 'no matching artifact mutation supports the execution claim'
             elif claim == 'execution':
                 # A generic assertion cannot be tied confidently to a receipt;
                 # one naming operations this turn completed can.
@@ -137,9 +158,18 @@ def _supported_prose(text: str, ledger: EvidenceLedger, decision: CompletionDeci
                 break
         if why:
             removed = removed or why
+        elif document_fact:
+            kept.append(document_fact + '\n')
+            rewritten = True
         else:
             kept.append(statement)
-    prose = ''.join(kept).strip() if removed else text
+    prose = ''.join(kept).strip() if removed or rewritten else text
+    if not prose.strip() and decision.can_complete:
+        documents = [event for event in ledger.events if event.kind == EvidenceKind.DOCUMENT_MUTATION
+                     and event.authoritative and event.success]
+        if len(documents) == 1:
+            title = ' '.join(documents[0].document_title.split()).replace('`', '')
+            return f'Created editor document: {title}.', removed
     return prose, removed
 
 

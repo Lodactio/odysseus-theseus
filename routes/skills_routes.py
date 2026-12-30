@@ -12,12 +12,13 @@ from typing import List, Optional
 
 import httpx
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from services.memory.skill_format import DEFAULT_SKILL_CONFIDENCE, slugify
 from services.memory.skills import SkillsManager
 from src.request_reading import read_request
+from src.agent_runtime.authority import person_only
 from src.auth_helpers import get_current_user
 from src.provider_wait import provider_wait
 from services.skills import evaluation as _evaluation
@@ -424,7 +425,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             "is_overridden": name in overrides,
         }
 
-    @router.put("/builtin/{name}")
+    @router.put("/builtin/{name}", dependencies=[Depends(person_only)])
     async def set_builtin_override(name: str, request: Request):
         """Save a user override for a built-in tool's instruction block.
         WARNING surfaced in the UI — this changes how the assistant is
@@ -450,7 +451,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         save_settings(settings)
         return {"ok": True, "name": name, "is_overridden": True}
 
-    @router.delete("/builtin/{name}")
+    @router.delete("/builtin/{name}", dependencies=[Depends(person_only)])
     async def reset_builtin_override(name: str, request: Request):
         """Revert a built-in tool to its shipped instruction block."""
         require_admin(request)
@@ -463,7 +464,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             save_settings(settings)
         return {"ok": True, "name": name, "is_overridden": False}
 
-    @router.post("/import-from-url")
+    @router.post("/import-from-url", dependencies=[Depends(person_only)])
     async def import_skill_from_url(request: Request, body: SkillImportUrlRequest):
         """Install a SKILL.md bundle from a public GitHub URL (skills.sh links supported)."""
         require_admin(request)
@@ -493,7 +494,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         _fire_skill_added(user)
         return {"ok": True, "skill": entry, "files": len(files)}
 
-    @router.post("/add")
+    @router.post("/add", dependencies=[Depends(person_only)])
     async def add_skill(request: Request, body: SkillAddRequest):
         user = _owner(request)
         entry = skills_manager.add_skill(
@@ -595,7 +596,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             raise HTTPException(404, "Skill source unavailable (legacy entry?)")
         return {"name": skill_name, "markdown": md}
 
-    @router.post("/{skill_id}/test")
+    @router.post("/{skill_id}/test", dependencies=[Depends(person_only)])
     async def test_skill(request: Request, skill_id: str):
         """Kick off a background skill test (agent run + LLM judge). Returns
         immediately; the run executes server-side so it survives the modal being
@@ -730,7 +731,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         name = (match or {}).get("name", skill_id)
         return _job_coordinator.test_status(user, name, deps=_audit_dependencies())
 
-    @router.post("/audit-all")
+    @router.post("/audit-all", dependencies=[Depends(person_only)])
     async def audit_all_skills(request: Request):
         """Kick off a background audit of skills: each is tested + judged; if it
         needs work the model self-edits and retries; if a teacher model is
@@ -785,12 +786,12 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
         user = _owner(request)
         return _job_coordinator.audit_status(user, deps=_audit_dependencies())
 
-    @router.post("/audit-all/cancel")
+    @router.post("/audit-all/cancel", dependencies=[Depends(person_only)])
     async def audit_cancel(request: Request):
         user = _owner(request)
         return _job_coordinator.cancel_audit(user, deps=_audit_dependencies())
 
-    @router.post("/{skill_id}/markdown")
+    @router.post("/{skill_id}/markdown", dependencies=[Depends(person_only)])
     async def save_skill_markdown(request: Request, skill_id: str):
         """Replace SKILL.md with new raw content. Parses + validates first."""
         from services.memory.skill_format import Skill
@@ -843,7 +844,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             _fire_skill_added(user)
         return {"ok": True, "name": sk.name}
 
-    @router.put("/{skill_id}")
+    @router.put("/{skill_id}", dependencies=[Depends(person_only)])
     async def update_skill(request: Request, skill_id: str, body: SkillUpdateRequest):
         user = _owner(request)
         skills = skills_manager.load(owner=user)
@@ -866,7 +867,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             _fire_skill_added(user)
         return {"ok": True}
 
-    @router.delete("/{skill_id}")
+    @router.delete("/{skill_id}", dependencies=[Depends(person_only)])
     async def delete_skill(request: Request, skill_id: str):
         user = _owner(request)
         skills = skills_manager.load(owner=user)

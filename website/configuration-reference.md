@@ -81,8 +81,8 @@ The source tree reads **169** `ODYSSEUS_*` variables: 106 an operator may want t
 | Variable | Default | Read in | What it does |
 |---|---|---|---|
 | `ODYSSEUS_DISABLE_MCP` | `''` | `src/builtin_mcp.py` | Truthy disables MCP entirely, as an escape hatch for compatibility problems with a server. |
-| `ODYSSEUS_LOCAL_MCP_READ_TOOLS` | *unset* | `src/tool_capabilities.py` | Security-relevant, for administrators: a standing permission. A listed tool runs without asking, also after its server or account changes. Do not paste generated values. Comma-separated exact MCP read-tool names. Chats accept only configured stdio servers; scheduled tasks and check-ins also accept HTTP and SSE servers. Declarations do not override built-in tool effects. Output remains untrusted to prevent privilege escalation, but allows continuation to declared write tools on the same stdio server without external taint. Stdio transport does not guarantee network isolation. Automatic same-store writes carry residual prompt-injection risk. |
-| `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` | *unset* | `src/tool_capabilities.py` | Security-relevant, for administrators: a standing permission. A listed tool runs without asking, also after its server or account changes. Do not paste generated values. Comma-separated exact MCP write-tool names. Chats accept only configured stdio servers; scheduled tasks and check-ins also accept HTTP and SSE servers. Declarations do not override built-in tool effects. Allowed to execute after declared local reads on the same stdio server, but blocked once external untrusted context enters the run. Authorization must still originate from the trusted request grant. |
+| `ODYSSEUS_LOCAL_MCP_READ_TOOLS` | *unset* | `src/mcp_manager.py` | Grants nothing any more. Settings > Integrations shows the listed tools as suggestions, and a person decides about each. |
+| `ODYSSEUS_LOCAL_MCP_WRITE_TOOLS` | *unset* | `src/mcp_manager.py` | Grants nothing any more. Settings > Integrations shows the listed tools as suggestions, and a person decides about each. |
 | `ODYSSEUS_MAX_VISUAL_EVIDENCE_FRAMES` | `'3'` | `src/agent_loop.py` | How many video frames one tool result may contribute. Clamped to 1-8. |
 | `ODYSSEUS_MAX_VISUAL_EVIDENCE_IMAGES` | `'1'` | `src/agent_loop.py` | How many images one tool result may contribute to the model turn. Clamped to 1-8. |
 | `ODYSSEUS_MCP_ALLOWED_COMMANDS` | `''` | `src/agent_tools/admin_tools.py` | Security-relevant. Comma-separated allowlist of MCP launcher basenames the agent may start. Empty by default, and the deny list still wins. |
@@ -322,7 +322,7 @@ reads three ways, because no single pattern covers the codebase:
   lines, so one read lives inside a string literal.
 
 The three passes are not redundancy. A line-based grep for a direct
-`os.environ.get("ODYSSEUS_...` call finds 128 of the 169 variables on this
+`os.environ.get("ODYSSEUS_...` call finds 130 of the 169 variables on this
 page. What it misses is reads through an env-reader helper, reads whose call
 spans more than one line, reads whose variable name is held in a module
 constant, and reads through a mapping passed in as an argument - which is the

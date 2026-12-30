@@ -12,6 +12,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Literal, Optional
 
+from src.prompt_security import quote_provider_delimiters
+
 GroupMode = Literal["round_robin", "parallel"]
 
 
@@ -26,7 +28,7 @@ class GroupParticipant:
 def _peer_message_payload(speaker: GroupParticipant, content: str) -> dict[str, Any]:
     return {
         "role": "user",
-        "content": f"[{speaker.display_name}]: {content}",
+        "content": quote_provider_delimiters(f"[{speaker.display_name}]: {content}"),
         "metadata": {
             "group_peer": True,
             "group_model": speaker.display_name,

@@ -49,7 +49,7 @@ def _messages(task, source, **inputs):
     return render_messages(assembler.assemble([
         assembler.slot(task, **inputs),
         assembler.slot("memory.route_source", memory_source=source),
-    ]), merge_system=True)
+    ]), mode="auxiliary", merge_system=True)
 
 
 def extract_messages(history):

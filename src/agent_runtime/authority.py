@@ -11,8 +11,12 @@ import logging
 import os
 from pathlib import Path
 import re
+import secrets
 from uuid import uuid4
 
+from fastapi import HTTPException, Request
+
+from core.middleware import get_application_route_path
 from src.agent_runtime.resources import (
     FilesystemRoot, ExternalResource, NativeBackendResource, OwnedScope,
     ProcessLaunchScope, ProcessResource, BackgroundJobResource,
@@ -408,99 +412,70 @@ def interpret_request(request_text, *, history=(), workspace=None, active_docume
 
 
 
-def _trusted_local_mcp_request_tools(request_text: str, intent: SemanticIntent) -> set[str]:
-    """Seal local MCP operations from operator declarations and trusted request intent.
+_NOTE_WRITE_VERBS = {
+    "create": r"\b(?:create|add|make)\b",
+    "add": r"\b(?:add|create)\b",
+    "write": r"\bwrite\b",
+    "save": r"\bsave\b",
+    "update": r"\b(?:update|edit|modify|change)\b",
+    "edit": r"\b(?:edit|update|modify|change)\b",
+    "append": r"\bappend\b",
+    "modify": r"\b(?:modify|edit|update|change)\b",
+}
 
-    Discovery validates an operator-declared tool but cannot grant it. For the
-    notes family, only an explicit request for local notes admits matching
-    read operations and explicitly requested non-destructive write verbs. Other
-    MCP domains require the user to name the qualified operation explicitly.
+
+def _asks_for_local_notes(request: str, intent: SemanticIntent, bare: str, effect) -> bool:
+    """Whether "my local notes" means this tool of a notes server on this
+    computer: a reading one, or one for the change that the request names."""
+    from src.tool_permissions import Effect
+
+    if not (intent.selected_tools is None and intent.required_read is None and "notes" in intent.capabilities
+            and re.search(r"\b(?:local|on my computer|on this machine)\b", request)
+            and re.search(r"(?:^|_)notes?(?:_|$)", bare, re.I)):
+        return False
+    if effect is Effect.READ:
+        return True
+    verb = _NOTE_WRITE_VERBS.get(bare.split("_", 1)[0].casefold())
+    return bool(
+        effect is Effect.CHANGE and verb and re.search(verb, request)
+        and not re.search(r"\b(?:do not|don't|never|without|no)\s+(?:\w+\s+){0,2}"
+                          r"(?:create|add|make|write|save|update|edit|append|modify)\b", request))
+
+
+def _requested_external_tools(request_text: str, history, owner, intent: SemanticIntent) -> set[str]:
+    """The tools of external servers that this request may use.
+
+    A person has decided about the tool (``src/tool_permissions.py``), and the
+    user names the server or the tool, now or earlier in the conversation, or
+    asks for their local notes.
+    Naming one grants nothing: every call is checked again, and a tool that asks
+    each time still asks. A tool that is denied, which includes every tool that
+    nobody has decided about, is never offered.
     """
-    from src.tool_capabilities import (
-        LOCAL_MCP_READ_TOOLS_ENV, LOCAL_MCP_WRITE_TOOLS_ENV,
-        _local_mcp_tools, _is_declared_local_mcp_read_tool,
-        _is_declared_local_mcp_write_tool, capabilities_for_tool, ToolEffect,
-    )
+    from src.tool_permissions import Answer, decide_all, is_named
     from src.tool_utils import get_mcp_manager
 
     manager = get_mcp_manager()
     if manager is None:
         return set()
+    typed = [message_request_text(message) for message in typed_history(tuple(history or ()), current=request_text)]
+    said = "\n".join([request_text, *typed]).casefold()
 
-    request = request_text.casefold()
-    local_notes = (
-        intent.selected_tools is None
-        and intent.required_read is None
-        and "notes" in intent.capabilities
-        and re.search(r"\b(?:local|on my computer|on this machine)\b", request)
-    )
-    write_verbs = {
-        "create": r"\b(?:create|add|make)\b",
-        "add": r"\b(?:add|create)\b",
-        "write": r"\bwrite\b",
-        "save": r"\bsave\b",
-        "update": r"\b(?:update|edit|modify|change)\b",
-        "edit": r"\b(?:edit|update|modify|change)\b",
-        "append": r"\bappend\b",
-        "modify": r"\b(?:modify|edit|update|change)\b",
-    }
-    negative_write = re.search(
-        r"\b(?:do not|don't|never|without|no)\s+(?:\w+\s+){0,2}"
-        r"(?:create|add|make|write|save|update|edit|append|modify)\b",
-        request,
-    )
-    declared = _local_mcp_tools(LOCAL_MCP_READ_TOOLS_ENV) | _local_mcp_tools(LOCAL_MCP_WRITE_TOOLS_ENV)
     admitted = set()
-    for name in sorted(declared):
-        parts = name.split("__", 2)
-        if len(parts) != 3 or parts[0] != "mcp":
+    decisions = decide_all(_owner(owner), manager)
+    for row in manager.get_all_tools():
+        tool = row["qualified_name"]
+        decision = decisions.get(tool)
+        if decision is None or decision.answer is Answer.DENIED:
             continue
-        _, server, bare = parts
-        if manager.is_builtin(server):
+        by_name = any(is_named(name, said) for name in (row["server_name"], row["name"], tool))
+        if not by_name and not ("note" in said and manager.get_server_status(
+                row["server_id"]).get("transport") == "stdio"):
             continue
-        conn = manager.get_server_status(server)
-        if conn.get("status") != "connected" or conn.get("transport") != "stdio":
-            continue
-        resource = manager.resource_identity(name)
-        if resource is None or resource.namespace != "mcp" or resource.endpoint_id != f"stdio:{server}":
-            continue
-        rows = manager._tools.get(server, [])
-        row = next((item for item in rows if item.get("name") == bare), None)
-        if row is None:
-            continue
-        read_ok = _is_declared_local_mcp_read_tool(name)
-        write_ok = _is_declared_local_mcp_write_tool(name)
-        if not (read_ok or write_ok):
-            continue
-        caps = capabilities_for_tool(name)
-        if not caps.known or caps.effects != frozenset({
-            ToolEffect.READ_PRIVATE if read_ok else ToolEffect.WRITE_PRIVATE
-        }):
-            continue
-        ann = row.get("annotations") or {}
-        destructive = ann.get("destructiveHint") if isinstance(ann, dict) else getattr(ann, "destructiveHint", None)
-        if destructive is True:
-            continue
-        if write_ok and re.match(r"^(?:delete|remove|erase|destroy|drop|purge)(?:_|$)", bare, re.I):
-            continue
-
-        # Exact qualified names in the trusted request permit any configured
-        # and validated local operation. Model/tool content is not an input.
-        explicitly_named = bool(re.search(
-            r"(?<![A-Za-z0-9_])" + re.escape(name.casefold()) + r"(?![A-Za-z0-9_])",
-            request,
-        ))
-        if not explicitly_named:
-            if not local_notes or not re.search(r"(?:^|_)notes?(?:_|$)", bare, re.I):
-                continue
-            if write_ok:
-                action = bare.split("_", 1)[0].casefold()
-                if action not in write_verbs or not re.search(write_verbs[action], request):
-                    continue
-                if negative_write:
-                    continue
-        admitted.add(name)
+        if by_name or _asks_for_local_notes(request_text.casefold(), intent, row["name"], decision.effect):
+            admitted.add(tool)
     return admitted
+
 
 def create_request_authority(request_text, *, owner=None, session_id=None, workspace=None,
                              history=(), policy=None, active_document=False,
@@ -524,7 +499,7 @@ def create_request_authority(request_text, *, owner=None, session_id=None, works
         tools = {canonical_tool(operation.tool)}
     else:
         operation = None
-    tools.update(_trusted_local_mcp_request_tools(request_text, intent))
+    tools.update(_requested_external_tools(request_text, history, owner, intent))
     grants = []
     for name in sorted(tools | {"ask_user", "update_plan"}):
         name = canonical_tool(name)
@@ -559,7 +534,6 @@ def active_request_authority():
 
 def is_internal_tool_request(request):
     """HTTP authentication/owner attribution does not make a tool payload user intent."""
-    import secrets
     from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
     provided = request.headers.get(INTERNAL_TOOL_HEADER) or ""
     return (bool(INTERNAL_TOOL_TOKEN) and secrets.compare_digest(provided, INTERNAL_TOOL_TOKEN)
@@ -568,8 +542,37 @@ def is_internal_tool_request(request):
 
 def require_user_approval_request(request):
     if is_internal_tool_request(request):
-        from fastapi import HTTPException
         raise HTTPException(403, "Tool requests cannot submit user approval decisions.")
+
+
+# One request each, made by Theseus' own code. In memory, so none survives a restart.
+_OWN_REQUESTS: dict[str, str] = {}
+OWN_REQUEST_HEADER = "X-Odysseus-Own-Request"
+
+
+@contextmanager
+def own_request(path: str):
+    """The header for one request to a ``person_only`` route that is a step of an
+    operation which was already allowed, such as listing the model server that
+    an approved call started. Agents choose neither the header nor the route."""
+    key = secrets.token_urlsafe(32)
+    _OWN_REQUESTS[key] = path
+    try:
+        yield {OWN_REQUEST_HEADER: key}
+    finally:
+        _OWN_REQUESTS.pop(key, None)
+
+
+def person_only(request: Request) -> None:
+    """A route dependency: refuses the agent's own requests, also under the
+    person's name. For routes that widen what agents may do or decide where
+    data goes, because only a person does that."""
+    if is_internal_tool_request(request):
+        path = _OWN_REQUESTS.pop(request.headers.get(OWN_REQUEST_HEADER) or "", None)
+        if path is None or path != get_application_route_path(request.scope):
+            raise HTTPException(403, "Only the user can do this, in the app. An agent cannot.")
+        from core.settings_authority import confirm_server_step
+        confirm_server_step()
 
 
 from src.delegated_ticket_store import DEFAULT_MAX_DELEGATED_TICKETS as _MAX_DELEGATED_TICKETS
@@ -779,8 +782,17 @@ def _with_bash_launch(authority):
         *(scope for scope in scopes if (scope.backend, scope.root) not in existing)))
 
 
-def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY):
+def seal_task_authority(
+    prompt, task_type, action, *, owner=None, parent_authority=MISSING_AUTHORITY,
+    default_model_change=None,
+):
     """Only direct ingress grants; a model-created task is capped by its parent."""
+    from core.settings_authority import (
+        ALLOWED_DEFAULT_MODEL_CHANGE_SOURCES,
+        DEFAULT_MODEL_CHANGE_AUTHORITY_KEY,
+        DEFAULT_MODEL_CHANGE_OPERATOR,
+    )
+
     operation = task_operation(task_type, action, prompt)
     authority = create_request_authority(str(prompt or ""), owner=owner)
     if operation is not None:
@@ -814,7 +826,18 @@ def seal_task_authority(prompt, task_type, action, *, owner=None, parent_authori
                                             job_resources=parent.job_resources,
                                             browser_sessions=parent.browser_sessions,
                                             browser_pages=parent.browser_pages))
-    return _json({"task_input": [prompt, task_type, action], "authority": authority.to_dict()})
+    envelope = {"task_input": [prompt, task_type, action], "authority": authority.to_dict()}
+    if (
+        task_type == "action"
+        and action == "cookbook_serve"
+        and default_model_change in ALLOWED_DEFAULT_MODEL_CHANGE_SOURCES
+        and not (
+            default_model_change == DEFAULT_MODEL_CHANGE_OPERATOR
+            and (parent is not None or authority.inherited)
+        )
+    ):
+        envelope[DEFAULT_MODEL_CHANGE_AUTHORITY_KEY] = default_model_change
+    return _json(envelope)
 
 
 def restore_task_authority(snapshot, prompt, task_type, action, *, owner=None, session_id=None):

@@ -636,7 +636,9 @@ class TestAppendToolResultsNativeContent:
         # tool result follows as a role:tool message keyed by tool_call_id
         assert messages[1]["role"] == "tool"
         assert messages[1]["tool_call_id"] == "call_abc"
-        assert messages[1]["content"] == "page text"
+        assert messages[1]["content"].splitlines()[1:] == [
+            "<<<UNTRUSTED_SOURCE_DATA>>>", "Source: web_fetch", "page text", "<<<END_UNTRUSTED_SOURCE_DATA>>>",
+        ]
 
     def test_whitespace_only_text_yields_null_content(self):
         messages = []
@@ -655,7 +657,7 @@ class TestAppendToolResultsNativeContent:
         assert messages[0]["content"] == "Let me check that page."
 
     def test_non_native_path_unaffected(self):
-        # The text-block fallback path still wraps results in a user message.
+        # The text-block fallback retains results as untrusted server context.
         messages = []
         _append_tool_results(
             messages, "thinking...", [], ["tool output"], [],
@@ -663,7 +665,8 @@ class TestAppendToolResultsNativeContent:
         )
         assert messages[0]["role"] == "assistant"
         assert messages[0]["content"] == "thinking..."
-        assert messages[1]["role"] == "user"
+        assert messages[1]["role"] == "server_context"
+        assert messages[1]["metadata"]["trusted"] is False
         assert "tool output" in messages[1]["content"]
 
 

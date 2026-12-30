@@ -24,8 +24,8 @@ def localhost_bypass_enabled() -> bool:
     return os.getenv("LOCALHOST_BYPASS", "false").strip().lower() == "true"
 
 
-def loopback_is_trusted() -> bool:
-    """True when a request from this machine counts as the person, with no login."""
+def login_is_off() -> bool:
+    """True when the person needs no account: the local sign-in (``src/local_operator.py``) stands in for it."""
     return auth_disabled() or localhost_bypass_enabled()
 
 

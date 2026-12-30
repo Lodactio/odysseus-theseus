@@ -21,6 +21,7 @@ from src.endpoint_resolver import resolve_endpoint
 from src.user_time import CURRENT_DATETIME_HEADER
 from src.utility_effort import effort_for_call
 from src.settings import get_setting
+from src.prompt_security import GUARD_CLOSE, GUARD_OPEN, RESEARCH_SPINOFF_METADATA_KEY
 from core.models import COMPACTION_RECORD_KEY, ChatMessage
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,11 @@ _MIN_TRUNCATION_TOKEN_BUDGET = 32
 _MIN_TURN_MESSAGE_TOKENS = 128
 _OMITTED_TOOL_RESULT = "[Tool result left out to fit the context window]"
 _TRUNCATED_SYSTEM_NOTICE = "\n[System prompt truncated for context limits]"
+_TRUNCATED_CONTENT_NOTICE = "\n[Content truncated for context limits]"
+_TRUNCATED_TURN_NOTICE = (
+    "\n\n[Notice: the pasted message was too large for this model's context "
+    "window, so Odysseus kept the beginning and end.]"
+)
 # Conversation compaction (summary) call. Its timeout is a background-class
 # LLM call (background_llm_timeout_seconds); 30 s is only the floor.
 _MIN_MESSAGES_TO_COMPACT = 4
@@ -358,13 +364,17 @@ def _normalize_tool_messages_once(msgs: List[Dict]) -> List[Dict]:
     in_batch = False  # are we right after an assistant tool_calls (or mid-batch)?
     for m in merged:
         role = m.get("role")
+        if role == "server_context":
+            cleaned.append(m)
+            continue
         if role == "tool":
             if in_batch:
                 cleaned.append(m)
             # else: orphan — drop
             continue
         if role == "assistant" and m.get("tool_calls"):
-            prev_role = cleaned[-1].get("role") if cleaned else None
+            prev_role = next((item.get("role") for item in reversed(cleaned)
+                              if item.get("role") != "server_context"), None)
             if prev_role not in ("user", "tool"):
                 # Invalid predecessor — strip tool_calls to avoid provider
                 # errors; keep the message only if it still carries content.
@@ -382,7 +392,8 @@ def _normalize_tool_messages_once(msgs: List[Dict]) -> List[Dict]:
     out: List[Dict] = []
     for i, m in enumerate(cleaned):
         if m.get("role") == "assistant" and m.get("tool_calls"):
-            nxt = cleaned[i + 1] if i + 1 < len(cleaned) else None
+            nxt = next((item for item in cleaned[i + 1:]
+                        if item.get("role") != "server_context"), None)
             if not (nxt and nxt.get("role") == "tool"):
                 # Dangling tool_calls — keep the message but strip the
                 # tool_calls so it's a plain assistant turn (preserves any
@@ -413,10 +424,7 @@ def _truncate_text_to_token_budget(text: str, token_budget: int) -> str:
     if estimate_text_tokens(text) <= token_budget - 16:
         return text
 
-    notice = (
-        "\n\n[Notice: the pasted message was too large for this model's context "
-        "window, so Odysseus kept the beginning and end.]"
-    )
+    notice = _TRUNCATED_TURN_NOTICE
     # Binary replacement characters and dense scripts can approach one token
     # per character, while ASCII prose is closer to the historical 0.3 ratio.
     # Find the largest head/tail sample that fits the shared estimator instead
@@ -440,6 +448,31 @@ def _truncate_text_to_token_budget(text: str, token_budget: int) -> str:
     tail_len = max(0, best - head_len)
     tail = text[-tail_len:].lstrip() if tail_len else ""
     return text[:head_len].rstrip() + notice + ("\n\n" + tail if tail else "")
+
+
+def tool_text_keeps_identity(original, retained) -> bool:
+    """Exact tool text, or an explicit omission or head-and-tail cut of it.
+
+    Sharing a prefix without the truncation notice is a different result.
+    """
+    if original == retained:
+        return True
+    if not isinstance(original, str) or not isinstance(retained, str):
+        return False
+    if retained == _OMITTED_TOOL_RESULT:
+        return True
+    if _TRUNCATED_TURN_NOTICE not in retained:
+        return False
+    head, _, rest = retained.partition(_TRUNCATED_TURN_NOTICE)
+    # The truncator strips the cut ends, so compare the unpadded source.
+    head = head.rstrip()
+    tail = rest.strip()
+    source = original.rstrip()
+    if not head or not source.startswith(head):
+        return False
+    if not tail:
+        return True
+    return source.endswith(tail) and len(head) + len(tail) <= len(source)
 
 
 def _truncate_tool_call_args(msg: Dict[str, Any], token_budget: int) -> Dict[str, Any]:
@@ -510,9 +543,11 @@ def _truncate_message_to_token_budget(msg: Dict[str, Any], token_budget: int) ->
 def _is_context_block(message: Dict) -> bool:
     """Reference data gathered for a turn: memory, documents, web results.
 
-    These are user-role messages, so role alone would file them as chat
-    history. Tool results carry the same provenance and are history.
+    Tool-result context is part of the execution history, not turn preface.
+    Older requests may still contain legacy user-role reference blocks.
     """
+    if message.get("role") == "server_context":
+        return not str((message.get("metadata") or {}).get("source") or "").startswith("tool ")
     if message.get("role") != "user":
         return False
     content = message.get("content")
@@ -559,9 +594,26 @@ def _is_direct_user_message(message: Dict) -> bool:
     )
 
 
+def _is_approved_continuation_task(message: Dict) -> bool:
+    """The current-run auxiliary server_task created for an approved continuation."""
+    if not isinstance(message, dict) or message.get("role") != "server_task":
+        return False
+    metadata = message.get("metadata")
+    return (
+        message.get("_current_request_objective") is True
+        and isinstance(metadata, dict)
+        and metadata.get("request_kind") == "auxiliary"
+        and metadata.get("source") == "approved tool continuation"
+    )
+
+
 def _latest_user_index(convo_msgs: List[Dict]) -> int:
+    from src.group_task_context import valid_group_task_message
+
     for index in range(len(convo_msgs) - 1, -1, -1):
-        if _is_direct_user_message(convo_msgs[index]):
+        if (_is_direct_user_message(convo_msgs[index])
+                or valid_group_task_message(convo_msgs[index], check_generation=False)
+                or _is_approved_continuation_task(convo_msgs[index])):
             return index
     # Preserve the historical fallback for callers that only supply
     # synthetic context and no direct user turn.
@@ -572,20 +624,37 @@ def _latest_user_index(convo_msgs: List[Dict]) -> int:
 
 
 def _truncate_instruction(message: Dict, token_cap: int) -> Dict:
-    """Keep the start of an oversized system message, and say it was cut."""
+    """Keep the start of an oversized system or primer message, and say it was cut."""
     text = message.get("content")
     if not isinstance(text, str):
         return message
+    guard_suffix = f"\n{GUARD_CLOSE}" if text.endswith(f"\n{GUARD_CLOSE}") else ""
+    body = text[:-len(guard_suffix)] if guard_suffix else text
+    is_guarded = bool(guard_suffix)
+    notice = (
+        _TRUNCATED_CONTENT_NOTICE
+        if (is_guarded or message.get("role") != "system")
+        else _TRUNCATED_SYSTEM_NOTICE
+    )
     # 4 per message, and 1 for rounding where the two texts join.
-    target = token_cap - 5 - estimate_text_tokens(_TRUNCATED_SYSTEM_NOTICE)
-    low, high = 0, len(text)
+    target = token_cap - 5 - estimate_text_tokens(notice + guard_suffix)
+    low, high = 0, len(body)
     while low < high:
         middle = (low + high + 1) // 2
-        if estimate_text_tokens(text[:middle]) <= target:
+        if estimate_text_tokens(body[:middle]) <= target:
             low = middle
         else:
             high = middle - 1
-    return {**message, "content": text[:low] + _TRUNCATED_SYSTEM_NOTICE}
+    if is_guarded:
+        open_pos = body.find(GUARD_OPEN)
+        if open_pos < 0 or low < open_pos + len(GUARD_OPEN):
+            # Budget cannot retain the opening guard marker; drop the closer
+            # as well so markers stay balanced and no untrusted body leaks.
+            cut = min(low, open_pos) if open_pos >= 0 else 0
+            prefix = body[:cut].rstrip("\n")
+            content = f"{prefix}{notice}" if prefix else notice.lstrip("\n")
+            return {**message, "content": content}
+    return {**message, "content": body[:low] + notice + guard_suffix}
 
 
 def _share_cap(sizes: List[int], budget: int) -> int:
@@ -682,6 +751,7 @@ def trim_for_context(
     # Separate system messages from conversation.
     # Messages marked _protected (e.g. active document) are never trimmed.
     system_msgs = []
+    spinoff_msgs = []
     protected_msgs = []
     convo_msgs = []
     for msg in messages:
@@ -689,8 +759,16 @@ def trim_for_context(
             protected_msgs.append(msg)
         elif msg.get("role") == "system":
             system_msgs.append(msg)
+        elif (
+            msg.get("role") == "server_context"
+            and (msg.get("metadata") or {}).get(RESEARCH_SPINOFF_METADATA_KEY)
+        ):
+            spinoff_msgs.append(msg)
         else:
             convo_msgs.append(msg)
+    # Keep real system messages before projected spinoff server_context rows
+    # while letting both share the existing cuttable-primer budgeting rules.
+    system_msgs = system_msgs + spinoff_msgs
 
     window_budget = budget
     if hard_limit is None:
@@ -759,10 +837,19 @@ def trim_for_context(
         # answers.
         if estimate_tokens(current_tail) > tail_budget:
             latest_user = next(
-                (m for m in convo_msgs[latest_user_idx:] if _is_direct_user_message(m)),
-                next((m for m in current_tail if m.get("role") == "user"), current_tail[0]),
+                (m for m in convo_msgs[latest_user_idx:] if _is_direct_request(m)),
+                next((m for m in current_tail if m.get("role") in ("user", "server_task")), current_tail[0]),
             )
-            current_tail = [_truncate_message_to_token_budget(latest_user, max(64, tail_budget))]
+            trailing_clocks = [m for m in convo_msgs[latest_user_idx:]
+                               if m is not latest_user and m.get("role") == "server_context" and _is_clock(m)]
+            trailing_clock_tokens = estimate_tokens(trailing_clocks)
+            minimum = mandatory_tokens + protected_tokens + clock_tokens + trailing_clock_tokens + smallest_turn
+            if hard_limit and minimum > hard_limit:
+                raise InstructionsDoNotFit(minimum, hard_limit)
+            current_tail = [
+                _truncate_message_to_token_budget(latest_user, max(64, tail_budget - trailing_clock_tokens)),
+                *trailing_clocks,
+            ]
         tail_tokens = estimate_tokens(current_tail)
 
     # The date and time is a few tokens and nothing else tells the model, so it
@@ -821,20 +908,26 @@ def trim_for_context(
 
 # How much of one message, or of one tool call's arguments, the summarizer reads.
 _SUMMARY_INPUT_CHARS = 2000
-# Sources the agent loop puts on the user-role messages that carry tool output.
+# Sources the agent loop puts on messages that carry tool output.
 _TOOL_OUTPUT_SOURCES = ("tool execution results", "tool visual evidence")
 
 
 def _is_tool_output(message: Dict) -> bool:
-    """A native tool result, or a textual-tool result sent as a user message."""
+    """A native tool result or a provenance-bearing textual tool result."""
     if message.get("role") == "tool":
         return True
     metadata = message.get("metadata") or {}
-    return message.get("role") == "user" and metadata.get("source") in _TOOL_OUTPUT_SOURCES
+    return (message.get("role") in ("user", "server_context")
+            and metadata.get("source") in _TOOL_OUTPUT_SOURCES)
 
 
 def _is_direct_request(message: Dict) -> bool:
-    """A user message that is the request itself, not context or a correction."""
+    """A user request or bound internal objective, never ordinary context."""
+    from src.group_task_context import valid_group_task_message
+
+    if (valid_group_task_message(message, check_generation=False)
+            or _is_approved_continuation_task(message)):
+        return True
     if message.get("role") != "user":
         return False
     if message.get("_harness_control") or message.get("_agent_injected"):
@@ -850,6 +943,18 @@ def _compaction_split(convo_msgs: List[Dict]) -> int:
     first message to summarize, it moves past the results instead.
     """
     middle = len(convo_msgs) // 2
+    # Server context can sit inside a native batch without being a tool
+    # response itself. Do not split that batch at such a context block.
+    for index, message in enumerate(convo_msgs[:middle]):
+        if message.get("role") != "assistant" or not message.get("tool_calls"):
+            continue
+        end = index + 1
+        has_result = False
+        while end < len(convo_msgs) and convo_msgs[end].get("role") in ("tool", "server_context"):
+            has_result |= convo_msgs[end].get("role") == "tool"
+            end += 1
+        if has_result and index < middle < end:
+            return index if index > 1 else end
     split = middle
     while split > 0 and _is_tool_output(convo_msgs[split]):
         split -= 1
@@ -950,8 +1055,19 @@ async def maybe_compact(
     if len(history) < _MIN_MESSAGES_TO_COMPACT:
         return messages, context_length, False
 
-    # Split conversation: summarize older half, keep recent half
+    # Split conversation: summarize older half, keep recent half.
+    # When earlier turns exist, stop at the current request. Summarizing
+    # into its tool results would drop evidence the next round still needs.
+    # A run that is only that request plus its tool work still uses the
+    # half-split, which keeps the request and summarizes the older calls.
     split_point = _compaction_split(history)
+    request_index = next(
+        (index for index in range(len(history) - 1, -1, -1)
+         if _is_direct_request(history[index])),
+        None,
+    )
+    if request_index not in (None, 0) and request_index < split_point:
+        split_point = request_index
     older = history[:split_point]
     if split_point >= len(history):
         # One batch of calls is most of the conversation. Summarizing all of it
@@ -1037,6 +1153,10 @@ async def maybe_compact(
     summary_msg = {
         "role": "system",
         "content": f"[Conversation summary — earlier messages were compacted]\n{summary}",
+        # Preserve derived-artifact identity until the shared provider
+        # sanitizer turns this into scoped server context. This summary is an
+        # ephemeral model view; the durable transcript record is built below.
+        "metadata": {"compacted": True},
     }
 
     compacted = system_msgs + [summary_msg] + convo_msgs[:ahead] + kept_request + recent

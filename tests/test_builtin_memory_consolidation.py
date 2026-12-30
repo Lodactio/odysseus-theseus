@@ -52,7 +52,8 @@ async def test_consolidate_memory_empty_owner_treats_each_owner_separately(monke
     prompts = []
 
     async def fake_llm_call_async(_candidates, **kwargs):
-        system, source = kwargs["messages"]
+        system, = [m for m in kwargs["messages"] if m["role"] == "system"]
+        source, = [m for m in kwargs["messages"] if (m.get("metadata") or {}).get("trusted") is False]
         assert "alice-long" not in system["content"] and "bob-keep" not in system["content"]
         assert source["metadata"]["trusted"] is False
         prompt = source["content"]

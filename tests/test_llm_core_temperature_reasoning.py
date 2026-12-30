@@ -96,6 +96,22 @@ def test_normal_model_payload_keeps_temperature(monkeypatch):
     assert payload["max_tokens"] == 5
 
 
+def test_openai_payload_preserves_late_system_control(monkeypatch):
+    llm_core._response_cache.clear()
+    seen = {}
+    def fake_post(url, headers=None, json=None, timeout=None):
+        seen.update(json)
+        return httpx.Response(200, request=httpx.Request('POST', url),
+                              json={'choices': [{'message': {'content': 'OK'}}]})
+    monkeypatch.setattr(llm_core.httpx, 'post', fake_post)
+    messages = [{'role': 'system', 'content': 'Initial'},
+                {'role': 'user', 'content': 'Request'},
+                {'role': 'system', 'content': 'Recovery control'}]
+    assert llm_core.llm_call('https://api.openai.com/v1/chat/completions',
+                             'gpt-4o', messages, max_tokens=5) == 'OK'
+    assert seen['messages'] == messages
+
+
 def test_normal_model_payload_keeps_temperature_above_one(monkeypatch):
     # OpenAI/local providers may validly use temperatures above 1.0; the clamp
     # is Anthropic-only and must not touch this path.

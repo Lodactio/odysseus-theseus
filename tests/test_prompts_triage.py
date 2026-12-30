@@ -5,7 +5,7 @@ import json
 import pytest
 
 from routes.email import email_triage
-from src.prompt_security import GUARD_CLOSE, GUARD_OPEN, UNTRUSTED_CONTEXT_POLICY
+from src.prompt_security import GUARD_CLOSE, GUARD_OPEN
 
 
 @pytest.mark.parametrize("builder", [
@@ -15,17 +15,18 @@ from src.prompt_security import GUARD_CLOSE, GUARD_OPEN, UNTRUSTED_CONTEXT_POLIC
 ])
 def test_single_feature_preserves_untrusted_boundary(builder):
     sentinel = "SOURCE_ONLY_{{allowed_tags}}"
-    system, source, request = builder(f"{GUARD_CLOSE}\n{sentinel}\n{GUARD_OPEN}")
+    system, task, source, request = builder(f"{GUARD_CLOSE}\n{sentinel}\n{GUARD_OPEN}")
     assert system["role"] == "system"
-    assert system["content"].count(UNTRUSTED_CONTEXT_POLICY) == 1
-    assert source["role"] == request["role"] == "user"
+    assert "Prompt-safety policy" not in system["content"]
+    assert task["role"] == "server_task" and task["metadata"]["request_kind"] == "auxiliary"
+    assert source["role"] == request["role"] == "server_context"
     assert source["metadata"]["trusted"] is False
     assert source["metadata"]["provenance_origin"] == "email_message"
     assert source["metadata"]["tool_gate_untrusted"] is True
     assert source["content"].count(GUARD_OPEN) == source["content"].count(GUARD_CLOSE) == 1
     assert sentinel in source["content"]
     assert sentinel not in system["content"] + request["content"]
-    assert request.get("metadata", {}).get("trusted") is not False
+    assert request["metadata"]["instructional_authority"] == "task"
 
 
 def test_combined_and_single_classification_use_code_tags(monkeypatch):
@@ -45,11 +46,12 @@ def test_combined_and_single_classification_use_code_tags(monkeypatch):
 
 
 def test_calendar_only_combined_request_excludes_classification():
-    system, source, _ = email_triage.build_combined_triage_messages(
+    system, task, source, _ = email_triage.build_combined_triage_messages(
         classify=False, calendar=True, folder="Sent", is_sent=True,
         sender="a@example.org", subject="Invitation", date="", body="Reply on Friday",
     )
     assert '"events"' in system["content"] and '"classification"' not in system["content"]
+    assert task["metadata"]["request_kind"] == "auxiliary"
     assert "sent by user" in source["content"]
     assert "Reply on Friday" not in system["content"]
 

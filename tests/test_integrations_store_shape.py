@@ -51,6 +51,8 @@ class _JsonRequest(SimpleNamespace):
     def __init__(self, body, session_cookie):
         super().__init__(
             cookies={session_cookie: "session-token"},
+            headers={},
+            state=SimpleNamespace(),
             client=SimpleNamespace(host="127.0.0.1"),
             _body=body,
         )

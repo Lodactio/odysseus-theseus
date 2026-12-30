@@ -108,7 +108,7 @@ def _memory_messages(instruction, source, *, inputs=None, **data):
         assembler.slot(instruction, **(inputs or {})),
         assembler.slot(source, **data),
     ])
-    return render_messages(payload, mode="single_turn")
+    return render_messages(payload, mode="auxiliary", merge_system=True)
 
 
 AUDIT_INTERVAL = 5  # audit every N new memories added
@@ -464,7 +464,7 @@ async def extract_and_store(
         return
 
     try:
-        from src.llm_core import llm_call_async
+        from src.llm_core import LLMConfig, llm_call_async
         from src.utility_effort import effort_for_call
 
         # Get last N messages from session
@@ -536,6 +536,7 @@ async def extract_and_store(
                 # enough once thinking has room.
                 max_tokens=_FACT_EXTRACTION_MAX_TOKENS,
                 headers=headers,
+                timeout=background_llm_timeout(LLMConfig.STREAM_TIMEOUT, endpoint_url),
                 reasoning_effort=effort_for_call(
                     endpoint_url, model, getattr(session, "owner", None), session
                 ),
@@ -733,7 +734,7 @@ async def update_persona_memory(
         return
 
     try:
-        from src.llm_core import llm_call_async
+        from src.llm_core import LLMConfig, llm_call_async
         from src.utility_effort import effort_for_call
 
         snapshot = _persona_snapshot(preset_manager, character_name)
@@ -775,6 +776,7 @@ async def update_persona_memory(
             temperature=_EXTRACTION_TEMPERATURE,
             max_tokens=_CONTINUITY_MAX_TOKENS,
             headers=headers,
+            timeout=background_llm_timeout(LLMConfig.STREAM_TIMEOUT, endpoint_url),
             reasoning_effort=effort_for_call(
                 endpoint_url, model, getattr(session, "owner", None), session
             ),
