@@ -8722,10 +8722,42 @@ class RequestObjectiveUnavailable(ValueError):
 AuthoredRequestUnavailable = RequestObjectiveUnavailable
 
 
-def _mark_current_request_objective(messages: List[Dict]) -> tuple[List[Dict], Dict]:
+def _mark_current_request_objective(
+    messages: List[Dict], *, exact_approval: Optional[ExactToolApproval] = None,
+) -> tuple[List[Dict], Dict]:
     """Mark the current user turn or validated server task in a copy."""
     turn = _latest_request_objective(messages)
     if turn is None:
+        if exact_approval is not None:
+            # Approving a group round's card runs in the member session, which
+            # has no persisted user turn because the group objective was a
+            # non-persisted server_task. Carry the sealed approval objective as
+            # an auxiliary server_task (never a synthetic user message). Taint
+            # stays controlled by exact_approval.pending and existing messages.
+            from src.prompt_security import quote_provider_delimiters
+
+            sealed_text = quote_provider_delimiters(
+                str(
+                    exact_approval.pending.continuation_query
+                    or exact_approval.pending.request_text
+                    or f"Continue approved tool call: {exact_approval.pending.tool_name}"
+                )
+            )
+            objective = {
+                "role": "server_task",
+                "content": sealed_text,
+                "metadata": {
+                    "source": "approved tool continuation",
+                    "request_kind": "auxiliary",
+                },
+                _CURRENT_REQUEST_OBJECTIVE: True,
+            }
+            copied = [
+                {k: v for k, v in message.items() if k != _CURRENT_REQUEST_OBJECTIVE}
+                for message in messages
+            ]
+            copied.append(objective)
+            return copied, dict(objective)
         raise RequestObjectiveUnavailable("agent request has no genuine user turn or validated task objective")
     index = next(i for i in range(len(messages) - 1, -1, -1) if messages[i] is turn)
     copied = []
@@ -21746,7 +21778,7 @@ async def stream_agent_loop(
         for message in messages
     ) and _bound_group_task(messages, owner=owner, session_id=session_id) is None:
         raise RequestObjectiveUnavailable("group task origin does not match this owner or session")
-    messages, _direct_turn = _mark_current_request_objective(messages)
+    messages, _direct_turn = _mark_current_request_objective(messages, exact_approval=exact_approval)
     _direct_text = str(_joined_content(_direct_turn) or "").strip()
     if _direct_turn.get("role") == "server_task":
         # A validated task is the current inference objective, not a user turn.
