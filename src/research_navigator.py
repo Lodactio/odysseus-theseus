@@ -204,10 +204,11 @@ class ResearchNavigator:
             for prov in chain:
                 try:
                     adapted = adapt_query_for_provider(query, provider=prov)
-                    self.last_submitted_queries[query] = str(adapted["submitted_query"])
+                    submitted_query = str(adapted["submitted_query"])
+                    self.last_submitted_queries[query] = submitted_query
                     with collect_search_failures() as provider_failures:
                         try:
-                            results = await asyncio.to_thread(_call_provider, prov, query, count)
+                            results = await asyncio.to_thread(_call_provider, prov, submitted_query, count)
                         finally:
                             failures.extend(provider_failures)
                     if results:

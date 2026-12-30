@@ -230,6 +230,28 @@ def test_submitted_query_recorded_when_adapted_and_outcome_updated_after_browser
     assert len(hits) == 1
     assert r.navigation_trace[-1]["submitted_query"] == "adapted query site:vendor.invalid"
 
+    # Exercise real ResearchNavigator.search(): sent query matches last_submitted_queries,
+    # and stale entries are cleared before a new search.
+    import contextlib, sys, types
+
+    sent: list[tuple[str, str]] = []
+    providers_mod = types.ModuleType("src.search.providers")
+    providers_mod._get_search_settings = lambda: {"search_provider": "searxng"}
+    providers_mod.collect_search_failures = lambda: contextlib.nullcontext([])
+    core_mod = types.ModuleType("src.search.core")
+    core_mod._build_provider_chain = lambda provider: ["searxng"]
+    core_mod._call_provider = lambda provider, q, count: (
+        sent.append((provider, q)) or [{"url": "https://vendor.invalid", "title": "V"}]
+    )
+    nav = ResearchNavigator()
+    raw_q = "  Northern   Island  site:vendor.invalid  "
+    nav.last_submitted_queries[raw_q] = "stale-value"
+    with patch.dict(sys.modules, {"src.search.providers": providers_mod, "src.search.core": core_mod}):
+        nav_hits = asyncio.run(nav.search(raw_q, count=5))
+    assert len(nav_hits) == 1
+    assert sent == [("searxng", "Northern Island site:vendor.invalid")]
+    assert nav.last_submitted_queries[raw_q] == "Northern Island site:vendor.invalid"
+
     # Outcome transitions cleanly after fetch fails and browser fallback succeeds.
     class _RecoverNav(ResearchNavigator):
         async def fetch(self, url, *, timeout=10, max_bytes=None):
