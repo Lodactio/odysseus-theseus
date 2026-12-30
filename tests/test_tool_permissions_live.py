@@ -5,6 +5,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import httpx
@@ -176,12 +177,15 @@ app.run()
 '''
 
 
+@contextmanager
 def _open_world_client(app: LiveApp, auth_enabled: bool, account: dict[str, str]):
     if not auth_enabled:
-        return app.client()
-    client = httpx.Client(base_url=app.url, timeout=120, trust_env=False)
-    assert client.post("/api/auth/login", json=account).status_code == 200
-    return client
+        with app.client() as client:
+            yield client
+        return
+    with httpx.Client(base_url=app.url, timeout=120, trust_env=False) as client:
+        assert client.post("/api/auth/login", json=account).status_code == 200
+        yield client
 
 
 def _chat_turn(client, message: str, **fields):
@@ -259,6 +263,7 @@ def test_permissions_and_approval_survive_disconnect_and_restart(tmp_path, auth_
             # Startup MCP reconnection runs in a background task after /api/health returns 200.
             def ready_tools():
                 resp = restarted.get(f"/api/tool-permissions/{server_id}")
+                assert resp.status_code in (200, 409), f"{resp.status_code}: {resp.text}"
                 if resp.status_code != 200:
                     return None
                 rows = {row["name"]: row for row in resp.json()["tools"]}
