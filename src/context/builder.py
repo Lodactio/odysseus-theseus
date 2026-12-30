@@ -36,11 +36,12 @@ _SOURCE_NAMES = frozenset({
     "active editor document", "active email reader", "agents.md",
     "available skills index", "backend runtime context", "background job output",
     "client runtime context", "completed background research",
-    "current chat uploaded files", "email writing style",
+    "current chat uploaded files", "current date and time",
+    "document writing style", "email writing style",
     "injected research context", "integrations", "internal tool request",
     "mcp tools", "persona memory", "prefetched search context",
     "previous turn source references", "recent tool context",
-    "research context", "retrieved documents", "saved memory",
+    "research context", "research report", "retrieved documents", "saved memory",
     "selected notes and todos", "skills", "tool execution results",
     "tool visual evidence", "web page", "web page fetch failure",
     "web search results", "youtube transcript",
@@ -49,6 +50,8 @@ _FOUND_BY_SEARCH = frozenset({
     "retrieved documents", "saved memory: retrieved context", "web search results",
 })
 _CHOSEN_BY_USER = frozenset({"selected notes and todos", "current chat uploaded files"})
+_KNOWN_AUTHORITIES = frozenset({"scoped_skill_procedure", "scoped_writing_style", "task"})
+_KNOWN_ASSOCIATIONS = frozenset({"following_user", "previous_tool_result", "auxiliary_task_input"})
 
 
 def _source_name(label: str) -> str:
@@ -68,6 +71,8 @@ class View:
     row_id: str
     label: str                     # metadata.source, lower case
     trusted: Optional[bool]
+    instructional_authority: str
+    association: str
     injected: bool                 # added by the harness for one round
     is_summary: bool
     digest: str
@@ -100,6 +105,11 @@ def view_of(message: Mapping[str, Any]) -> View:
         row_id=str(metadata.get("_db_id") or ""),
         label=str(metadata.get("source") or "").strip().lower(),
         trusted=metadata.get("trusted") if isinstance(metadata.get("trusted"), bool) else None,
+        instructional_authority=(metadata.get("instructional_authority")
+                                 if isinstance(metadata.get("instructional_authority"), str)
+                                 and metadata["instructional_authority"] in _KNOWN_AUTHORITIES else ""),
+        association=(metadata.get("association") if isinstance(metadata.get("association"), str)
+                     and metadata["association"] in _KNOWN_ASSOCIATIONS else ""),
         injected=bool(message.get("_agent_injected") or message.get("_harness_control")),
         is_summary=metadata.get("compacted") is True or text.lstrip().startswith(_SUMMARY_STARTS),
         digest=wire.digest(text if text else f"images:{part.images}:{part.image_bytes}"),
@@ -234,7 +244,7 @@ class RunState:
         self.sequence += 1
         payload = json.loads(body)
         parts = wire.read_parts(payload)
-        finder = _Finder(parts)
+        finder = _Finder(parts, self.prepared)
         included: list[IncludedItem] = []
         carriers: list[tuple[int, View]] = []
         left_out: list[LeftOutItem] = []
@@ -269,6 +279,8 @@ class RunState:
                 images_left_out=max(0, full.images - view.images),
                 original_bytes=None if whole else len(wire.text_bytes(full.text)),
                 trusted=view.trusted,
+                instructional_authority=view.instructional_authority,
+                association=view.association,
             ))
             carriers.append((len(included) - 1, view))
 
@@ -286,6 +298,7 @@ class RunState:
                     reason=self._reason(view, newest=False),
                     bytes=len(wire.text_bytes(view.text)), tokens=wire.text_tokens(view.text),
                     parts=(where,), source=_source_name(view.label), trusted=view.trusted,
+                    instructional_authority=view.instructional_authority, association=view.association,
                 ))
                 carriers.append((len(included) - 1, view))
                 continue
@@ -405,24 +418,73 @@ def _longest_start(text: str, within: str) -> str:
 class _Finder:
     """Finds a message's text in the sent parts, starting near the last hit."""
 
-    def __init__(self, parts: Sequence[wire.ReadPart]) -> None:
+    def __init__(self, parts: Sequence[wire.ReadPart], prepared: Sequence[View] | None = None) -> None:
         self.parts = parts
+        self.prepared = prepared
         self.last = 0
 
     def _order(self):
         yield from range(self.last, len(self.parts))
         yield from range(0, self.last)
 
-    def find_text(self, text: str) -> Optional[int]:
+    @staticmethod
+    def _role_matches(view: View, part: wire.ReadPart) -> bool:
+        if part.role == view.role:
+            return True
+        # Anthropic encodes tool results as tool_result blocks on a user message.
+        if view.role == "tool" and part.role == "user" and bool(view.call_ids):
+            return any(call_id in part.call_ids for call_id in view.call_ids)
+        return False
+
+    def find_text(self, text: str, *, role: Optional[str] = None) -> Optional[int]:
         for index in self._order():
-            if any(text in sent for sent in self.parts[index].texts):
+            part = self.parts[index]
+            if role is not None and part.role != role:
+                continue
+            if any(text in sent for sent in part.texts):
+                self.last = index
                 return index
         return None
 
     def find(self, view: View) -> Optional[int]:
+        from html import escape, unescape
+        import re
+
         texts = [text.strip() for text in view.texts if text.strip()]
+        is_compaction_summary = view.is_summary and view.role == "system" and not view.label
         for index in self._order():
             part = self.parts[index]
+            if view.role == "server_context" or (is_compaction_summary and part.role != "system"):
+                if self.prepared is not None and part.role not in {"user", "assistant", "tool"}:
+                    continue
+                rendered = "\n".join(part.texts)
+                if self.prepared is not None:
+                    authored = [item.text for item in self.prepared
+                                if item.role in {"user", "assistant", "tool"} and item.text
+                                and rendered.startswith(item.text)]
+                    if authored:
+                        rendered = rendered[len(max(authored, key=len)):]
+                    elif rendered.startswith("<Server Task Input>"):
+                        end = rendered.find("</Server Task Input>")
+                        if end < 0:
+                            continue
+                        rendered = rendered[end + len("</Server Task Input>"):]
+                    else:
+                        continue
+                blocks = re.finditer(r'<Server Injected source="([^\"]*)">(.*?)</Server Injected>', rendered, re.DOTALL)
+                expected = [escape(text, quote=False) for text in texts]
+                expected_label = "conversation compaction summary" if is_compaction_summary else view.label
+                hit = any(
+                    unescape(block.group(1)).strip().lower() == expected_label
+                    and all(text in block.group(2) for text in expected)
+                    for block in blocks
+                )
+                if hit:
+                    self.last = index
+                    return index
+                continue
+            if not self._role_matches(view, part):
+                continue
             if view.call_ids:
                 # Some providers get tool arguments in another form, so the
                 # call's ID decides.
@@ -437,5 +499,5 @@ class _Finder:
                 return index
         # Responses-style requests carry no call IDs.
         if view.call_ids and texts:
-            return self.find_text(texts[0])
+            return self.find_text(texts[0], role=view.role)
         return None

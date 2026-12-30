@@ -86,6 +86,9 @@ def write_optional_json(path, data, *, root_type=dict, store=None, **kwargs):
     """Reject damaged or unsafe destinations rather than overwrite with defaults."""
     from core.atomic_io import atomic_write_json
 
+    if store == "settings":
+        from core.settings_authority import require_settings_write
+        require_settings_write()
     read_optional_json(path, root_type, store=store)
     if not isinstance(data, root_type):
         raise OptionalJSONError("Unexpected JSON store root type")

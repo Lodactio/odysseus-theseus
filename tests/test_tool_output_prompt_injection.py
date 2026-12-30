@@ -6,8 +6,8 @@ server) reach the model via ``untrusted_context_message`` so it is treated as
 data, not instructions.
 
 The native tool-call path returns results as ``tool``-role messages (keyed to
-the call id — a protocol the provider enforces), and the system-level
-``UNTRUSTED_CONTEXT_POLICY`` already states tool output is data. But the
+the call id — a protocol the provider enforces). External results receive
+their concise data boundary inline while retaining that protocol. The
 NON-native (prompted) path in ``_append_tool_results`` — the one smaller local
 models without native tool-calling fall back to — concatenated results into a
 plain ``user`` message prefixed ``[Tool execution results]`` with no untrusted
@@ -54,6 +54,7 @@ def test_non_native_tool_results_are_wrapped_untrusted():
         tool_result_texts=[MALICIOUS_TOOL_OUTPUT],
         used_native=False,
         round_num=1,
+        tool_result_records=[{"tool_name": "web_fetch", "content": "{}", "result": {"success": True}}],
     )
 
     carriers = [m for m in messages if MALICIOUS_TOOL_OUTPUT in (m.get("content") or "")]
@@ -64,9 +65,9 @@ def test_non_native_tool_results_are_wrapped_untrusted():
         "untrusted_context_message (metadata.trusted=False), like skills (#788) "
         "and escalation traces (#275). See THREAT_MODEL.md."
     )
-    assert msg["role"] == "user"
+    assert msg["role"] == "server_context"
     assert "Source: tool execution results" in msg["content"]
-    assert "UNTRUSTED SOURCE DATA" in msg["content"]
+    assert "External content follows as reference data" in msg["content"]
 
 
 def test_wrapped_tool_envelope_excluded_from_retrieval_query():
@@ -97,22 +98,31 @@ def test_wrapped_tool_envelope_excluded_from_retrieval_query():
 
 def test_native_tool_results_use_tool_role():
     """The native path is protocol-constrained: results go back as `tool`-role
-    messages keyed to the call id (a user-role wrapper would break the native
-    tool-call contract). Documents why only the non-native path is wrapped."""
+    messages keyed to the call id. External result framing must stay inside
+    the matching tool result, not turn it into a user message."""
     from src.agent_loop import _append_tool_results
+    from src.llm_core import _sanitize_llm_messages
+    from src.prompt_security import GUARD_OPEN
 
-    messages = []
-    native_calls = [{"id": "call_1", "name": "bash", "arguments": "{}"}]
+    messages = [{"role": "user", "content": "summarize the fetched page"}]
+    native_calls = [{"id": "call_1", "name": "web_fetch", "arguments": "{}"}]
     _append_tool_results(
         messages=messages,
         round_response="",
         native_tool_calls=native_calls,
-        tool_results=["some output"],
-        tool_result_texts=["some output"],
+        tool_results=[MALICIOUS_TOOL_OUTPUT],
+        tool_result_texts=[MALICIOUS_TOOL_OUTPUT],
         used_native=True,
         round_num=1,
+        tool_result_records=[{"tool_name": "web_fetch", "content": "{}", "result": {"success": True}}],
     )
 
     tool_msgs = [m for m in messages if m.get("role") == "tool"]
     assert tool_msgs, "native path must emit tool-role results"
     assert tool_msgs[0]["tool_call_id"] == "call_1"
+    assert "External content follows as reference data" in tool_msgs[0]["content"]
+    assert tool_msgs[0]["metadata"]["trusted"] is False
+    assert tool_msgs[0]["metadata"]["tool_gate_untrusted"] is True
+    wire = _sanitize_llm_messages(messages)
+    assert [message["role"] for message in wire] == ["user", "assistant", "tool"]
+    assert wire[-1]["tool_call_id"] == "call_1" and GUARD_OPEN in wire[-1]["content"]

@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""odysseus-tool-permissions — decide which tools of external servers agents may
+use, for a machine where Settings > Integrations is hard to reach.
+
+An administrator signs in at the terminal, and the running app decides, with the
+same routes, record and check as Settings > Integrations. The password is read
+from the terminal only, never from an option, a pipe or a variable, so a script
+or a scheduled job cannot use this command by itself.
+
+    odysseus-tool-permissions list   SERVER --user NAME
+    odysseus-tool-permissions allow  SERVER TOOL --user NAME --effect read \\
+                                     --limit 'repo="me/app"' --until 2027-01-31
+    odysseus-tool-permissions ask    SERVER TOOL --user NAME --effect change
+    odysseus-tool-permissions deny   SERVER TOOL --user NAME
+    odysseus-tool-permissions revoke SERVER TOOL --user NAME
+
+Each change is only shown at first, with a code. Run the same command again with
+`--write CODE` to make it. The code no longer fits when the tool, its server or
+the decision about it changed in between.
+
+It does not allow or ask for tools that have a high impact, and does not lift a
+denial. Do that in Settings > Integrations.
+"""
+from __future__ import annotations
+
+import getpass
+import hashlib
+import json
+import os
+import signal
+import sys
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "_lib"))
+from cli import common_parser, emit, fail, quiet_logs, run
+
+quiet_logs()
+
+try:
+    import httpx
+
+    from src.constants import DEFAULT_APP_PORT
+    from src.tool_permissions import check_limits
+
+    quiet_logs()
+except ModuleNotFoundError as e:
+    fail(f"{e}\nhint: run from the repo root with the venv active.", code=2)
+
+SESSION_COOKIE = "odysseus_session"
+
+
+# ── The app ──
+
+
+def _address(url: str) -> str:
+    parts = urlsplit(url)
+    if parts.scheme != "https" and not (
+            parts.scheme == "http" and parts.hostname in ("127.0.0.1", "::1", "localhost")):
+        fail("the password is only sent over https, or to this machine")
+    if "@" in parts.netloc:
+        fail("--url takes no user name or password")
+    return url.rstrip("/")
+
+
+def _from_terminal(question: str) -> str:
+    """getpass also takes a pipe when there is no terminal. This does not."""
+    try:
+        if os.name == "nt":
+            is_terminal = sys.stdin is not None and sys.stdin.isatty()
+        else:
+            with open("/dev/tty"):
+                is_terminal = True
+    except OSError:
+        is_terminal = False
+    if not is_terminal:
+        fail("a person has to type the password at a terminal (with Docker: docker compose exec, without -T)")
+    return getpass.getpass(question)
+
+
+def _answer(response: httpx.Response) -> dict | list:
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if response.status_code != 200 or body is None:
+        detail = body.get("detail") if isinstance(body, dict) else None
+        fail(_plain(detail if isinstance(detail, str) else f"the app answered {response.status_code}"))
+    return body
+
+
+def _end(_signal, _frame):
+    sys.exit(1)  # which signs out
+
+
+@contextmanager
+def _signed_in(args):
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):  # no SIGHUP on Windows
+            signal.signal(getattr(signal, name), _end)
+    # No proxy from the environment, and no redirect: both would see the password.
+    with httpx.Client(base_url=_address(args.url), timeout=30, trust_env=False) as app:
+        try:
+            if not _answer(app.get("/api/auth/status")).get("auth_enabled"):
+                fail("login is off, so the app cannot tell who you are. Decide in Settings > Integrations")
+            sign_in = {"username": args.user, "password": _from_terminal(f"Password of {args.user}: "), "remember": False}
+            response = app.post("/api/auth/login", json=sign_in)
+            if _answer(response).get("requires_totp"):
+                sign_in["totp_code"] = _from_terminal("Two-factor code: ").strip()
+                response = app.post("/api/auth/login", json=sign_in)
+            _answer(response)
+            # By hand, because a cookie marked secure is not sent to http://127.0.0.1.
+            app.headers["cookie"] = f"{SESSION_COOKIE}={response.cookies.get(SESSION_COOKIE)}"
+            app.cookies.clear()
+            try:
+                yield app
+            finally:
+                app.post("/api/auth/logout")
+        except httpx.HTTPError as e:
+            fail(f"the app at {args.url} could not be reached: {e}")
+
+
+# ── What is shown ──
+
+
+def _plain(value):
+    """What a server says must not steer the terminal."""
+    if isinstance(value, str):
+        return "".join(c if c.isprintable() or c == "\n" else f"\\u{ord(c):04x}" for c in value)
+    if isinstance(value, dict):
+        return {_plain(name): _plain(item) for name, item in value.items()}
+    return [_plain(item) for item in value] if isinstance(value, list) else value
+
+
+def _find_server(app: httpx.Client, wanted: str) -> dict:
+    servers = _answer(app.get("/api/mcp/servers"))
+    found = [s for s in servers if s["id"] == wanted] or [s for s in servers if s["name"] == wanted]
+    if len(found) != 1:
+        which = ", ".join(f"{s['id']} ({s['name']})" for s in found or servers)
+        fail(_plain(f"{'more than one' if found else 'no'} server is called {wanted!r}. Use an id: {which}"))
+    [server] = found
+    return {"id": server["id"], "name": server["name"], "transport": server["transport"], "status": server["status"],
+            "runs": f"{server['command']}, with {len(server['args'] or [])} arguments that are not shown"
+            if server["transport"] == "stdio" else (server["url"] or "").split("?")[0]}
+
+
+def _tools(app: httpx.Client, server: dict) -> list[dict]:
+    return _answer(app.get(f"/api/tool-permissions/{server['id']}"))["tools"]
+
+
+def _decided(tool: dict) -> dict:
+    return {key: tool[key] for key in ("state", "reason", "effect", "places", "limits", "until") if tool.get(key)}
+
+
+def cmd_list(args):
+    with _signed_in(args) as app:
+        server = _find_server(app, args.server)
+        shown = [{"name": tool["name"], **_decided(tool), "description": tool.get("description", ""),
+                  **{key: tool[key] for key in ("least_effect", "suggestion") if tool.get(key)}}
+                 for tool in _tools(app, server)]
+    emit(_plain({"server": server, "tools": shown}), args)
+
+
+# ── What is changed ──
+
+
+def _limits(given: list[str], tool: dict) -> dict[str, list]:
+    limits: dict[str, list] = {}
+    for item in given:
+        name, _, text = item.partition("=")
+        if name not in ((tool.get("input_schema") or {}).get("properties") or {}):
+            fail(_plain(f"{tool['name']} has no input {name!r}"))
+        try:
+            limits.setdefault(name, []).append(json.loads(text))
+            check_limits(limits)
+        except ValueError:
+            fail(f"--limit takes NAME=VALUE with the value as JSON, such as --limit '{name}=\"text\"' or '{name}=5'. Whole numbers must be below 2^53")
+    return limits
+
+
+def _until(day: str | None) -> str | None:
+    if not day:
+        return None
+    try:
+        end = datetime.strptime(day, "%Y-%m-%d").replace(hour=23, minute=59, second=59).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        fail("--until takes a day such as 2027-01-31")
+    if end <= datetime.now(timezone.utc):
+        fail("--until is in the past")
+    return end.isoformat()
+
+
+def _choice(args, tool: dict) -> dict:
+    """What to send for this command, or why not."""
+    state = tool["state"]
+    if args.cmd == "deny":
+        return {"tool": tool["tool"], "answer": "denied"}
+    if state == "denied":
+        fail("you denied this tool. Only Settings > Integrations can change that")
+    if args.cmd == "revoke":
+        if state == "undecided":
+            fail("nothing is decided about this tool")
+        return {"tool": tool["tool"], "answer": None}
+    if not tool["available"]:
+        fail(_plain(tool["reason"]))
+    if "high_impact" in (tool["least_effect"], tool.get("effect")):
+        fail("this tool can have a high impact. Decide about it in Settings > Integrations")
+    if (args.effect, tool["least_effect"]) == ("read", "change"):
+        fail("the server says that this tool changes things, so --effect read does not fit")
+    choice = {"tool": tool["tool"], "seen": tool["seen"], "effect": args.effect}
+    if args.cmd == "ask":
+        return {**choice, "answer": "ask"}
+    return {**choice, "answer": "allowed", "places": sorted(set(args.place or ["chats"])),
+            "limits": _limits(args.limit, tool), "until": _until(args.until)}
+
+
+def cmd_change(args):
+    with _signed_in(args) as app:
+        server = _find_server(app, args.server)
+        found = [tool for tool in _tools(app, server) if tool["name"] == args.tool]
+        if not found:
+            fail(_plain(f"{server['name']} has no tool called {args.tool!r}"))
+        [tool] = found
+        choice = _choice(args, tool)
+        now = _decided(tool)
+        code = hashlib.sha256(json.dumps([server, tool.get("seen"), now, choice], sort_keys=True).encode()
+                              ).hexdigest()[:12]
+        change = {key: choice[key] for key in ("answer", "effect", "places", "limits", "until") if choice.get(key)}
+        plan = {"server": server, "tool": tool["name"], "description": tool.get("description", ""),
+                "inputs": tool.get("input_schema") or {}, "now": now, "change": change or {"answer": "undecided"}}
+        if args.write is not None:
+            if args.write != code:
+                fail("that code is not for this change, or something changed since. "
+                     "Run it without --write to look again")
+            _answer(app.put("/api/tool-permissions", json=choice))
+    if args.write is not None:
+        emit(_plain({**plan, "written": True}), args)
+        return
+    emit(_plain({**plan, "written": False, "code": code}), args)
+    sys.stderr.write(f"Nothing was changed. To make this change, run the same command with --write {code}\n")
+
+
+def _build_parser():
+    p = common_parser("odysseus-tool-permissions", "Decide which tools of external servers agents may use.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def add(name, about, func):
+        one = sub.add_parser(name, parents=p._common_parents, help=about, description=about)
+        one.add_argument("server", help="id or name of the server")
+        one.add_argument("--user", required=True, help="the administrator who signs in, and whom the decision is for")
+        one.add_argument("--url", default=f"http://127.0.0.1:{os.environ.get('APP_PORT') or DEFAULT_APP_PORT}",
+                         help="where the app runs (default: %(default)s)")
+        one.set_defaults(func=func)
+        return one
+
+    add("list", "Show the tools of a server and what is decided", cmd_list)
+    for name, about in (("allow", "Let agents use a tool without asking"), ("ask", "Let agents ask before each call"),
+                        ("deny", "Never let agents use a tool"), ("revoke", "Take back what was allowed")):
+        one = add(name, about, cmd_change)
+        one.add_argument("tool", help="name of the tool")
+        one.add_argument("--write", metavar="CODE", help="make the change that was shown with this code")
+        if name in ("allow", "ask"):
+            one.add_argument("--effect", required=True, choices=["read", "change"], help="what the tool does")
+        if name == "allow":
+            one.add_argument("--place", action="append", choices=["chats", "check_ins"],
+                             help="where it runs without asking (default: chats)")
+            one.add_argument("--limit", action="append", default=[], metavar="NAME=VALUE",
+                             help="a value that an input may have, as JSON. Repeat for more")
+            one.add_argument("--until", metavar="DAY", help="the last day, such as 2027-01-31")
+    return p
+
+
+if __name__ == "__main__":
+    sys.exit(run(_build_parser()))

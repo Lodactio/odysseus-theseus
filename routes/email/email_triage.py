@@ -63,7 +63,8 @@ def _triage_messages(assembler: PromptAssembler, instructions: list, text: str) 
         assembler.slot("email.source", email_message=text),
         assembler.slot("email.triage_request"),
     ])
-    return render_messages(payload, merge_system=True)
+    return render_messages(payload, mode="auxiliary", merge_system=True,
+                           auxiliary_task_slots=["email.triage_request"])
 
 
 def classification_messages(text: str) -> list[dict]:

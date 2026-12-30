@@ -2,11 +2,15 @@
 // running application (UI, real HTTP routes, real persistence); none of them
 // stubs the backend.
 import assert from 'node:assert/strict';
+import localSignIn from '../helpers/localSignIn.cjs';
 
 export const origin = process.env.ODYSSEUS_VALIDATION_ORIGIN;
 assert.ok(origin, 'ODYSSEUS_VALIDATION_ORIGIN is required');
 
 /**
+ * Sign the context in to the app that runs with login off (the runner put the
+ * test key in its data folder).
+ *
  * With authentication disabled the notification-log route answers 401, and the
  * application turns every 401 into a redirect to /login, which aborts unrelated
  * browser steps (a toast fires on save). That defect is independent of Markdown
@@ -14,7 +18,8 @@ assert.ok(origin, 'ODYSSEUS_VALIDATION_ORIGIN is required');
  * against the no-auth server must not depend on it, so the route is answered here.
  * Authenticated runs (the logout suite) never use this.
  */
-export async function tolerateNoAuthNotificationLogs(context) {
+export async function enterAppWithoutLogin(context) {
+  await context.addCookies([localSignIn.localCookie(origin)]);
   await context.route('**/api/tasks/notification-logs', (route) => route.fulfill({
     status: 200, contentType: 'application/json', body: '{"success":false,"skipped":true}',
   }));

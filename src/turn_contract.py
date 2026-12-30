@@ -6600,9 +6600,14 @@ def resolve_turn_contract(*, capabilities: Iterable[str], schemas: Iterable[dict
     # Offer only dynamic MCP operations already sealed by trusted request
     # admission. Tool discovery and model routing never create these grants.
     from src.agent_runtime.authority import active_request_authority
+    from src.tool_permissions import is_external
     sealed_authority = active_request_authority()
     if sealed_authority is not None:
-        selected.update(g.tool for g in sealed_authority.grants if g.tool.startswith("mcp__"))
+        admitted = {g.tool for g in sealed_authority.grants if g.tool.startswith("mcp__")}
+        selected.update(admitted)
+        if any(is_external(n) for n in admitted & executable):
+            # The request names an external tool, which no family describes.
+            required_families -= {"unknown"}
     selected.update(canonical_tool(n) for n in warm_tools if str(n or "").strip())
     # Controls are neutral; enabling Web is permission, never a requested family.
     if selected:

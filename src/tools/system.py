@@ -40,7 +40,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
 
     SKILL.md-backed CRUD with progressive disclosure (Hermes-style). Actions:
 
-      list / index               — Level 0: name + description summary.
+      list / index {names_only?} — Level 0: name + description summary (or names only when names_only=true).
       view {name}                — Level 1: full SKILL.md.
       view_ref {name, path}      — Level 2: a sub-file under the skill dir.
       add  {name, description, when_to_use, procedure[], pitfalls[],
@@ -72,6 +72,17 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
     name = (args.get("name") or args.get("skill_id") or "").strip()
 
     if action in ("list", "index"):
+        if args.get("names_only") is True:
+            eligible = sm.index_for(owner=owner)
+            if not eligible:
+                if sm.load(owner=owner):
+                    return {"results": "No eligible skills available."}
+                return {"results": "No skills yet. Create one with action='add'."}
+            lines = [
+                f"{s['name']} (draft)" if s.get("status") == SKILL_STATUS_DRAFT else s["name"]
+                for s in sorted(eligible, key=lambda x: x["name"])
+            ]
+            return {"results": "\n".join(lines)}
         all_skills = sm.load(owner=owner)
         if not all_skills:
             return {"results": "No skills yet. Create one with action='add'."}
@@ -411,7 +422,12 @@ def _agent_scheduled_serve_denied(task_type: Optional[str], action_name: Optiona
     return None
 
 
-async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
+async def do_manage_tasks(
+    content: str,
+    owner: Optional[str] = None,
+    *,
+    default_model_change_approved: bool = False,
+) -> Dict:
     """Handle manage_tasks tool calls: CRUD on scheduled tasks."""
     import uuid as _uuid
     from core.database import SessionLocal, ScheduledTask
@@ -582,7 +598,21 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
             # Guard each fallback with `or`: args.get("prompt", default) returns
             # None when the key is present but null, and None[:50] raises.
             name = args.get("name") or (args.get("prompt") or args.get("action_name") or "Task")[:_TASK_NAME_FROM_PROMPT_CHARS]
+            from core.settings_authority import (
+                DEFAULT_MODEL_CHANGE_APPROVED,
+                parse_cookbook_serve_set_default,
+            )
             from src.agent_runtime.authority import seal_task_authority
+
+            def _approved_default_change(t_type, t_action, t_prompt):
+                if (
+                    default_model_change_approved
+                    and t_type == "action"
+                    and t_action == "cookbook_serve"
+                    and parse_cookbook_serve_set_default(t_prompt)
+                ):
+                    return DEFAULT_MODEL_CHANGE_APPROVED
+                return None
 
             task = ScheduledTask(
                 id=task_id,
@@ -591,7 +621,14 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 prompt=args.get("prompt"),
                 request_authority_json=await read_request(
                     seal_task_authority,
-                    args.get("prompt"), task_type, args.get("action_name"), owner=owner),
+                    args.get("prompt"),
+                    task_type,
+                    args.get("action_name"),
+                    owner=owner,
+                    default_model_change=_approved_default_change(
+                        task_type, args.get("action_name"), args.get("prompt")
+                    ),
+                ),
                 task_type=task_type,
                 action=args.get("action_name"),
                 schedule=args.get("schedule", "daily") if trigger_type == "schedule" else None,
@@ -685,13 +722,45 @@ async def do_manage_tasks(content: str, owner: Optional[str] = None) -> Dict:
                 task.action = args["action_name"]
                 changed.append("action")
             # A call that restates the same command, as a rename of a command
-            # task must, keeps the authority its author gave it.
-            if any(args.get(field) is not None and args[field] != before[field]
-                   for field in ("prompt", "task_type", "action_name")):
+            # task must, keeps the authority its author gave it. For
+            # cookbook_serve, any unapproved agent edit to content or schedule
+            # strips operator default-model change provenance.
+            content_changed = any(
+                args.get(field) is not None and args[field] != before[field]
+                for field in ("prompt", "task_type", "action_name")
+            )
+            cookbook_schedule_changed = (
+                (before["task_type"], before["action_name"]) == ("action", "cookbook_serve")
+                and any(args.get(field) is not None for field in (
+                    "schedule", "scheduled_time", "scheduled_day", "scheduled_date",
+                    "cron_expression", "trigger_type", "trigger_event", "trigger_count",
+                    "weekdays", "day_of_month",
+                ))
+            )
+            if content_changed or (cookbook_schedule_changed and not default_model_change_approved):
+                from core.settings_authority import (
+                    DEFAULT_MODEL_CHANGE_APPROVED,
+                    parse_cookbook_serve_set_default,
+                )
                 from src.agent_runtime.authority import seal_task_authority
+                approved_change = (
+                    DEFAULT_MODEL_CHANGE_APPROVED
+                    if (
+                        default_model_change_approved
+                        and task.task_type == "action"
+                        and task.action == "cookbook_serve"
+                        and parse_cookbook_serve_set_default(task.prompt)
+                    )
+                    else None
+                )
                 task.request_authority_json = await read_request(
                     seal_task_authority,
-                    task.prompt, task.task_type, task.action, owner=owner)
+                    task.prompt,
+                    task.task_type,
+                    task.action,
+                    owner=owner,
+                    default_model_change=approved_change,
+                )
             if args.get("trigger_type") is not None:
                 task.trigger_type = args["trigger_type"]
                 changed.append("trigger_type")
@@ -866,6 +935,7 @@ _APP_API_BLOCKLIST_PREFIXES = (
     "/api/auth",           # login/logout/password
     "/api/users",          # user CRUD (bare /api/users list+create+delete must also block)
     "/api/tokens",         # api token mgmt (bare /api/tokens list+create must also block)
+    "/api/companion/pair", # creates an api token as well
     "/api/admin",          # admin one-shots (wipe etc.)
     "/api/shell",          # host shell execution must stay behind named command tooling
     "/api/vault",          # Bitwarden/vault credential and session management
@@ -901,6 +971,8 @@ _APP_API_BLOCKLIST_METHOD_PATH = (
     # The named tools ask the user before these; only a person approves a call.
     ("POST",   "/api/held-actions"),
     ("DELETE", "/api/held-actions"),
+    ("PUT",    "/api/tool-permissions"),
+    ("POST",   "/api/tool-permissions"),
     ("POST",   "/api/reminders"),
     ("POST",   "/api/webhooks"),
     ("PATCH",  "/api/webhooks"),
@@ -1088,6 +1160,8 @@ async def do_app_api(content: str, owner: Optional[str] = None) -> Dict:
             return {"error": "Don't use /api/email/accounts via app_api - it is owner-filtered in tool context and may return empty. Use the `list_email_accounts` email tool, then pass `account` to list_emails/read_email.", "exit_code": 1}
         if _matches_app_api_prefix(path_lower, "/api/email") or _matches_app_api_prefix(path_lower, "/api/codex/emails"):
             return {"error": "Mail is not sent or approved via app_api. Use the `send_email`, `reply_to_email` or `unsubscribe_email` tool. The user approves a held message in the app.", "exit_code": 1}
+        if _matches_app_api_prefix(path_lower, "/api/tool-permissions"):
+            return {"error": "Only the user decides what you may do with external tools, in Settings > Integrations.", "exit_code": 1}
         if any(_matches_app_api_prefix(path_lower, p) for p in ("/api/held-actions", "/api/reminders", "/api/webhooks", "/api/model-endpoints")):
             return {"error": "This needs the user's approval, so it is not available via app_api. Use `manage_webhooks`, `manage_endpoints` or `manage_settings`; the user approves waiting calls in Tasks.", "exit_code": 1}
         if "/api/cookbook/packages/install" in path_lower:

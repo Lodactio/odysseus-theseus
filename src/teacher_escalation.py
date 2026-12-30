@@ -213,7 +213,7 @@ def _teacher_messages(record: dict, *, distill: bool) -> list[dict]:
         else assembler.slot("teacher.evaluate", failure=_FAILURE, success=_OK)
     )
     context = assembler.slot("teacher.trace", turn_record=json.dumps(record, ensure_ascii=False))
-    return render_messages(assembler.assemble([instruction, context]), merge_system=True)
+    return render_messages(assembler.assemble([instruction, context]), mode="auxiliary", merge_system=True)
 
 
 async def _call_teacher(teacher_model_spec: str, record: dict,

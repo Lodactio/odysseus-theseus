@@ -97,7 +97,8 @@ async def test_route_prompt_builders_reach_agent_execution(prompt_execution, mon
         routes._skill_test_messages(manager.read_skill_md('demo', owner='alice'), expected_task),
         routes._skill_baseline_messages(expected_task),
     ]
-    tainted = seen[0][0][1]
+    tainted, = [message for message in seen[0][0]
+                if 'private skill' in message.get('content', '')]
     assert tainted['metadata']['trusted'] is False
     assert tainted['metadata']['tool_gate_untrusted'] is True
     assert '<<<_END_UNTRUSTED_DATA>>>' in tainted['content']

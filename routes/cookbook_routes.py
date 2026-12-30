@@ -1613,10 +1613,7 @@ def setup_cookbook_routes() -> APIRouter:
             # A nonzero exit may delete only the endpoint owned by this serve.
             try:
                 from core.database import SessionLocal as _SL, ModelEndpoint as _ME
-                from core.constants import internal_api_base as _internal_api_base
-                from core.middleware import INTERNAL_TOOL_HEADER, INTERNAL_TOOL_TOKEN
-                from urllib.parse import quote
-                import httpx
+                from src.cookbook_serve_lifecycle import delete_serve_endpoint
 
                 db = _SL()
                 try:
@@ -1647,12 +1644,7 @@ def setup_cookbook_routes() -> APIRouter:
                 except Exception:
                     pass
 
-                async with httpx.AsyncClient(timeout=8) as client:
-                    response = await client.delete(
-                        f"{_internal_api_base()}/api/model-endpoints/{quote(endpoint_id, safe='')}",
-                        params={"expected_cookbook_serve_session_id": session_id},
-                        headers={INTERNAL_TOOL_HEADER: INTERNAL_TOOL_TOKEN},
-                    )
+                response = await delete_serve_endpoint(endpoint_id, session_id)
                 if response.status_code == 200:
                     logger.info(
                         "crash-watchdog: deleted endpoint %s after serve %s exited %s",
@@ -2563,10 +2555,12 @@ def setup_cookbook_routes() -> APIRouter:
         endpoint_id = None
         is_image_endpoint = "diffusion_server.py" in req.cmd or "mlx_image_server.py" in req.cmd
         if is_image_endpoint:
+            # Approval to launch a model does not enable global image generation.
             endpoint_id = _auto_register_image_endpoint(
                 req,
                 remote,
                 serve_session_id=session_id,
+                update_settings=not delegated,
             )
         elif not is_pip_install:
             # Asks the new server for its models.

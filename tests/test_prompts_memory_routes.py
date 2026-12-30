@@ -12,9 +12,10 @@ from tests.test_memory_routes_session_owner import _request, _route
 
 
 def _guard(messages):
-    system, source = messages
+    system, task, source = messages
     assert system["role"] == "system" and "private-marker" not in system["content"]
-    assert source["role"] == "user" and source["metadata"]["trusted"] is False
+    assert task["role"] == "server_task" and task["metadata"]["request_kind"] == "auxiliary"
+    assert source["role"] == "server_context" and source["metadata"]["trusted"] is False
     assert source["content"].count(GUARD_OPEN) == source["content"].count(GUARD_CLOSE) == 1
     assert "private-marker" in source["content"]
 

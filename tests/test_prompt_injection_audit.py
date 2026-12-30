@@ -73,7 +73,7 @@ def test_email_style_not_in_system_role(monkeypatch):
 
 
 def test_email_style_lands_in_untrusted_message(monkeypatch):
-    """A non-empty email_writing_style must appear in an untrusted user message."""
+    """A non-empty email_writing_style must appear in untrusted server context."""
     style = "Sign off as: Best, Alice"
     _patch_email_style(monkeypatch, style)
 
@@ -88,10 +88,10 @@ def test_email_style_lands_in_untrusted_message(monkeypatch):
 
     found = [m for m in _untrusted_messages(out) if style in (m.get("content") or "")]
     assert found, (
-        "Expected the email writing style to appear in an untrusted user-role "
+        "Expected the email writing style to appear in untrusted server context "
         "message; got none."
     )
-    assert found[0]["role"] == "user"
+    assert found[0]["role"] == "server_context"
 
 
 def test_email_style_hardcoded_rules_stay_in_system_role(monkeypatch):
@@ -155,9 +155,9 @@ def test_integration_description_lands_in_untrusted_message(monkeypatch):
 
     found = [m for m in _untrusted_messages(out) if "MyAPI" in (m.get("content") or "")]
     assert found, (
-        "Expected the integration description in an untrusted user-role message; got none."
+        "Expected the integration description in untrusted server context; got none."
     )
-    assert found[0]["role"] == "user"
+    assert found[0]["role"] == "server_context"
 
 
 def test_integration_description_suppressed_with_local_context(monkeypatch):
@@ -221,9 +221,9 @@ def test_mcp_description_lands_in_untrusted_message(monkeypatch):
 
     found = [m for m in _untrusted_messages(out) if "mcp__myserver__do_thing" in (m.get("content") or "")]
     assert found, (
-        "Expected the MCP tool description in an untrusted user-role message; got none."
+        "Expected the MCP tool description in untrusted server context; got none."
     )
-    assert found[0]["role"] == "user"
+    assert found[0]["role"] == "server_context"
 
 
 def test_mcp_description_absent_when_no_mcp_mgr():

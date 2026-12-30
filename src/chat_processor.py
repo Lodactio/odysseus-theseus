@@ -14,7 +14,7 @@ from src.context.types import ItemRef, Reason, SourceReport, SourceState
 from src.context.wire import digest
 from src.search import comprehensive_web_search, fetch_webpage_content
 from src.context_receipts import carry
-from src.prompt_security import UNTRUSTED_CONTEXT_POLICY, untrusted_context_message
+from src.prompt_security import reference_context_message, server_context_message, untrusted_context_message
 from src.memory import MemoryStoreUnreadable, memory_version
 from src.skill_catalog import format_skill_catalog, skill_context_message
 from src.text_helpers import STOPWORDS as _STOPWORDS, strip_think
@@ -43,7 +43,7 @@ _MAX_RAG_CONTEXT_CHARS = 10000
 _URL_FETCH_MAX_MESSAGE_CHARS = 2000
 _URL_FETCH_MAX_URLS = 3
 
-def _search_query_messages(message: str, history: List[Any]) -> List[Dict[str, str]]:
+def _search_query_messages(message: str, history: List[Any]) -> List[Dict[str, Any]]:
     """Build the query extraction prompt, with recent turns to resolve references.
 
     A follow-up such as "Does he work with Jane?" has no searchable subject on
@@ -84,10 +84,8 @@ def _search_query_messages(message: str, history: List[Any]) -> List[Dict[str, s
                 "Reply ONLY with the query."
             ),
         },
-        {
-            "role": "user",
-            "content": f"Earlier conversation:\n{conversation}\n\nLatest message:\n{message}",
-        },
+        untrusted_context_message("search query history", conversation),
+        {"role": "user", "content": message},
     ]
 
 
@@ -491,13 +489,8 @@ class ChatProcessor:
                 "role": "system",
                 "content": preset_system_prompt
             })
-        preface.append({
-            "role": "system",
-            "content": UNTRUSTED_CONTEXT_POLICY,
-        })
-
         if character_name and persona_memory:
-            preface.append(untrusted_context_message(
+            preface.append(reference_context_message(
                 "persona memory: continuity notes",
                 (
                     f"Continuity notes for the active persona, {character_name}. "
@@ -529,7 +522,7 @@ class ChatProcessor:
                 message, pinned, memory_limit, owner=owner, use=memory_use)
             if selected_pinned:
                 pinned_text = "\n- ".join([m["text"] for m in selected_pinned])
-                preface.append(untrusted_context_message(
+                preface.append(reference_context_message(
                     "saved memory: pinned context",
                     (
                         "Pinned memory context. Some pinned memories are only "
@@ -546,7 +539,7 @@ class ChatProcessor:
                     message, extended, k=remaining_memory_slots, owner=owner, use=memory_use)
                 if relevant:
                     ext_text = "\n".join([f"- {m['text']}" for m in relevant])
-                    preface.append(untrusted_context_message(
+                    preface.append(reference_context_message(
                         "saved memory: retrieved context",
                         (
                             "Memory context. Do not reference unless the user asks "
@@ -618,7 +611,7 @@ class ChatProcessor:
                         )
                         if len(rag_content) > rag_limit:
                             rag_content = rag_content[:rag_limit] + "\n[Truncated]"
-                        preface.append(untrusted_context_message(
+                        preface.append(reference_context_message(
                             "retrieved documents",
                             rag_content,
                         ))
@@ -746,7 +739,7 @@ class ChatProcessor:
                         status = "the response exceeded the fetch size limit"
                     elif error.startswith("Rate limit"):
                         status = "the request was rate limited"
-                    preface.append(untrusted_context_message(
+                    preface.append(server_context_message(
                         "web page fetch failure",
                         f"A linked page was not read: {status}.",
                     ))

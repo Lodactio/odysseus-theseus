@@ -46,6 +46,7 @@ def reply_body(raw, *, complete=False):
 async def stream_reply(candidates, messages, emit, *, max_tokens=_DEFAULT_MAX_TOKENS):
     from src.llm_core import stream_llm
     from src.llm_timeouts import stream_read_timeout
+    from src.context.errors import ProviderSerializationError
     read_timeout = stream_read_timeout(_REPLY_TIMEOUT_SECONDS)
     error = 'No usable reply returned'
     for url, model, headers in candidates:
@@ -60,6 +61,8 @@ async def stream_reply(candidates, messages, emit, *, max_tokens=_DEFAULT_MAX_TO
                         continue
                     event = json.loads(line[6:])
                     if event.get('error'):
+                        if event.get('code') == 'provider_incompatible':
+                            raise ProviderSerializationError('The selected provider cannot represent this request faithfully')
                         raise RuntimeError(event['error'])
                     if event.get('thinking'):
                         continue
@@ -71,6 +74,9 @@ async def stream_reply(candidates, messages, emit, *, max_tokens=_DEFAULT_MAX_TO
             if not reply_body(raw, complete=True):
                 raise ValueError('Model returned analysis or an incomplete reply, not a finished email')
             return raw, model
+        except ProviderSerializationError:
+            await emit({'type': 'reply', 'text': ''})
+            raise
         except Exception as exc:
             error = str(exc)
             await emit({'type': 'reply', 'text': ''})

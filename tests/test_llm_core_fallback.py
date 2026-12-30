@@ -109,6 +109,28 @@ def test_fallback_emits_indicator_when_primary_fails(monkeypatch):
     assert any('"delta": "hello"' in c for c in chunks)
 
 
+def test_anthropic_incompatible_late_system_is_reported_without_fabricated_fallback(monkeypatch):
+    monkeypatch.setattr(llm_core, 'get_context_length', lambda *args: 8192)
+    monkeypatch.setattr(llm_core, '_output_budget_with_reserve', lambda *args: 128)
+    monkeypatch.setattr(llm_core, '_bound_to_model_output', lambda *args: 128)
+    monkeypatch.setattr(llm_core, '_anthropic_max_tokens', lambda *args: 128)
+    messages = [{'role': 'system', 'content': 'initial'},
+                {'role': 'user', 'content': 'request'},
+                {'role': 'system', 'content': 'late control'}]
+
+    async def run():
+        return [chunk async for chunk in llm_core.stream_llm_with_fallback(
+            [('https://api.anthropic.com/v1/messages', 'claude-test', {}),
+             ('https://example.test/v1/chat/completions', 'other', {})], messages)]
+
+    chunks = asyncio.run(run())
+    assert len(chunks) == 1 and chunks[0].startswith('event: error')
+    event = json.loads(chunks[0].splitlines()[1][6:])
+    assert event['code'] == 'provider_incompatible'
+    assert 'system message order' in event['error']
+    assert event['fallback_eligible'] is False
+
+
 def test_no_fallback_event_when_primary_succeeds(monkeypatch):
     def per_model(model):
         return ['data: {"delta": "ok"}\n\n', "data: [DONE]\n\n"]

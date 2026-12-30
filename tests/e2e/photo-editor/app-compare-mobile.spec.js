@@ -18,8 +18,12 @@ test('mobile compare uses tabs to show one mounted pane at a time', async ({ pag
   await addAppStyles(page);
 
   await page.evaluate(async () => {
-    const { default: state } = await import('/static/js/compare/state.js');
-    const { mountMobilePaneTabs } = await import('/static/js/compare/panes.js?v=20260903comparemodeicons1');
+    window.__compareMobileState = (await import('/static/js/compare/state.js')).default;
+    window.__mountCompareMobilePaneTabs = (await import('/static/js/compare/panes.js?v=20260903comparemodeicons1')).mountMobilePaneTabs;
+  });
+  await page.evaluate(() => {
+    const state = window.__compareMobileState;
+    const mountMobilePaneTabs = window.__mountCompareMobilePaneTabs;
     document.body.innerHTML = '<main id="compare-test-host" class="chat-container compare-active"><div class="compare-grid" data-cols="3"></div></main>';
     const host = document.getElementById('compare-test-host');
     host.style.cssText = 'position:fixed;inset:0;display:flex;flex-direction:column;padding-top:12px;';
