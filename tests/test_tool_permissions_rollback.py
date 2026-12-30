@@ -12,7 +12,7 @@ import sys
 from contextlib import closing
 
 from tests.helpers.live_app import HeldProvider, LiveApp
-from tests.test_tool_permissions_live import SERVER
+from tests.test_tool_permissions_live import SERVER, _wait_until
 
 ADDITIVE_TABLES = ("held_actions", "operation_permissions", "external_tool_calls")
 EXISTING_TABLES = ("sessions", "scheduled_tasks", "mcp_servers")
@@ -88,7 +88,19 @@ def test_additive_tables_survive_drop_and_restart_without_weakening_defaults(tmp
 
         with app.client() as client:
             assert any(t["id"] == task_id for t in client.get("/api/tasks").json()["tasks"])
-            reloaded = {row["name"]: row for row in client.get(f"/api/tool-permissions/{server_id}").json()["tools"]}
+            # Startup MCP reconnection runs in a background task after /api/health returns 200.
+            def ready_tools():
+                resp = client.get(f"/api/tool-permissions/{server_id}")
+                if resp.status_code != 200:
+                    return None
+                rows = {row["name"]: row for row in resp.json()["tools"]}
+                if {"read_shelf", "greet"}.issubset(rows) and all(
+                    rows[name].get("available") is True for name in ("read_shelf", "greet")
+                ):
+                    return rows
+                return None
+
+            reloaded = _wait_until(ready_tools)
             assert reloaded["read_shelf"]["state"] == "denied"
             assert "suggestion" not in reloaded["read_shelf"]
             assert reloaded["greet"]["state"] == "undecided"

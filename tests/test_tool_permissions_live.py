@@ -256,7 +256,19 @@ def test_permissions_and_approval_survive_disconnect_and_restart(tmp_path, auth_
         app.start()
 
         with _open_world_client(app, auth_enabled, account) as restarted:
-            after = {row["name"]: row for row in restarted.get(f"/api/tool-permissions/{server_id}").json()["tools"]}
+            # Startup MCP reconnection runs in a background task after /api/health returns 200.
+            def ready_tools():
+                resp = restarted.get(f"/api/tool-permissions/{server_id}")
+                if resp.status_code != 200:
+                    return None
+                rows = {row["name"]: row for row in resp.json()["tools"]}
+                if {"read_shelf", "greet"}.issubset(rows) and all(
+                    rows[name].get("available") is True for name in ("read_shelf", "greet")
+                ):
+                    return rows
+                return None
+
+            after = _wait_until(ready_tools)
             assert after["read_shelf"]["state"] == "allowed"
             assert after["greet"]["state"] == "ask"
 
