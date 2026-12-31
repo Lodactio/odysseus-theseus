@@ -570,7 +570,7 @@
       "tests/test_research_endpoint_owner_scope.py": 1,
       "tests/test_review_regressions.py": 3,
       "tests/test_sanitize_preserves_reasoning.py": 1,
-      "tests/test_security_regressions.py": 15,
+      "tests/test_security_regressions.py": 14,
       "tests/test_session_ghost_delete.py": 2,
       "tests/test_session_owner_attribution.py": 1,
       "tests/test_set_admin.py": 1,

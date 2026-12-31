@@ -10,6 +10,7 @@ backward compatible (an older server's 404 is still tolerated).
 """
 import asyncio
 import inspect
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -33,6 +34,10 @@ def _route_endpoint(router, path, method="GET"):
 @pytest.fixture
 def admitted_research_account(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setitem(sys.modules, "core.auth", auth)
+    parent = sys.modules.get("core")
+    if parent is not None:
+        monkeypatch.setattr(parent, "auth", auth, raising=False)
     manager = auth.AuthManager(str(tmp_path / "auth.json"))
     assert manager.setup("alice", "AlicePass12345!")
     monkeypatch.setattr(auth, "get_auth_manager", lambda: manager)
