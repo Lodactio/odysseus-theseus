@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -176,6 +177,44 @@ async def test_empty_round_reports_the_stage_that_failed(monkeypatch, scenario, 
         assert "failed query: provider unavailable" in report
     if scenario == "empty_search":
         assert not researcher.unavailable_sources()
+
+
+@pytest.mark.asyncio
+async def test_successful_empty_fallback_provider_is_not_a_search_outage(monkeypatch):
+    from src.search import core, providers
+
+    attempts = []
+
+    def call_provider(provider, query, count):
+        attempts.append(provider)
+        if provider == "brave":
+            providers._note_failure(provider, "fixture connection refused")
+        return []
+
+    async def call_inline(function, *args):
+        return function(*args)
+
+    monkeypatch.setattr("src.research_navigator.asyncio", SimpleNamespace(to_thread=call_inline))
+    monkeypatch.setattr("src.settings.get_setting", lambda _key, default=None: default)
+    monkeypatch.setattr(providers, "_get_search_settings", lambda: {})
+    monkeypatch.setattr(core, "_build_provider_chain", lambda _provider: ["brave", "duckduckgo"])
+    monkeypatch.setattr(core, "_call_provider", call_provider)
+    researcher = DeepResearcher(
+        llm_endpoint="http://local.test/v1", llm_model="fixture",
+        category="general", max_rounds=1, max_empty_rounds=1, max_content_chars=4000,
+    )
+
+    async def respond(messages, **_kwargs):
+        if "research strategist" in messages[0]["content"]:
+            return '{"sub_questions": ["What happened?"]}'
+        return '{"actions": [{"tool": "web_search", "query": "test query"}]}'
+
+    researcher._llm = respond
+    report = await researcher.research("Explain the fixture question")
+
+    assert attempts == ["brave", "duckduckgo"]
+    assert "No information could be gathered" in report
+    assert not researcher.unavailable_sources()
 
 
 @pytest.mark.asyncio
