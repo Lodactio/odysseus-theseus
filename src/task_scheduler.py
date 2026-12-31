@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Dict, Tuple
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from core.auth import RESERVED_USERNAMES
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
@@ -716,6 +716,33 @@ def _normalize_chat_endpoint(url: str) -> str:
         return url
 
 
+def _storage_owner_for_notification(owner: Optional[str]) -> Optional[str]:
+    """Resolve the owner stored on queued and persisted notifications.
+
+    With ``AUTH_ENABLED=false``, empty owners and the calendar router's
+    ``FALLBACK_OWNER`` both belong to the established local storage
+    principal (``DEFAULT_LOCAL_OWNER``) so reminders, tasks, history, and
+    browser polling agree. With auth enabled, named owners stay exact and
+    empty/sentinel owners never map to the local principal.
+    """
+    from src.owner_identity import (
+        DEFAULT_LOCAL_OWNER,
+        auth_disabled,
+        effective_storage_owner,
+        is_request_sentinel_owner,
+        normalize_owner,
+    )
+
+    normalized = normalize_owner(owner)
+    if normalized and is_request_sentinel_owner(normalized):
+        return None
+    if auth_disabled() and normalized:
+        from routes.calendar_routes import FALLBACK_OWNER
+        if normalized == normalize_owner(FALLBACK_OWNER):
+            return DEFAULT_LOCAL_OWNER
+    return effective_storage_owner(normalized)
+
+
 class TaskScheduler:
     def __init__(self, session_manager):
         self._session_manager = session_manager
@@ -837,6 +864,7 @@ class TaskScheduler:
         notifications and prevent cross-tenant drain. `body` is the result
         text — populated when output_target='notification' so the client can
         show a rich browser Notification, not just a toast."""
+        owner = _storage_owner_for_notification(owner)
         timestamp = _utcnow()
         notification = {
             "task_name": task_name,
@@ -845,6 +873,7 @@ class TaskScheduler:
             "owner": owner,
             "body": (body[:500] + "…") if body and len(body) > 500 else body,
             "timestamp": timestamp.isoformat() + "Z",
+            "history_recorded": False,
         }
         self._pending_notifications.append(notification)
         # Keep a durable copy because the live notifications endpoint consumes
@@ -863,6 +892,7 @@ class TaskScheduler:
                     timestamp=timestamp,
                 ))
                 db.commit()
+                notification["history_recorded"] = True
             finally:
                 db.close()
         except Exception:
