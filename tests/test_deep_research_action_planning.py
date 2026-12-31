@@ -495,7 +495,7 @@ def test_query_array_respects_round_budget_and_dispatches_unique_queries():
 
     async def planner(*_args, **_kwargs):
         return json.dumps([
-            " previous query ", " ", " Swedish geography ", "Swedish geography",
+            " previous query ", " previous  query ", " ", " Swedish  geography ", "Swedish geography",
             'Sweden "Nordic region"', "Sweden site:example.org", "Sweden demographics",
             "Beyond the round budget",
         ])
@@ -513,7 +513,7 @@ def test_query_array_respects_round_budget_and_dispatches_unique_queries():
 
     asyncio.run(run())
     assert dispatched == [
-        "Swedish geography", 'Sweden "Nordic region"',
+        "Swedish  geography", 'Sweden "Nordic region"',
         "Sweden site:example.org", "Sweden demographics",
     ]
 

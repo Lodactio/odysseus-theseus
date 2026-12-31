@@ -15,6 +15,7 @@ import urllib.parse
 from datetime import datetime
 from typing import Awaitable, Callable, Dict, List, Optional, Set
 
+from services.search.query import enhance_query
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.research_utils import strip_thinking, is_low_quality
 from src.research_navigator import ResearchAction, ResearchNavigator, ResearchPage, assess_source, parse_research_actions
@@ -987,11 +988,14 @@ class DeepResearcher:
         return queries
 
     def _unused_queries(self, suggestions: List[str]) -> List[str]:
-        queries = dict.fromkeys(suggestion.strip() for suggestion in suggestions)
-        return [
-            query for query in queries
-            if query and query not in self.queries_used and not _is_meta_search_query(query)
-        ]
+        used = {enhance_query(query)[0] for query in self.queries_used}
+        queries = {}
+        for suggestion in suggestions:
+            query = suggestion.strip()
+            normalized, _site = enhance_query(query)
+            if normalized and normalized not in used and not _is_meta_search_query(query):
+                queries.setdefault(normalized, query)
+        return list(queries.values())
 
     async def _plan_research_actions(self, question: str, report: str,
                                      round_num: int) -> List[ResearchAction]:
@@ -1064,11 +1068,11 @@ class DeepResearcher:
                     "reason": reason,
                 })
 
+        queries_used = {enhance_query(query)[0] for query in getattr(self, "queries_used", ())}
+        urls_fetched = getattr(self, "urls_fetched", set())
         for action in actions:
             tool = action.tool
             args = dict(action.args or {})
-            queries_used = getattr(self, "queries_used", set())
-            urls_fetched = getattr(self, "urls_fetched", set())
             original_tool = tool
             original_action = str(args.get("action") or "").strip().lower()
             if tool == "private_browser":
@@ -1084,13 +1088,14 @@ class DeepResearcher:
                 if not query:
                     _reject(tool, args, "empty query")
                     continue
-                if query in queries_used:
+                submitted, _site = enhance_query(query)
+                if submitted in queries_used:
                     _reject(tool, args, "duplicate query")
                     continue
                 if _is_meta_search_query(query):
                     _reject(tool, args, "meta search request")
                     continue
-                key = (tool, query.lower())
+                key = (tool, submitted)
                 args = {"query": query}
             elif tool in {"web_fetch", "browser_read"}:
                 url = str(args.get("url") or args.get("href") or args.get("link") or "").strip()
