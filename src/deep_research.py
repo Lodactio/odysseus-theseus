@@ -15,7 +15,6 @@ import urllib.parse
 from datetime import datetime
 from typing import Awaitable, Callable, Dict, List, Optional, Set
 
-from services.search.query import enhance_query
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
 from src.research_utils import strip_thinking, is_low_quality
 from src.research_navigator import ResearchAction, ResearchNavigator, ResearchPage, assess_source, parse_research_actions
@@ -987,12 +986,20 @@ class DeepResearcher:
         logger.info("Round %s queries: %s", round_num, queries)
         return queries
 
+    @staticmethod
+    def _query_dedup_key(query: str) -> str:
+        """Return a case-insensitive key aligned with provider query normalization."""
+        from services.search.query import enhance_query
+
+        submitted, _site = enhance_query(query)
+        return submitted.lower()
+
     def _unused_queries(self, suggestions: List[str]) -> List[str]:
-        used = {enhance_query(query)[0] for query in self.queries_used}
+        used = {self._query_dedup_key(query) for query in self.queries_used}
         queries = {}
         for suggestion in suggestions:
             query = suggestion.strip()
-            normalized, _site = enhance_query(query)
+            normalized = self._query_dedup_key(query)
             if normalized and normalized not in used and not _is_meta_search_query(query):
                 queries.setdefault(normalized, query)
         return list(queries.values())
@@ -1068,7 +1075,7 @@ class DeepResearcher:
                     "reason": reason,
                 })
 
-        queries_used = {enhance_query(query)[0] for query in getattr(self, "queries_used", ())}
+        queries_used = {self._query_dedup_key(query) for query in getattr(self, "queries_used", ())}
         urls_fetched = getattr(self, "urls_fetched", set())
         for action in actions:
             tool = action.tool
@@ -1088,7 +1095,7 @@ class DeepResearcher:
                 if not query:
                     _reject(tool, args, "empty query")
                     continue
-                submitted, _site = enhance_query(query)
+                submitted = self._query_dedup_key(query)
                 if submitted in queries_used:
                     _reject(tool, args, "duplicate query")
                     continue

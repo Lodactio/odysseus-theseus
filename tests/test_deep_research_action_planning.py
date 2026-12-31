@@ -495,9 +495,9 @@ def test_query_array_respects_round_budget_and_dispatches_unique_queries():
 
     async def planner(*_args, **_kwargs):
         return json.dumps([
-            " previous query ", " previous  query ", " ", " Swedish  geography ", "Swedish geography",
-            'Sweden "Nordic region"', "Sweden site:example.org", "Sweden demographics",
-            "Beyond the round budget",
+            " previous query ", " Previous  Query ", " ", " Swedish  geography ", "swedish geography",
+            'Sweden "Nordic region"', "Sweden site:example.org", "SITE:example.org Sweden",
+            "Sweden demographics", "Beyond the round budget",
         ])
 
     async def search(query):
