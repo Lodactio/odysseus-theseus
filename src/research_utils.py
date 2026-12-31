@@ -131,7 +131,7 @@ def strip_thinking(text):
 # Markers indicating extracted content is boilerplate, error text, or empty.
 # If any marker is found (case-insensitive), the content is filtered out.
 LOW_QUALITY_MARKERS = [
-    "insufficient to",
+    "insufficient to answer",
     "content is insufficient",
     "no substantive data",
     "does not contain relevant",
@@ -160,9 +160,10 @@ LOW_QUALITY_MARKERS = [
 ]
 
 _EXTRACTION_REFUSAL = re.compile(
-    r"^(?:i (?:could not|couldn't) find anything (?:on|in) (?:this|the) (?:page|source)"
-    r" (?:that )?(?:answers|address(?:es)?)|nothing (?:on|in) (?:this|the) (?:page|source)"
-    r" (?:answers|addresses))\b"
+    r"^(?:i (?:could not|couldn['’]t) find anything (?:on|in) (?:this|the) (?:page|source)"
+    r" (?:that )?(?:answers|addresses)|nothing (?:on|in) (?:this|the) (?:page|source)"
+    r" (?:answers|addresses)|(?:this|the|provided) (?:page|source|text|article)"
+    r" does not contain (?:any )?(?:information|evidence|details) (?:about|on|for))\b"
 )
 
 

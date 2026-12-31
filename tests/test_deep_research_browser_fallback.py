@@ -93,7 +93,12 @@ def _researcher_for_fetch(nav: ResearchNavigator) -> DeepResearcher:
     "No relevant information was found on this page.",
     "I could not find anything on this page that answers the question.",
     "Nothing on this page answers the research goal.",
+    "I couldn’t find anything on this page that answers the question.",
+    "This page does not contain information about the app.",
+    '{"summary":"This page does not contain information about the app."}',
     '[{"summary": "The app opens a shared catalog."}',
+    "Here is the extracted evidence: []",
+    'Here is the extracted evidence: [{"summary": "First"}, {"summary": "Second"}]',
     '[{"summary": "First claim"}, {"summary": "Second claim"}]',
     '{"summary": [], "evidence": "A textual claim"}',
 ])
@@ -128,6 +133,10 @@ def test_unusable_extraction_is_not_a_finding_after_browser_recovery(monkeypatch
     (
         "The local data store does not contain customer passwords.",
         "The local data store does not contain customer passwords.",
+    ),
+    (
+        "The battery alone is insufficient to power both motors.",
+        "The battery alone is insufficient to power both motors.",
     ),
     (
         '[{"summary": "The app opens a shared catalog.", "url": "https://model.example"}]',
