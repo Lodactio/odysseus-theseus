@@ -65,7 +65,8 @@ _EXTRACT_TEMPERATURE = 0.2
 _EXTRACT_MAX_TOKENS = 2048
 _RAW_EXTRACTION_EVIDENCE_CHARS = 3000
 _RAW_EXTRACTION_SUMMARY_CHARS = 500
-_EXTRACTION_JSON_START = re.compile(r'\[\s*(?=\[|\]|\{|")|\{\s*(?="|})')
+_EXTRACTION_JSON_START = re.compile(r"""\[\s*(?=\[|\]|\{)|\{\s*(?=["'}]|\w+\s*:)""")
+_EXTRACTION_JSON_FENCE = re.compile(r"```json\s*([\s\S]*?)(?:```|$)", re.IGNORECASE)
 _SYNTHESIS_TEMPERATURE = 0.3
 _STOP_CHECK_TEMPERATURE = 0.1
 _STOP_CHECK_MAX_TOKENS = 128
@@ -2167,10 +2168,14 @@ class DeepResearcher:
         """Normalize extractor output before attaching page provenance."""
         if not isinstance(response, str):
             return None
-        text = self._strip_code_block(response)
+        raw_text = response.strip()
+        fence = _EXTRACTION_JSON_FENCE.search(raw_text)
+        text = fence.group(1).strip() if fence else self._strip_code_block(raw_text)
         try:
             parsed = json.loads(text)
         except json.JSONDecodeError:
+            if fence:
+                return None
             structured_start = _EXTRACTION_JSON_START.search(text)
             if structured_start is None:
                 return {
@@ -2180,8 +2185,11 @@ class DeepResearcher:
                 }
             candidate = text[structured_start.start():]
             try:
-                parsed = json.loads(candidate)
+                parsed, end = json.JSONDecoder().raw_decode(candidate)
             except json.JSONDecodeError:
+                return None
+            remainder = candidate[end:].lstrip()
+            if remainder.startswith((",", "]", "}", "[", "{")) or _EXTRACTION_JSON_START.search(remainder):
                 return None
         if isinstance(parsed, list) and len(parsed) == 1:
             parsed = parsed[0]

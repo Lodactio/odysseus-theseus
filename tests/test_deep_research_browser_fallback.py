@@ -96,12 +96,16 @@ def _researcher_for_fetch(nav: ResearchNavigator) -> DeepResearcher:
     "I couldn’t find anything on this page that answers the question.",
     "I cannot answer the question from this page.",
     "I couldn't find any information about the app in the source.",
+    "I’m sorry, but I can’t answer the question from the provided source.",
     "This page does not contain information about the app.",
     '{"summary":"This page does not contain information about the app."}',
     '[{"summary": "The app opens a shared catalog."}',
     "Here is the extracted evidence: []",
     'Here is the extracted evidence: [{"summary": "First"}, {"summary": "Second"}]',
     'Here is the extracted evidence [{"summary": "First"}, {"summary": "Second"}]',
+    "{'summary': 'The catalog supports imports.'}",
+    "{summary: \"The catalog supports imports.\"}",
+    "```json\n{'summary': 'The catalog supports imports.'}\n```",
     '[{"summary": "First claim"}, {"summary": "Second claim"}]',
     '{"summary": [], "evidence": "A textual claim"}',
 ])
@@ -134,6 +138,7 @@ def test_unusable_extraction_is_not_a_finding_after_browser_recovery(monkeypatch
 @pytest.mark.parametrize(("reply", "summary"), [
     ("The app opens a shared catalog.", "The app opens a shared catalog."),
     ("The catalog carries two SKUs: [A-1] and [B-2].", "The catalog carries two SKUs: [A-1] and [B-2]."),
+    ('The catalog accepts ["A-1", "B-2"] as product IDs.', 'The catalog accepts ["A-1", "B-2"] as product IDs.'),
     (
         "The local data store does not contain customer passwords.",
         "The local data store does not contain customer passwords.",
@@ -146,6 +151,11 @@ def test_unusable_extraction_is_not_a_finding_after_browser_recovery(monkeypatch
         '[{"summary": "The app opens a shared catalog.", "url": "https://model.example"}]',
         "The app opens a shared catalog.",
     ),
+    (
+        'Extracted evidence:\n```json\n{"summary": "The app opens a shared catalog."}\n```',
+        "The app opens a shared catalog.",
+    ),
+    ('{"summary": "The app opens a shared catalog."} Extraction complete.', "The app opens a shared catalog."),
 ])
 def test_usable_extraction_keeps_retrieved_source(monkeypatch, reply, summary):
     monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: True)
