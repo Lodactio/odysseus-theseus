@@ -65,7 +65,7 @@ _EXTRACT_TEMPERATURE = 0.2
 _EXTRACT_MAX_TOKENS = 2048
 _RAW_EXTRACTION_EVIDENCE_CHARS = 3000
 _RAW_EXTRACTION_SUMMARY_CHARS = 500
-_EXTRACTION_JSON_START = re.compile(r"(?:^|:\s*|\n\s*)([\[{])")
+_EXTRACTION_JSON_START = re.compile(r'\[\s*(?=\[|\]|\{|")|\{\s*(?="|})')
 _SYNTHESIS_TEMPERATURE = 0.3
 _STOP_CHECK_TEMPERATURE = 0.1
 _STOP_CHECK_MAX_TOKENS = 128
@@ -2168,23 +2168,21 @@ class DeepResearcher:
         if not isinstance(response, str):
             return None
         text = self._strip_code_block(response)
-        structured_start = _EXTRACTION_JSON_START.search(text)
-        if structured_start:
-            candidate = text[structured_start.start(1):]
-            try:
-                parsed = json.loads(candidate)
-            except json.JSONDecodeError:
-                return None
-        else:
-            try:
-                json.loads(text)
-            except json.JSONDecodeError:
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            structured_start = _EXTRACTION_JSON_START.search(text)
+            if structured_start is None:
                 return {
                     "rational": "LLM extraction (raw)",
                     "evidence": text[:_RAW_EXTRACTION_EVIDENCE_CHARS],
                     "summary": text[:_RAW_EXTRACTION_SUMMARY_CHARS],
                 }
-            return None
+            candidate = text[structured_start.start():]
+            try:
+                parsed = json.loads(candidate)
+            except json.JSONDecodeError:
+                return None
         if isinstance(parsed, list) and len(parsed) == 1:
             parsed = parsed[0]
         if isinstance(parsed, dict):

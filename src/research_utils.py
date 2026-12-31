@@ -160,10 +160,13 @@ LOW_QUALITY_MARKERS = [
 ]
 
 _EXTRACTION_REFUSAL = re.compile(
-    r"^(?:i (?:could not|couldn['’]t) find anything (?:on|in) (?:this|the) (?:page|source)"
-    r" (?:that )?(?:answers|addresses)|nothing (?:on|in) (?:this|the) (?:page|source)"
-    r" (?:answers|addresses)|(?:this|the|provided) (?:page|source|text|article)"
-    r" does not contain (?:any )?(?:information|evidence|details) (?:about|on|for))\b"
+    r"^(?:"
+    r"i (?:cannot|can['’]t|could not|couldn['’]t) (?:answer (?:this|the) question|"
+    r"find (?:any (?:relevant )?(?:information|evidence|details)|anything (?:on|in) (?:this|the) (?:page|source)))"
+    r"|nothing (?:on|in) (?:this|the) (?:page|source) (?:answers|addresses)"
+    r"|(?:this|the|provided) (?:page|source|text|article)"
+    r" does not contain (?:any )?(?:information|evidence|details) (?:about|on|for)"
+    r")\b"
 )
 
 
