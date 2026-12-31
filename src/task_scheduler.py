@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Dict, Tuple
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
 
 from core.auth import RESERVED_USERNAMES
 from src.llm_timeouts import background_llm_timeout, quick_llm_timeout
