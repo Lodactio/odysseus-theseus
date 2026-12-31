@@ -873,6 +873,7 @@ class TaskScheduler:
             "owner": owner,
             "body": (body[:500] + "…") if body and len(body) > 500 else body,
             "timestamp": timestamp.isoformat() + "Z",
+            "history_recorded": False,
         }
         self._pending_notifications.append(notification)
         # Keep a durable copy because the live notifications endpoint consumes
@@ -891,6 +892,7 @@ class TaskScheduler:
                     timestamp=timestamp,
                 ))
                 db.commit()
+                notification["history_recorded"] = True
             finally:
                 db.close()
         except Exception:

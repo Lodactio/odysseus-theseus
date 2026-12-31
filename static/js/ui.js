@@ -438,14 +438,16 @@ function _wireToastSwipe(el) {
 }
 
 /**
- * Show success toast message
+ * Show a success toast and write it to history unless logHistory is false.
  */
 export function showToast(msg, durationOrOpts) {
-  fetch('/api/tasks/notification-logs', {
-    method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ body: String(msg || ''), status: 'success' }),
-  }).catch(() => {});
+  if (durationOrOpts?.logHistory !== false) {
+    fetch('/api/tasks/notification-logs', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body: String(msg || ''), status: 'success' }),
+    }).catch(() => {});
+  }
   if (!toastEl) {
     toastEl = document.getElementById('toast');
   }

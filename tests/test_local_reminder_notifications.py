@@ -174,6 +174,7 @@ async def test_auth_disabled_calendar_and_mail_reminders_reach_browser_and_histo
         "Calendar reminder: Board Sync",
         "Reply: Quarterly Report",
     ]
+    assert all(n["history_recorded"] is True for n in first_poll["notifications"])
     assert await env.get_notifications(_req()) == {"notifications": []}
 
     # History endpoint stays intact and shows both rows exactly once.
@@ -182,6 +183,23 @@ async def test_auth_disabled_calendar_and_mail_reminders_reach_browser_and_histo
         "Calendar reminder: Board Sync",
         "Reply: Quarterly Report",
     ]
+
+
+@pytest.mark.asyncio
+async def test_history_write_failure_still_delivers_live_notification(env, monkeypatch):
+    monkeypatch.setenv("AUTH_ENABLED", "false")
+
+    def unavailable_session():
+        raise RuntimeError("Notification history storage unavailable")
+
+    monkeypatch.setattr(cdb, "SessionLocal", unavailable_session)
+    env.scheduler.add_notification("Reply: Follow up", "success", body="A test reminder")
+
+    live = (await env.get_notifications(_req()))["notifications"]
+    assert len(live) == 1
+    assert live[0]["body"] == "A test reminder"
+    assert live[0]["history_recorded"] is False
+    assert await env.get_logs(_req(), limit=20) == {"notifications": []}
 
 
 @pytest.mark.asyncio
