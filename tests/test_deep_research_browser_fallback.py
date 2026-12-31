@@ -1,6 +1,8 @@
 import asyncio
 import json
 
+import pytest
+
 from src.deep_research import DeepResearcher
 from src.research_navigator import ResearchNavigator, ResearchPage
 
@@ -81,6 +83,114 @@ def _researcher_for_fetch(nav: ResearchNavigator) -> DeepResearcher:
     researcher.analyzed_urls = [{"url": "https://example.com/app", "title": "Example App"}]
     researcher._progress = None
     return researcher
+
+
+@pytest.mark.parametrize("reply", [
+    "",
+    "  \n ",
+    '{"summary": "", "evidence": "  "}',
+    "No relevant information was found on this page.",
+    '[{"summary": "First claim"}, {"summary": "Second claim"}]',
+    '{"summary": [], "evidence": "A textual claim"}',
+])
+def test_unusable_extraction_is_not_a_finding_after_browser_recovery(monkeypatch, reply):
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: True)
+    navigator = _WeakFetchNavigator()
+    researcher = _researcher_for_fetch(navigator)
+    calls = []
+
+    async def extract(messages, **_kwargs):
+        calls.append(messages[1]["content"])
+        return reply
+
+    researcher._llm = extract
+    finding = asyncio.run(researcher._fetch_and_extract(
+        "https://example.com/app", "What does the app do?", "Example App",
+    ))
+
+    assert navigator.browser_called
+    assert len(calls) == 2
+    assert finding is None
+    assert researcher.analyzed_urls[0]["outcome"] == "low_quality"
+    rejected_reads = [
+        entry["tool"] for entry in researcher.navigation_trace
+        if entry["status"] == "low_quality"
+    ]
+    assert rejected_reads == ["web_fetch", "browser_read"]
+
+
+@pytest.mark.parametrize("reply", [
+    "The app opens a shared catalog.",
+    '[{"summary": "The app opens a shared catalog.", "url": "https://model.example"}]',
+])
+def test_usable_extraction_keeps_retrieved_source(monkeypatch, reply):
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: True)
+    navigator = _WeakFetchNavigator()
+    researcher = _researcher_for_fetch(navigator)
+
+    async def extract(*_args, **_kwargs):
+        return reply
+
+    researcher._llm = extract
+    finding = asyncio.run(researcher._fetch_and_extract(
+        "https://example.com/app", "What does the app do?", "Example App",
+    ))
+
+    assert finding["url"] == "https://example.com/app"
+    assert finding["summary"] == "The app opens a shared catalog."
+    assert finding["retrieval"] == "fetch"
+    assert not navigator.browser_called
+
+
+@pytest.mark.parametrize("punctuation", ["-", "—"])
+def test_topic_filter_rejects_unrelated_page_with_either_dash(monkeypatch, punctuation):
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: False)
+    navigator = _WeakFetchNavigator()
+    researcher = _researcher_for_fetch(navigator)
+    researcher.simple_research_mode = True
+
+    async def fetch(url, **_kwargs):
+        return ResearchPage(
+            url=url, title="Boston weather", content=f"Boston {punctuation} cloudy today.",
+            success=True, retrieval="fetch",
+        )
+
+    async def extract(*_args, **_kwargs):
+        pytest.fail("An unrelated weather page reached the extraction model")
+
+    navigator.fetch = fetch
+    researcher._llm = extract
+    finding = asyncio.run(researcher._fetch_and_extract(
+        "https://example.com/app", "How long do Boston Terriers live?", "Boston weather",
+    ))
+
+    assert finding is None
+    assert researcher.analyzed_urls[0]["outcome"] == "topic_mismatch"
+
+
+@pytest.mark.parametrize("question, content", [
+    ("How long do Boston Terriers live?", "Boston Terriers — this breed can live for years."),
+    ("犬の寿命は？", "犬の寿命には品種による違いがあります。"),
+])
+def test_topic_filter_leaves_usable_pages_to_the_extractor(monkeypatch, question, content):
+    monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: False)
+    navigator = _WeakFetchNavigator()
+    researcher = _researcher_for_fetch(navigator)
+    researcher.simple_research_mode = True
+
+    async def fetch(url, **_kwargs):
+        return ResearchPage(url=url, content=content, success=True, retrieval="fetch")
+
+    async def extract(*_args, **_kwargs):
+        return json.dumps({"summary": content})
+
+    navigator.fetch = fetch
+    researcher._llm = extract
+    finding = asyncio.run(researcher._fetch_and_extract(
+        "https://example.com/app", question, "Example App",
+    ))
+
+    assert finding["summary"] == content
 
 
 def test_fetch_and_extract_uses_private_browser_when_fetch_has_no_text(monkeypatch):
