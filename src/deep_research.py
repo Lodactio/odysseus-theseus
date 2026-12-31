@@ -1369,9 +1369,9 @@ class DeepResearcher:
                 continue
             if not result:
                 continue
-            for r in result:
-                if isinstance(r, dict):
-                    raw_search_hits.append(r)
+            for hit in result:
+                if isinstance(hit, dict) and str(hit.get("url") or "").strip() not in queued_urls:
+                    raw_search_hits.append(hit)
 
         search_limit = self.max_urls_per_round * max(1, len(queries))
         for r in self._prioritize_search_results(
@@ -2121,7 +2121,11 @@ class DeepResearcher:
                 pass
 
     def _time_exceeded(self) -> bool:
-        return (time.time() - self._start_time) > self.max_time
+        now = time.time()
+        hard_deadline = getattr(self, "hard_deadline", None)
+        return now - self._start_time >= self.max_time or (
+            hard_deadline is not None and now >= hard_deadline
+        )
 
     # _strip_think_tags removed — use research_utils.strip_thinking()
 

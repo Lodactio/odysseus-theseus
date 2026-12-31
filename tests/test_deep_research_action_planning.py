@@ -340,6 +340,32 @@ def test_direct_reads_do_not_consume_search_fetch_budget(monkeypatch):
     assert researcher.analyzed_urls[1]["requested_by"] == "web_search"
 
 
+def test_direct_link_duplicate_does_not_consume_search_slot(monkeypatch):
+    monkeypatch.setattr("src.settings.get_setting", lambda _key, default=None: default)
+    navigator = _ActionNavigator()
+    researcher = _researcher(navigator)
+    researcher.max_urls_per_round = 1
+    direct = "https://official.gov/direct"
+    alternate = "https://docs.example.com/alternate"
+
+    async def search(_query, *, count):
+        return [{"url": direct, "title": "Official manual"}, {"url": alternate, "title": "Alternate manual"}]
+
+    async def extract(url, _question, title):
+        if url == alternate:
+            return {"url": url, "title": title, "summary": "Alternate evidence"}
+
+    navigator.search = search
+    researcher._fetch_and_extract = extract
+    findings = asyncio.run(researcher._execute_research_actions(
+        [ResearchAction("web_fetch", {"url": direct}), ResearchAction("web_search", {"query": "manual"})],
+        "Find the manual",
+    ))
+
+    assert [finding["url"] for finding in findings] == [alternate]
+    assert [page["url"] for page in researcher.analyzed_urls] == [direct, alternate]
+
+
 def test_explicit_url_extraction_dedupes_and_strips_sentence_punctuation():
     researcher = _researcher(_ActionNavigator())
 
