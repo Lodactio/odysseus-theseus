@@ -131,15 +131,15 @@ def strip_thinking(text):
 # Markers indicating extracted content is boilerplate, error text, or empty.
 # If any marker is found (case-insensitive), the content is filtered out.
 LOW_QUALITY_MARKERS = [
-    "insufficient to",
+    "insufficient to answer",
     "content is insufficient",
     "no substantive data",
-    "does not contain",
+    "does not contain relevant",
     "not relevant to",
     "no relevant information",
     "unable to extract",
     "completely unrelated",
-    "boilerplate",
+    "only boilerplate",
     "footer text",
     # Phrases (not bare "cookie"/"copyright") so we still catch boilerplate
     # like consent banners and footers without discarding legitimate findings
@@ -159,15 +159,28 @@ LOW_QUALITY_MARKERS = [
     "generic request",
 ]
 
+_EXTRACTION_REFUSAL = re.compile(
+    r"^(?:(?:(?:i am|i['’]m) )?sorry[\s,–—-]+(?:but\s+)?)?(?:"
+    r"i (?:cannot|can['’]t|could not|couldn['’]t) (?:answer (?:this|the) question|"
+    r"find (?:any (?:relevant )?(?:information|evidence|details)|anything (?:on|in) (?:this|the) (?:page|source)))"
+    r"|nothing (?:on|in) (?:this|the) (?:page|source) (?:answers|addresses)"
+    r"|i (?:do not|don['’]t) have (?:enough|sufficient) (?:information|evidence) to answer"
+    r"|(?:(?:this|the)(?: provided)?|provided) (?:page|source|text|article)"
+    r" does not contain (?:any )?(?:information|evidence|details) (?:about|on|for)"
+    r")\b"
+)
+
 
 def is_low_quality(summary: str) -> bool:
     """Check if a finding summary indicates useless or irrelevant content."""
     try:
         if not isinstance(summary, str) or not summary:
             return True
-        low = summary.lower()
-        if low.strip() in {"(no content)", "no content", "(no relevant content)"}:
+        low = summary.lower().strip()
+        if not low or low in {"(no content)", "no content", "(no relevant content)", "n/a"}:
             return True
-        return any(marker in low for marker in LOW_QUALITY_MARKERS)
+        return bool(_EXTRACTION_REFUSAL.match(low.lstrip("*_` "))) or any(
+            marker in low for marker in LOW_QUALITY_MARKERS
+        )
     except Exception:
         return False  # fail open

@@ -63,6 +63,11 @@ _ACTION_PLAN_TEMPERATURE = 0.25
 _ACTION_PLAN_MAX_TOKENS = 1536
 _EXTRACT_TEMPERATURE = 0.2
 _EXTRACT_MAX_TOKENS = 2048
+_RAW_EXTRACTION_EVIDENCE_CHARS = 3000
+_RAW_EXTRACTION_SUMMARY_CHARS = 500
+_EXTRACTION_FIELDS = ("rational", "summary", "evidence")
+_EXTRACTION_JSON_START = re.compile(r"""\[\s*(?=\[|\]|\{)|\{\s*(?=["'“”}]|\w+\s*:)""")
+_EXTRACTION_JSON_FENCE = re.compile(r"```json\s*([\s\S]*?)(?:```|$)", re.IGNORECASE)
 _SYNTHESIS_TEMPERATURE = 0.3
 _STOP_CHECK_TEMPERATURE = 0.1
 _STOP_CHECK_MAX_TOKENS = 128
@@ -1214,7 +1219,8 @@ class DeepResearcher:
         """Require enough topical overlap to let a page reach the model."""
         # This English lexical heuristic cannot decide cross-language
         # relevance or segment unspaced scripts. Defer those to extraction.
-        if not str(question or "").isascii() or not str(text or "").isascii():
+        if any(letter.isalpha() and not letter.isascii()
+               for part in (question, text) for letter in part or ""):
             return True
         terms = cls._topic_terms(question)
         if not terms:
@@ -1582,72 +1588,20 @@ class DeepResearcher:
                 )
                 return None
 
-            parsed = self._parse_json_object(response)
-            if parsed:
-                parsed["url"] = url
-                parsed["title"] = title or page.title
-                parsed["og_image"] = page.og_image
-                parsed["retrieval"] = page.retrieval
-                assessment = assess_source(
-                    url,
-                    title=parsed["title"],
-                    retrieval=page.retrieval,
-                    summary=str(parsed.get("summary") or parsed.get("evidence") or ""),
-                )
-                parsed["source_kind"] = assessment.kind
-                parsed["source_score"] = assessment.score
-                parsed["source_reason"] = assessment.reason
-                if page.retrieval == "browser":
-                    self._mark_analyzed_url(url, retrieval="browser")
-                self._mark_analyzed_url(
-                    url,
-                    outcome="ok",
-                    source_kind=assessment.kind,
-                    source_score=assessment.score,
-                    source_reason=assessment.reason,
-                )
-                # Skip findings where the LLM says the page is useless
-                if is_low_quality(parsed.get("summary", "")):
-                    logger.info(f"Skipping low-quality extraction from {url}")
-                    self._mark_analyzed_url(url, outcome="low_quality")
-                    self._record_navigation(
-                        "browser_read" if page.retrieval == "browser" else requested_tool,
-                        url=url,
-                        title=parsed["title"],
-                        status="low_quality",
-                        retrieval=page.retrieval,
-                        source_kind=assessment.kind,
-                        source_score=assessment.score,
-                    )
-                    if page.retrieval != "browser" and not tried_browser_after_weak_extract:
-                        tried_browser_after_weak_extract = True
-                        browser_page = await self._browser_fallback(url, title, page)
-                        if browser_page and browser_page.success and browser_page.content:
-                            page = browser_page
-                            continue
-                    return None
-                self._record_navigation(
-                    "browser_read" if page.retrieval == "browser" else requested_tool,
-                    url=url,
-                    title=parsed["title"],
-                    status="ok",
-                    retrieval=page.retrieval,
-                    source_kind=assessment.kind,
-                    source_score=assessment.score,
-                )
-                return parsed
-            # If JSON parsing fails, treat entire response as evidence
+            parsed = self._parse_extraction(response) or {}
+            excerpt = parsed.get("summary") or parsed.get("evidence", "")
+            outcome = "low_quality" if is_low_quality(excerpt) else "ok"
             assessment = assess_source(
                 url,
                 title=title or page.title,
                 retrieval=page.retrieval,
-                summary=response,
+                summary=excerpt,
             )
             self._record_navigation(
                 "browser_read" if page.retrieval == "browser" else requested_tool,
                 url=url,
                 title=title or page.title,
-                status="ok",
+                status=outcome,
                 retrieval=page.retrieval,
                 source_kind=assessment.kind,
                 source_score=assessment.score,
@@ -1655,12 +1609,22 @@ class DeepResearcher:
             self._mark_analyzed_url(
                 url,
                 retrieval="browser" if page.retrieval == "browser" else "",
-                outcome="ok",
+                outcome=outcome,
                 source_kind=assessment.kind,
                 source_score=assessment.score,
                 source_reason=assessment.reason,
             )
+            if outcome == "low_quality":
+                logger.info("Skipping unusable extraction from %s", url)
+                if page.retrieval != "browser" and not tried_browser_after_weak_extract:
+                    tried_browser_after_weak_extract = True
+                    browser_page = await self._browser_fallback(url, title, page)
+                    if browser_page and browser_page.success and browser_page.content:
+                        page = browser_page
+                        continue
+                return None
             return {
+                **parsed,
                 "url": url,
                 "title": title or page.title,
                 "og_image": page.og_image,
@@ -1668,9 +1632,6 @@ class DeepResearcher:
                 "source_kind": assessment.kind,
                 "source_score": assessment.score,
                 "source_reason": assessment.reason,
-                "rational": "LLM extraction (raw)",
-                "evidence": response[:3000],
-                "summary": response[:500],
             }
 
     async def _browser_fallback(self, url: str, title: str, page) -> Optional[object]:
@@ -2203,6 +2164,57 @@ class DeepResearcher:
                 pass
 
         return None
+
+    def _parse_extraction(self, response: str) -> Optional[Dict[str, str]]:
+        """Normalize extractor output before attaching page provenance."""
+        if not isinstance(response, str):
+            return None
+        raw_text = response.strip()
+        fences = list(_EXTRACTION_JSON_FENCE.finditer(raw_text))
+        if len(fences) > 1:
+            return None
+        fence = fences[0] if fences else None
+        if fence and any(_EXTRACTION_JSON_START.search(part)
+                         for part in (raw_text[:fence.start()], raw_text[fence.end():])):
+            return None
+        text = fence.group(1).strip() if fence else self._strip_code_block(raw_text)
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            if fence:
+                return None
+            structured_start = _EXTRACTION_JSON_START.search(text)
+            if structured_start is None:
+                return self._raw_extraction(text)
+            candidate = text[structured_start.start():]
+            try:
+                parsed, end = json.JSONDecoder().raw_decode(candidate)
+            except json.JSONDecodeError:
+                return None
+            remainder = candidate[end:].lstrip()
+            if remainder.startswith((",", "]", "}", "[", "{")) or _EXTRACTION_JSON_START.search(remainder):
+                return None
+            if structured_start.start() and remainder and isinstance(parsed, list) and parsed and all(
+                isinstance(item, dict) and not any(field in item for field in _EXTRACTION_FIELDS)
+                for item in parsed
+            ):
+                return self._raw_extraction(text)
+        if isinstance(parsed, list) and len(parsed) == 1:
+            parsed = parsed[0]
+        if isinstance(parsed, dict):
+            fields = {name: parsed.get(name, "") for name in _EXTRACTION_FIELDS}
+            if all(isinstance(value, str) for value in fields.values()):
+                return {name: value.strip() for name, value in fields.items()}
+            return None
+        return None
+
+    @staticmethod
+    def _raw_extraction(text: str) -> Dict[str, str]:
+        return {
+            "rational": "LLM extraction (raw)",
+            "evidence": text[:_RAW_EXTRACTION_EVIDENCE_CHARS],
+            "summary": text[:_RAW_EXTRACTION_SUMMARY_CHARS],
+        }
 
     def _format_findings(self, findings: List[Dict]) -> str:
         """Format findings list into readable text for synthesis prompt."""
