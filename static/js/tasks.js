@@ -3671,7 +3671,12 @@ async function _pollTaskNotifications() {
             fired = true;
           }
         } catch (_) {}
-        if (!fired && uiModule) uiModule.showToast(title + ': ' + n.body.slice(0, 140), { duration: 7000 });
+        if (!fired && uiModule) {
+          uiModule.showToast(title + ': ' + n.body.slice(0, 140), {
+            duration: 7000,
+            logHistory: n.history_recorded !== true,
+          });
+        }
         continue;
       }
       const msg = `Task ${ok ? 'finished' : 'failed'}: ${n.task_name}`;
