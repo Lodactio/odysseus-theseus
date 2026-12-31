@@ -174,7 +174,21 @@ class TestConcurrentReaders:
             text=True,
             timeout=120,
         )
-        assert result.returncode == 0, result.stdout + result.stderr
+        if result.returncode != 0:
+            pytest.fail(
+                f"Token cache churn child exited with code {result.returncode}\n"
+                f"{result.stdout}{result.stderr}",
+                pytrace=False,
+            )
+
+
+def _abort_churn_child(message):
+    # An unconfirmed worker can still enter Python during fixture teardown.
+    # The parent reaps this process and all of its threads on exit.
+    try:
+        print(message, file=sys.stderr, flush=True)
+    finally:
+        os._exit(1)
 
 
 def _exercise_token_churn(app_mod):
@@ -201,7 +215,8 @@ def _exercise_token_churn(app_mod):
 
             # The writer never holds the condition across a refresh, and
             # the reader does not hold it while dereferencing the cache.
-            assert len(app_mod._token_cache) > 0, "Reader saw an empty token cache"
+            if not app_mod._token_cache:
+                raise AssertionError("Reader saw an empty token cache")
 
             with changed:
                 if round_to_sample > sampled_rounds[index]:
@@ -259,12 +274,17 @@ def _exercise_token_churn(app_mod):
         name="Token cache writer", target=run_worker, args=("Token cache writer", writer),
     ))
 
+    started = []
+    startup_pending = None
     try:
         for worker in workers:
+            startup_pending = worker
             try:
                 worker.start()
-            except Exception as error:
-                raise AssertionError(f"Could not start {worker.name}") from error
+            except BaseException as error:
+                raise AssertionError(f"Could not start {worker.name}: {error}") from error
+            started.append(worker)
+            startup_pending = None
 
         with changed:
             while not failures and completed_rounds < total_rounds:
@@ -284,26 +304,36 @@ def _exercise_token_churn(app_mod):
                     raise AssertionError(
                         f"Token cache writer stalled after {completed_rounds}/{total_rounds} rounds"
                     )
-            if failures:
-                name, error = failures[0]
-                raise AssertionError(f"{name} failed: {error}") from error
     finally:
-        stop.set()
-        with changed:
-            changed.notify_all()
-        deadline = time.monotonic() + cleanup_timeout
-        for worker in workers:
-            if worker.ident is not None:
+        try:
+            stop.set()
+            with changed:
+                changed.notify_all()
+            deadline = time.monotonic() + cleanup_timeout
+            for worker in started:
                 worker.join(timeout=max(0, deadline - time.monotonic()))
-        alive = [worker.name for worker in workers if worker.is_alive()]
-        if alive:
-            # This function runs only inside the test child. Exit it before
-            # fixture teardown can race any worker which ignored cancellation.
-            print(f"{sys.exception()}; workers failed to stop: {', '.join(alive)}",
-                  file=sys.stderr, flush=True)
-            os._exit(1)
+            alive = [worker.name for worker in started if worker.is_alive()]
+        except BaseException as error:
+            _abort_churn_child(f"Token cache worker cleanup failed: {error!r}")
 
-    assert set(app_mod._token_cache) == {"ody_keep"}
+        if startup_pending is not None:
+            # start() can raise after launching the native thread but before
+            # join() is safe. ident/is_alive cannot establish quiescence here.
+            known_alive = ", ".join(alive) or "none"
+            _abort_churn_child(
+                f"{sys.exception()}; startup unconfirmed for {startup_pending.name}; "
+                f"confirmed workers still running after cleanup: {known_alive}"
+            )
+        if alive:
+            _abort_churn_child(f"{sys.exception()}; workers failed to stop: {', '.join(alive)}")
+
+    # A reader can report a failure after the final refresh, while join waits
+    # for it to finish. Only a quiescent set of workers can produce a verdict.
+    if failures:
+        name, error = failures[0]
+        raise AssertionError(f"{name} failed: {error}") from error
+    if set(app_mod._token_cache) != {"ody_keep"}:
+        raise AssertionError("Expected only the retained token after churn")
 
 
 def _run_churn_child(tmp_path):
