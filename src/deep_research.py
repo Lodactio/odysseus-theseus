@@ -65,7 +65,8 @@ _EXTRACT_TEMPERATURE = 0.2
 _EXTRACT_MAX_TOKENS = 2048
 _RAW_EXTRACTION_EVIDENCE_CHARS = 3000
 _RAW_EXTRACTION_SUMMARY_CHARS = 500
-_EXTRACTION_JSON_START = re.compile(r"""\[\s*(?=\[|\]|\{)|\{\s*(?=["'}]|\w+\s*:)""")
+_EXTRACTION_FIELDS = ("rational", "summary", "evidence")
+_EXTRACTION_JSON_START = re.compile(r"""\[\s*(?=\[|\]|\{)|\{\s*(?=["'“”}]|\w+\s*:)""")
 _EXTRACTION_JSON_FENCE = re.compile(r"```json\s*([\s\S]*?)(?:```|$)", re.IGNORECASE)
 _SYNTHESIS_TEMPERATURE = 0.3
 _STOP_CHECK_TEMPERATURE = 0.1
@@ -2169,7 +2170,13 @@ class DeepResearcher:
         if not isinstance(response, str):
             return None
         raw_text = response.strip()
-        fence = _EXTRACTION_JSON_FENCE.search(raw_text)
+        fences = list(_EXTRACTION_JSON_FENCE.finditer(raw_text))
+        if len(fences) > 1:
+            return None
+        fence = fences[0] if fences else None
+        if fence and any(_EXTRACTION_JSON_START.search(part)
+                         for part in (raw_text[:fence.start()], raw_text[fence.end():])):
+            return None
         text = fence.group(1).strip() if fence else self._strip_code_block(raw_text)
         try:
             parsed = json.loads(text)
@@ -2178,11 +2185,7 @@ class DeepResearcher:
                 return None
             structured_start = _EXTRACTION_JSON_START.search(text)
             if structured_start is None:
-                return {
-                    "rational": "LLM extraction (raw)",
-                    "evidence": text[:_RAW_EXTRACTION_EVIDENCE_CHARS],
-                    "summary": text[:_RAW_EXTRACTION_SUMMARY_CHARS],
-                }
+                return self._raw_extraction(text)
             candidate = text[structured_start.start():]
             try:
                 parsed, end = json.JSONDecoder().raw_decode(candidate)
@@ -2191,14 +2194,27 @@ class DeepResearcher:
             remainder = candidate[end:].lstrip()
             if remainder.startswith((",", "]", "}", "[", "{")) or _EXTRACTION_JSON_START.search(remainder):
                 return None
+            if structured_start.start() and remainder and isinstance(parsed, list) and parsed and all(
+                isinstance(item, dict) and not any(field in item for field in _EXTRACTION_FIELDS)
+                for item in parsed
+            ):
+                return self._raw_extraction(text)
         if isinstance(parsed, list) and len(parsed) == 1:
             parsed = parsed[0]
         if isinstance(parsed, dict):
-            fields = {name: parsed.get(name, "") for name in ("rational", "summary", "evidence")}
+            fields = {name: parsed.get(name, "") for name in _EXTRACTION_FIELDS}
             if all(isinstance(value, str) for value in fields.values()):
                 return {name: value.strip() for name, value in fields.items()}
             return None
         return None
+
+    @staticmethod
+    def _raw_extraction(text: str) -> Dict[str, str]:
+        return {
+            "rational": "LLM extraction (raw)",
+            "evidence": text[:_RAW_EXTRACTION_EVIDENCE_CHARS],
+            "summary": text[:_RAW_EXTRACTION_SUMMARY_CHARS],
+        }
 
     def _format_findings(self, findings: List[Dict]) -> str:
         """Format findings list into readable text for synthesis prompt."""

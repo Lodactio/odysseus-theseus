@@ -139,7 +139,7 @@ LOW_QUALITY_MARKERS = [
     "no relevant information",
     "unable to extract",
     "completely unrelated",
-    "boilerplate",
+    "only boilerplate",
     "footer text",
     # Phrases (not bare "cookie"/"copyright") so we still catch boilerplate
     # like consent banners and footers without discarding legitimate findings
@@ -160,10 +160,11 @@ LOW_QUALITY_MARKERS = [
 ]
 
 _EXTRACTION_REFUSAL = re.compile(
-    r"^(?:(?:(?:i am|i['’]m) )?sorry,?\s+(?:but\s+)?)?(?:"
+    r"^(?:(?:(?:i am|i['’]m) )?sorry[\s,–—-]+(?:but\s+)?)?(?:"
     r"i (?:cannot|can['’]t|could not|couldn['’]t) (?:answer (?:this|the) question|"
     r"find (?:any (?:relevant )?(?:information|evidence|details)|anything (?:on|in) (?:this|the) (?:page|source)))"
     r"|nothing (?:on|in) (?:this|the) (?:page|source) (?:answers|addresses)"
+    r"|i (?:do not|don['’]t) have (?:enough|sufficient) (?:information|evidence) to answer"
     r"|(?:this|the|provided) (?:page|source|text|article)"
     r" does not contain (?:any )?(?:information|evidence|details) (?:about|on|for)"
     r")\b"
@@ -176,9 +177,9 @@ def is_low_quality(summary: str) -> bool:
         if not isinstance(summary, str) or not summary:
             return True
         low = summary.lower().strip()
-        if not low or low in {"(no content)", "no content", "(no relevant content)"}:
+        if not low or low in {"(no content)", "no content", "(no relevant content)", "n/a"}:
             return True
-        return bool(_EXTRACTION_REFUSAL.match(low)) or any(
+        return bool(_EXTRACTION_REFUSAL.match(low.lstrip("*_` "))) or any(
             marker in low for marker in LOW_QUALITY_MARKERS
         )
     except Exception:

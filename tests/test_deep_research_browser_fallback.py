@@ -97,6 +97,10 @@ def _researcher_for_fetch(nav: ResearchNavigator) -> DeepResearcher:
     "I cannot answer the question from this page.",
     "I couldn't find any information about the app in the source.",
     "I’m sorry, but I can’t answer the question from the provided source.",
+    "I don't have enough information to answer this question.",
+    "Sorry — I cannot answer the question from this source.",
+    "**I cannot answer the question from this source.**",
+    "N/A",
     "This page does not contain information about the app.",
     '{"summary":"This page does not contain information about the app."}',
     '[{"summary": "The app opens a shared catalog."}',
@@ -105,7 +109,10 @@ def _researcher_for_fetch(nav: ResearchNavigator) -> DeepResearcher:
     'Here is the extracted evidence [{"summary": "First"}, {"summary": "Second"}]',
     "{'summary': 'The catalog supports imports.'}",
     "{summary: \"The catalog supports imports.\"}",
+    "{“summary”: “The catalog stores product records.”}",
     "```json\n{'summary': 'The catalog supports imports.'}\n```",
+    '```json\n{"summary": "First"}\n```\n```json\n{"summary": "Second"}\n```',
+    '{"summary": "First"}\n```json\n{"summary": "Second"}\n```',
     '[{"summary": "First claim"}, {"summary": "Second claim"}]',
     '{"summary": [], "evidence": "A textual claim"}',
 ])
@@ -137,6 +144,11 @@ def test_unusable_extraction_is_not_a_finding_after_browser_recovery(monkeypatch
 
 @pytest.mark.parametrize(("reply", "summary"), [
     ("The app opens a shared catalog.", "The app opens a shared catalog."),
+    ("The compiler generates boilerplate for each endpoint.", "The compiler generates boilerplate for each endpoint."),
+    (
+        'The catalog accepts [{"sku":"A-1"},{"sku":"B-2"}] as the import format.',
+        'The catalog accepts [{"sku":"A-1"},{"sku":"B-2"}] as the import format.',
+    ),
     ("The catalog carries two SKUs: [A-1] and [B-2].", "The catalog carries two SKUs: [A-1] and [B-2]."),
     ('The catalog accepts ["A-1", "B-2"] as product IDs.', 'The catalog accepts ["A-1", "B-2"] as product IDs.'),
     (
