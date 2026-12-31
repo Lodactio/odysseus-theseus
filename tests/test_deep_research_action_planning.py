@@ -2,6 +2,8 @@ import asyncio
 import json
 import time
 
+import pytest
+
 from src.deep_research import DeepResearcher
 from src.research_navigator import ResearchAction, ResearchNavigator, ResearchPage
 
@@ -438,6 +440,56 @@ def test_generate_queries_rejects_meta_only_queries():
     ))
 
     assert queries == ["Gustav III Swedish king dancing"]
+
+
+@pytest.mark.parametrize("reply", [
+    '["", "   ", null, false]',
+    TimeoutError("planner deadline"),
+    RuntimeError("model unavailable"),
+])
+def test_generate_queries_recovers_from_unusable_reply(reply):
+    researcher = _researcher(_ActionNavigator())
+
+    async def planner(*_args, **_kwargs):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    researcher._llm = planner
+
+    assert asyncio.run(researcher._generate_queries("Where is Sweden?", "", 1)) == [
+        "Sweden", "Sweden fact check", "Sweden reliable sources",
+    ]
+
+
+def test_query_array_respects_round_budget_and_dispatches_unique_queries():
+    researcher = _researcher(_ActionNavigator())
+    researcher.queries_used.add("previous query")
+    dispatched = []
+
+    async def planner(*_args, **_kwargs):
+        return json.dumps([
+            " previous query ", " ", " Swedish geography ", "Swedish geography",
+            'Sweden "Nordic region"', "Sweden site:example.org", "Sweden demographics",
+            "Beyond the round budget",
+        ])
+
+    async def search(query):
+        dispatched.append(query)
+        return []
+
+    researcher._llm = planner
+    researcher._search = search
+
+    async def run():
+        queries = await researcher._generate_queries("Where is Sweden?", "", 1)
+        await researcher._search_and_extract(queries, "Where is Sweden?")
+
+    asyncio.run(run())
+    assert dispatched == [
+        "Swedish geography", 'Sweden "Nordic region"',
+        "Sweden site:example.org", "Sweden demographics",
+    ]
 
 
 def test_search_result_prioritization_drops_generic_hits_when_topic_hits_exist():

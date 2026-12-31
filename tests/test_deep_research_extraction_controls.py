@@ -13,6 +13,7 @@ class _ControlledResearcher(DeepResearcher):
         super().__init__(
             llm_endpoint="http://local.test/v1/chat/completions",
             llm_model="local-model",
+            max_content_chars=4000,
             *args,
             **kwargs,
         )
@@ -63,12 +64,42 @@ async def test_search_and_extract_tracks_all_urls_selected_for_analysis():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stop_reason", ["deadline", "cancelled"])
+async def test_queued_extractions_are_skipped_after_research_stops(stop_reason):
+    researcher = _ControlledResearcher(extraction_concurrency=1, max_urls_per_round=3)
+    clock = [0]
+    started = []
+    researcher._time_exceeded = lambda: clock[0] >= 1
+
+    async def extract(url, _question, title):
+        started.append(url)
+        await asyncio.sleep(0)
+        if stop_reason == "deadline":
+            clock[0] = 1
+        else:
+            researcher.cancel()
+        return {"url": url, "title": title, "summary": "Completed evidence"}
+
+    researcher._fetch_and_extract = extract
+    findings = await researcher._search_and_extract(["topic"], "question")
+
+    assert started == ["https://example.test/topic/0"]
+    assert [finding["url"] for finding in findings] == started
+    assert [page["url"] for page in researcher.analyzed_urls] == started
+    assert researcher.urls_fetched == set(started)
+    assert [entry["url"] for entry in researcher.navigation_trace if entry["status"] == "skipped"] == [
+        "https://example.test/topic/1", "https://example.test/topic/2",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_fetch_and_extract_uses_configured_timeout(monkeypatch):
     captured = {}
 
     researcher = DeepResearcher(
         llm_endpoint="http://local.test/v1/chat/completions",
         llm_model="local-model",
+        max_content_chars=4000,
         extraction_timeout=123,
     )
 
@@ -103,6 +134,7 @@ def test_extraction_timeout_allows_long_local_model_runs():
     researcher = DeepResearcher(
         llm_endpoint="http://local.test/v1/chat/completions",
         llm_model="local-model",
+        max_content_chars=4000,
         extraction_timeout=1800,
     )
 
@@ -114,6 +146,7 @@ async def test_planning_and_query_generation_use_configured_timeouts():
     researcher = DeepResearcher(
         llm_endpoint="http://local.test/v1/chat/completions",
         llm_model="local-model",
+        max_content_chars=4000,
         planning_timeout=234,
         query_timeout=345,
     )
