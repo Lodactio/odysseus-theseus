@@ -254,9 +254,7 @@ def test_research_reader_passes_its_timeout_to_the_browser(monkeypatch) -> None:
         return {"output": "", "exit_code": 1}
 
     monkeypatch.setattr(PrivateBrowserTool, "execute", _execute)
-    navigator = ResearchNavigator.__new__(ResearchNavigator)
-    navigator._progress = None
-    navigator.session_id = "r"
+    navigator = ResearchNavigator(session_id="r")
     asyncio.run(navigator.browser_read("https://example.com", timeout=12))
 
     assert seen["timeout_ms"] == 12000
