@@ -102,6 +102,8 @@ def _researcher_for_fetch(nav: ResearchNavigator) -> DeepResearcher:
     "**I cannot answer the question from this source.**",
     "N/A",
     "This page does not contain information about the app.",
+    "The provided article does not contain details on the app.",
+    "This provided page does not contain any information about the app.",
     '{"summary":"This page does not contain information about the app."}',
     '[{"summary": "The app opens a shared catalog."}',
     "Here is the extracted evidence: []",

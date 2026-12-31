@@ -165,7 +165,7 @@ _EXTRACTION_REFUSAL = re.compile(
     r"find (?:any (?:relevant )?(?:information|evidence|details)|anything (?:on|in) (?:this|the) (?:page|source)))"
     r"|nothing (?:on|in) (?:this|the) (?:page|source) (?:answers|addresses)"
     r"|i (?:do not|don['’]t) have (?:enough|sufficient) (?:information|evidence) to answer"
-    r"|(?:this|the|provided) (?:page|source|text|article)"
+    r"|(?:(?:this|the)(?: provided)?|provided) (?:page|source|text|article)"
     r" does not contain (?:any )?(?:information|evidence|details) (?:about|on|for)"
     r")\b"
 )
