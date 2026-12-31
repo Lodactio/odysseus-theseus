@@ -4,9 +4,12 @@ Exercises the actual _refresh_token_cache() and _token_cache in app.py
 to verify the atomic swap fix eliminates the race window.
 """
 import os
+import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -17,6 +20,12 @@ from tests.helpers.app_import_state import bind_app_upload_handler, preserve_upl
 
 @pytest.fixture
 def app_module(monkeypatch, tmp_path):
+    with _isolated_app(monkeypatch, tmp_path) as app_mod:
+        yield app_mod
+
+
+@contextmanager
+def _isolated_app(monkeypatch, tmp_path):
     """Import app.py with AUTH_ENABLED=true and minimal mocked deps.
 
     Sets up a real AuthManager user ('admin') so normalize_known_username
@@ -152,122 +161,155 @@ class TestConcurrentReaders:
         )
         assert results["ok"] > 0
 
-    def test_no_empty_reads_with_token_churn(self, app_module):
-        """Simulate token create/revoke churn while reading."""
-        _seed(app_module, [_row("ody_keep", "t1", "h1", "admin", "chat")])
-        app_module.app.state._token_cache_dirty = True
-        app_module._refresh_token_cache()
+    def test_no_empty_reads_with_token_churn(self, tmp_path):
+        """Sample during real cache churn in a process that owns every worker."""
+        # A thread blocked in refresh cannot be cancelled by pytest. Keep its
+        # app and fixtures in a child, with an outer safety net for startup
+        # or shutdown hangs. The child checks progress within the churn.
+        result = subprocess.run(
+            [sys.executable, "-m", "tests.test_token_cache_atomic_swap", str(tmp_path)],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "ODYSSEUS_DATA_DIR": str(tmp_path / "data")},
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
 
-        total_rounds = 50
-        reader_count = 4
-        stall_timeout = 10.0
-        join_timeout = 5.0
-        stop = threading.Event()
-        readers_ready = threading.Barrier(reader_count + 2)
-        progress = threading.Condition()
-        completed_rounds = 0
-        churn_done = False
-        churn_error = None
-        reader_counts = [{"empty": 0, "ok": 0} for _ in range(reader_count)]
-        reader_errors = [None] * reader_count
 
-        def reader(idx):
-            local_empty = 0
-            local_ok = 0
-            try:
-                readers_ready.wait(timeout=stall_timeout)
-                while not stop.is_set() or (local_empty + local_ok == 0):
-                    if len(app_module._token_cache) == 0:
-                        local_empty += 1
-                    else:
-                        local_ok += 1
-                    time.sleep(0)
-            except BaseException as exc:  # pragma: no cover - surfaced below
-                reader_errors[idx] = exc
-                readers_ready.abort()
-            finally:
-                reader_counts[idx]["empty"] = local_empty
-                reader_counts[idx]["ok"] = local_ok
+def _exercise_token_churn(app_mod):
+    keep = _row("ody_keep")
+    _seed(app_mod, [keep])
+    app_mod.app.state._token_cache_dirty = True
+    app_mod._refresh_token_cache()
 
-        def churner():
-            nonlocal completed_rounds, churn_done, churn_error
-            try:
-                readers_ready.wait(timeout=stall_timeout)
-                for i in range(total_rounds):
-                    if stop.is_set():
-                        break
-                    _seed(app_module, [
-                        _row("ody_keep", "t1", "h1", "admin", "chat"),
-                        _row("ody_new_%d" % i, "t%d" % (i + 10), "h%d" % (i + 10), "admin", "chat"),
-                    ])
-                    app_module._refresh_token_cache()
-                    time.sleep(0)
-                    _seed(app_module, [_row("ody_keep", "t1", "h1", "admin", "chat")])
-                    app_module._refresh_token_cache()
-                    with progress:
-                        completed_rounds += 1
-                        progress.notify_all()
-                    time.sleep(0)
-            except BaseException as exc:  # pragma: no cover - surfaced below
-                churn_error = exc
-                readers_ready.abort()
-            finally:
-                with progress:
-                    churn_done = True
-                    progress.notify_all()
+    total_rounds = 50
+    reader_count = 4
+    stall_timeout = 10
+    cleanup_timeout = 2
+    changed = threading.Condition()
+    stop = threading.Event()
+    sampling_round = 0
+    completed_rounds = 0
+    sampled_rounds = [0] * reader_count
+    failures = []
 
-        readers = [
-            threading.Thread(target=reader, args=(i,), daemon=True)
-            for i in range(reader_count)
-        ]
-        churn = threading.Thread(target=churner, daemon=True)
-        for t in readers:
-            t.start()
-        churn.start()
+    def reader(index):
+        while not stop.is_set():
+            with changed:
+                round_to_sample = sampling_round
 
-        stalled = False
+            # The writer never holds the condition across a refresh, and
+            # the reader does not hold it while dereferencing the cache.
+            assert len(app_mod._token_cache) > 0, "Reader saw an empty token cache"
+
+            with changed:
+                if round_to_sample > sampled_rounds[index]:
+                    sampled_rounds[index] = round_to_sample
+                    changed.notify_all()
+            time.sleep(0)
+
+    def all_readers_sampled():
+        return min(sampled_rounds) == sampling_round
+
+    def writer():
+        nonlocal sampling_round, completed_rounds
+        for cycle in range(1, total_rounds + 1):
+            if stop.is_set():
+                return
+            _seed(app_mod, [keep, _row(f"ody_new_{cycle}", f"t{cycle + 9}", f"h{cycle + 9}")])
+            app_mod._refresh_token_cache()
+
+            # Take at least one sample per reader after create and before
+            # revoke. Samples from before this round cannot acknowledge it.
+            with changed:
+                sampling_round = cycle
+                changed.notify_all()
+                changed.wait_for(lambda: stop.is_set() or all_readers_sampled())
+                if stop.is_set():
+                    return
+
+            _seed(app_mod, [keep])
+            app_mod._refresh_token_cache()
+            with changed:
+                completed_rounds = cycle
+                changed.notify_all()
+
+    def run_worker(name, work, *args):
         try:
-            readers_ready.wait(timeout=stall_timeout)
-            with progress:
-                while not churn_done:
-                    prev_rounds = completed_rounds
-                    # Bound only a stalled writer (no round progress), not total elapsed time.
-                    made_progress = progress.wait_for(
-                        lambda: churn_done or completed_rounds > prev_rounds,
-                        timeout=stall_timeout,
+            work(*args)
+        except BaseException as error:
+            with changed:
+                failures.append((name, error))
+                stop.set()
+                changed.notify_all()
+
+    def progress():
+        return sampling_round, completed_rounds, tuple(sampled_rounds)
+
+    workers = [
+        threading.Thread(
+            name=f"Token cache reader {index + 1}",
+            target=run_worker,
+            args=(f"Token cache reader {index + 1}", reader, index),
+        )
+        for index in range(reader_count)
+    ]
+    workers.append(threading.Thread(
+        name="Token cache writer", target=run_worker, args=("Token cache writer", writer),
+    ))
+
+    try:
+        for worker in workers:
+            try:
+                worker.start()
+            except Exception as error:
+                raise AssertionError(f"Could not start {worker.name}") from error
+
+        with changed:
+            while not failures and completed_rounds < total_rounds:
+                previous = progress()
+                if not changed.wait_for(
+                    lambda: failures or progress() != previous,
+                    timeout=stall_timeout,
+                ):
+                    if not all_readers_sampled():
+                        missing = [
+                            workers[index].name for index, sampled in enumerate(sampled_rounds)
+                            if sampled != sampling_round
+                        ]
+                        raise AssertionError(
+                            f"No reader overlap in churn round {sampling_round}: {', '.join(missing)}"
+                        )
+                    raise AssertionError(
+                        f"Token cache writer stalled after {completed_rounds}/{total_rounds} rounds"
                     )
-                    if not made_progress:
-                        stalled = True
-                        break
-        finally:
-            stop.set()
-            readers_ready.abort()
-            churn.join(timeout=join_timeout)
-            for t in readers:
-                t.join(timeout=join_timeout)
+            if failures:
+                name, error = failures[0]
+                raise AssertionError(f"{name} failed: {error}") from error
+    finally:
+        stop.set()
+        with changed:
+            changed.notify_all()
+        deadline = time.monotonic() + cleanup_timeout
+        for worker in workers:
+            if worker.ident is not None:
+                worker.join(timeout=max(0, deadline - time.monotonic()))
+        alive = [worker.name for worker in workers if worker.is_alive()]
+        if alive:
+            # This function runs only inside the test child. Exit it before
+            # fixture teardown can race any worker which ignored cancellation.
+            print(f"{sys.exception()}; workers failed to stop: {', '.join(alive)}",
+                  file=sys.stderr, flush=True)
+            os._exit(1)
 
-        empty_reads = sum(c["empty"] for c in reader_counts)
-        ok_reads = sum(c["ok"] for c in reader_counts)
+    assert set(app_mod._token_cache) == {"ody_keep"}
 
-        assert churn_error is None, "Churner failed: %r" % (churn_error,)
-        assert all(err is None for err in reader_errors), (
-            "Reader failed: %r" % (reader_errors,)
-        )
-        assert not stalled and not churn.is_alive(), (
-            "Churner stalled at %d/%d rounds (empty=%d, ok=%d)"
-            % (completed_rounds, total_rounds, empty_reads, ok_reads)
-        )
-        assert completed_rounds == total_rounds, (
-            "Expected %d churn rounds, completed %d" % (total_rounds, completed_rounds)
-        )
-        assert all(not t.is_alive() for t in readers), "Reader thread failed to stop"
-        assert empty_reads == 0, (
-            "Readers saw empty cache %d times during churn (ok=%d)"
-            % (empty_reads, ok_reads)
-        )
-        assert ok_reads > 0
-        assert "ody_keep" in app_module._token_cache
-        assert len(app_module._token_cache) == 1
+
+def _run_churn_child(tmp_path):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        with _isolated_app(monkeypatch, tmp_path) as app_mod:
+            _exercise_token_churn(app_mod)
 
 
 class TestRefreshLeavesTheReadersMapAlone:
@@ -313,3 +355,7 @@ class TestRefreshLeavesTheReadersMapAlone:
 
         assert app_module.app.state._token_cache is app_module._token_cache
         assert "ody_two" in app_module.app.state._token_cache
+
+
+if __name__ == "__main__":
+    _run_churn_child(Path(sys.argv[1]))
