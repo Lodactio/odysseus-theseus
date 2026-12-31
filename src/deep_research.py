@@ -627,9 +627,8 @@ class DeepResearcher:
                 )
             queries = [a.args.get("query", "") for a in actions if a.tool == "web_search" and a.args.get("query")]
             if not actions:
-                queries = await self._generate_queries(question, report, round_num)
-                actions = [ResearchAction("web_search", {"query": q}) for q in queries]
-                self._record_action_plan(round_num, actions, source="query_fallback")
+                actions = await self._fallback_search_actions(question, report, round_num)
+                queries = [action.args["query"] for action in actions]
             if not actions:
                 logger.warning(f"Round {round_num}: no queries generated, stopping")
                 break
@@ -640,6 +639,11 @@ class DeepResearcher:
 
             # SEARCH + EXTRACT
             round_findings = await self._execute_research_actions(actions, question)
+            if (self.fast_fact_mode and not round_findings and not queries
+                    and any(action.args.get("requested_by") == "explicit_url" for action in actions)):
+                fallback_actions = await self._fallback_search_actions(question, report, round_num)
+                if fallback_actions:
+                    round_findings = await self._execute_research_actions(fallback_actions, question)
             if round_findings:
                 findings.extend(round_findings)
                 self.findings = findings
@@ -654,15 +658,7 @@ class DeepResearcher:
                 consecutive_empty_rounds += 1
                 logger.info(f"Round {round_num}: no new findings ({consecutive_empty_rounds} consecutive empty)")
                 if consecutive_empty_rounds >= self.max_empty_rounds:
-                    logger.warning(f"Search appears to be down — {self.max_empty_rounds} consecutive rounds with no results")
-                    err_detail = getattr(self, '_last_search_error', 'unknown error')
-                    self._emit(phase="error", message=f"Search engine unavailable: {err_detail}")
-                    if not findings:
-                        return (
-                            f"**Search unavailable** — Web search failed after "
-                            f"{round_num} rounds. Error: {err_detail}\n\n"
-                            "Please check your search provider settings and ensure the service is running."
-                        )
+                    logger.info("Stopping after %s rounds without usable findings", consecutive_empty_rounds)
                     break
 
             # SYNTHESIZE
@@ -679,7 +675,8 @@ class DeepResearcher:
                 self.evolving_report = report
 
             # DECIDE
-            if round_num >= self.min_rounds:
+            another_round = round_num < self.max_rounds and not self._cancelled and not self._time_exceeded()
+            if round_num >= self.min_rounds and another_round:
                 depth_reason = self._needs_more_evidence_before_stop(round_num)
                 if depth_reason:
                     logger.info("Continuing research before stop decision: %s", depth_reason)
@@ -924,6 +921,16 @@ class DeepResearcher:
     # ------------------------------------------------------------------
     # THINK: generate search queries
     # ------------------------------------------------------------------
+    async def _fallback_search_actions(self, question: str, report: str, round_num: int) -> List[ResearchAction]:
+        if self._cancelled or self._time_exceeded():
+            return []
+        queries = await self._generate_queries(question, report, round_num)
+        if self._cancelled or self._time_exceeded():
+            return []
+        actions = [ResearchAction("web_search", {"query": query}) for query in queries]
+        self._record_action_plan(round_num, actions, source="query_fallback")
+        return actions
+
     async def _generate_queries(self, question: str, report: str,
                                 round_num: int) -> List[str]:
         if round_num == 1:
@@ -964,46 +971,43 @@ class DeepResearcher:
                 max_tokens=512 if getattr(self, "simple_research_mode", False) else 4096,
                 timeout=getattr(self, "query_timeout", 120),
             )
-            queries = self._parse_json_array(response)
-            # Deduplicate
-            new_queries = [
-                q for q in queries
-                if q not in self.queries_used and not _is_meta_search_query(q)
-            ]
-            # A weak/local model can return an empty response or malformed
-            # JSON even when the question is perfectly searchable. Never let
-            # that silently terminate research with zero sources: the user's
-            # question is a valid broad discovery query and gives the next
-            # stage a chance to recover.
-            if not new_queries:
-                fallback = self._deterministic_search_topic(question)
-                fallback_queries = [
-                    fallback,
-                    f"{fallback} fact check",
-                    f"{fallback} reliable sources",
-                ]
-                new_queries = [
-                    query for query in fallback_queries
-                    if query and not _is_meta_search_query(query)
-                    and query not in self.queries_used
-                ][:num_queries]
-                if new_queries:
-                    logger.warning(
-                        "Round %s query planner returned no usable queries; "
-                        "using deterministic fallback searches: %s",
-                        round_num, new_queries,
-                    )
-                    self._emit(
-                        phase="warning",
-                        message="Search planning returned no usable queries; trying fallback searches.",
-                    )
-            self.queries_used.update(new_queries)
-            logger.info(f"Round {round_num} queries: {new_queries}")
-            return new_queries
+            suggestions = self._parse_json_array(response)
         except Exception as e:
-            logger.error(f"Query generation failed: {e}")
-            self._emit(phase="warning", message=f"Query generation failed: {e}")
-            return []
+            logger.warning("Query generation failed: %s", e)
+            suggestions = []
+
+        queries = self._unused_queries(suggestions)[:num_queries]
+        if not queries:
+            topic = self._deterministic_search_topic(question)
+            if topic and not _is_meta_search_query(topic):
+                queries = self._unused_queries([
+                    topic, f"{topic} fact check", f"{topic} reliable sources",
+                ])[:num_queries]
+            if queries:
+                self._emit(
+                    phase="warning",
+                    message="Search planning returned no usable queries; trying fallback searches.",
+                )
+        logger.info("Round %s queries: %s", round_num, queries)
+        return queries
+
+    @staticmethod
+    def _query_dedup_key(query: str) -> str:
+        """Return a case-insensitive key aligned with provider query normalization."""
+        from services.search.query import enhance_query
+
+        submitted, _site = enhance_query(query)
+        return submitted.lower()
+
+    def _unused_queries(self, suggestions: List[str]) -> List[str]:
+        used = {self._query_dedup_key(query) for query in self.queries_used}
+        queries = {}
+        for suggestion in suggestions:
+            query = suggestion.strip()
+            normalized = self._query_dedup_key(query)
+            if normalized and normalized not in used and not _is_meta_search_query(query):
+                queries.setdefault(normalized, query)
+        return list(queries.values())
 
     async def _plan_research_actions(self, question: str, report: str,
                                      round_num: int) -> List[ResearchAction]:
@@ -1076,11 +1080,11 @@ class DeepResearcher:
                     "reason": reason,
                 })
 
+        queries_used = {self._query_dedup_key(query) for query in getattr(self, "queries_used", ())}
+        urls_fetched = getattr(self, "urls_fetched", set())
         for action in actions:
             tool = action.tool
             args = dict(action.args or {})
-            queries_used = getattr(self, "queries_used", set())
-            urls_fetched = getattr(self, "urls_fetched", set())
             original_tool = tool
             original_action = str(args.get("action") or "").strip().lower()
             if tool == "private_browser":
@@ -1096,13 +1100,14 @@ class DeepResearcher:
                 if not query:
                     _reject(tool, args, "empty query")
                     continue
-                if query in queries_used:
+                submitted = self._query_dedup_key(query)
+                if submitted in queries_used:
                     _reject(tool, args, "duplicate query")
                     continue
                 if _is_meta_search_query(query):
                     _reject(tool, args, "meta search request")
                     continue
-                key = (tool, query.lower())
+                key = (tool, submitted)
                 args = {"query": query}
             elif tool in {"web_fetch", "browser_read"}:
                 url = str(args.get("url") or args.get("href") or args.get("link") or "").strip()
@@ -1344,8 +1349,12 @@ class DeepResearcher:
                                         question: str) -> List[Dict]:
         """Execute bounded research actions and extract relevant findings."""
         all_findings: List[Dict] = []
-        queries = [str(a.args.get("query") or "").strip() for a in actions if a.tool == "web_search"]
-        self.queries_used.update(q for q in queries if q)
+        if self._cancelled or self._time_exceeded():
+            return all_findings
+        queries = self._unused_queries([
+            str(action.args.get("query") or "") for action in actions if action.tool == "web_search"
+        ])
+        self.queries_used.update(queries)
         direct_reads = [
             a for a in actions
             if a.tool in {"web_fetch", "browser_read"} and str(a.args.get("url") or "").strip()
@@ -1356,20 +1365,17 @@ class DeepResearcher:
         search_results = await asyncio.gather(*search_tasks, return_exceptions=True)
 
         urls_to_fetch = []
+        queued_urls = set()
         for action in direct_reads:
             url = str(action.args.get("url") or "").strip()
-            if not url or url in self.urls_fetched:
+            if not url or url in self.urls_fetched or url in queued_urls:
                 continue
-            assessment = assess_source(url, title=url)
-            self.urls_fetched.add(url)
-            urls_to_fetch.append({"url": url, "title": url, "_research_action": action.tool})
-            self.analyzed_urls.append({
+            queued_urls.add(url)
+            urls_to_fetch.append({
                 "url": url,
                 "title": url,
-                "requested_by": action.args.get("requested_by") or action.tool,
-                "source_kind": assessment.kind,
-                "source_score": assessment.score,
-                "source_reason": assessment.reason,
+                "_research_action": action.tool,
+                "_requested_by": action.args.get("requested_by") or action.tool,
             })
 
         # Collect URLs from searches after direct reads so user-provided URLs
@@ -1381,35 +1387,19 @@ class DeepResearcher:
                 continue
             if not result:
                 continue
-            for r in result:
-                if isinstance(r, dict):
-                    raw_search_hits.append(r)
+            for hit in result:
+                if isinstance(hit, dict) and str(hit.get("url") or "").strip() not in queued_urls:
+                    raw_search_hits.append(hit)
 
         search_limit = self.max_urls_per_round * max(1, len(queries))
         for r in self._prioritize_search_results(
             raw_search_hits, limit=search_limit, question=question
         ):
             url = str(r.get("url") or "").strip()
-            if not url or url in self.urls_fetched:
+            if not url or url in self.urls_fetched or url in queued_urls:
                 continue
-            assessment = assess_source(
-                url,
-                title=str(r.get("title") or ""),
-                summary=str(r.get("content") or r.get("snippet") or ""),
-            )
-            urls_to_fetch.append(r)
-            self.urls_fetched.add(url)
-            self.analyzed_urls.append({
-                "url": url,
-                "title": r.get("title", "") or url,
-                "requested_by": "web_search",
-                "source_kind": assessment.kind,
-                "source_score": assessment.score,
-                "source_reason": assessment.reason,
-            })
-
-        if self._cancelled or self._time_exceeded():
-            return all_findings
+            queued_urls.add(url)
+            urls_to_fetch.append({**r, "url": url, "_research_action": "web_fetch", "_requested_by": "web_search"})
 
         # Fetch and extract URLs with backpressure. Local model servers often
         # serialize requests behind one GPU; flooding them makes every request
@@ -1418,8 +1408,27 @@ class DeepResearcher:
 
         async def _bounded_extract(result: Dict) -> Optional[Dict]:
             async with semaphore:
-                mode = result.get("_research_action") or "web_fetch"
-                args = (result["url"], question, result.get("title", ""))
+                mode = result["_research_action"]
+                url = result["url"]
+                title = result.get("title", "")
+                if self._cancelled or self._time_exceeded():
+                    reason = "research cancelled" if self._cancelled else "research deadline elapsed"
+                    self._record_navigation(mode, url=url, title=title, status="skipped", error=reason)
+                    return None
+                assessment = assess_source(
+                    url, title=str(title or ""),
+                    summary=str(result.get("content") or result.get("snippet") or ""),
+                )
+                self.urls_fetched.add(url)
+                self.analyzed_urls.append({
+                    "url": url,
+                    "title": title or url,
+                    "requested_by": result["_requested_by"],
+                    "source_kind": assessment.kind,
+                    "source_score": assessment.score,
+                    "source_reason": assessment.reason,
+                })
+                args = (url, question, title)
                 if mode == "browser_read":
                     return await self._fetch_and_extract(*args, prefer_browser=True)
                 # Keep the legacy three-argument override contract for normal
@@ -1731,7 +1740,10 @@ class DeepResearcher:
         if not name:
             return
         if item["status"] in {"error", "no_content", "extraction_error", "browser_unavailable"}:
-            self._mark_unavailable(name, tool, item["error"] or "no readable content")
+            reason = item["error"] or "no readable content"
+            if item["status"] == "extraction_error":
+                reason = f"analysis failed: {reason}"
+            self._mark_unavailable(name, tool, reason)
         else:
             getattr(self, "unavailable", {}).pop(name, None)
 
@@ -1750,6 +1762,13 @@ class DeepResearcher:
             return "No information could be gathered for this question."
         rows = "\n".join(f"- {s['name']}: {s['reason']}" for s in failed[:_UNAVAILABLE_LISTED])
         more = len(failed) - _UNAVAILABLE_LISTED
+        if self.queries_used and not self.analyzed_urls and all(
+            self.unavailable.get(query, {}).get("kind") == "web_search"
+            for query in self.queries_used
+        ):
+            return "**Search unavailable** — All attempted searches failed.\n\n" + rows + (
+                f"\n- and {more} more" if more > 0 else ""
+            )
         return (
             f"No information could be gathered, and {len(failed)} searches or pages could not "
             "be reached or read. This does not mean that nothing exists on this question.\n\n"
@@ -2075,7 +2094,11 @@ class DeepResearcher:
                 pass
 
     def _time_exceeded(self) -> bool:
-        return (time.time() - self._start_time) > self.max_time
+        now = time.time()
+        hard_deadline = getattr(self, "hard_deadline", None)
+        return now - self._start_time >= self.max_time or (
+            hard_deadline is not None and now >= hard_deadline
+        )
 
     # _strip_think_tags removed — use research_utils.strip_thinking()
 
@@ -2094,7 +2117,7 @@ class DeepResearcher:
         try:
             parsed = json.loads(text)
             if isinstance(parsed, list):
-                return [str(item) for item in parsed]
+                return [item for item in parsed if isinstance(item, str)]
         except json.JSONDecodeError:
             pass
 
@@ -2115,7 +2138,7 @@ class DeepResearcher:
             try:
                 parsed = json.loads(match.group())
                 if isinstance(parsed, list):
-                    return [str(item) for item in parsed]
+                    return [item for item in parsed if isinstance(item, str)]
             except json.JSONDecodeError:
                 pass
 
@@ -2132,7 +2155,7 @@ class DeepResearcher:
             except json.JSONDecodeError:
                 continue
         if last_parsed is not None:
-            return [str(item) for item in last_parsed]
+            return [item for item in last_parsed if isinstance(item, str)]
 
         # Last resort: harvest quoted strings from the first array start
         arr_start = text.find('[')

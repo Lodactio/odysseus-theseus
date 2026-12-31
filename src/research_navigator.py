@@ -195,11 +195,12 @@ class ResearchNavigator:
                 provider = settings.get("search_provider", "searxng")
             if provider == "disabled":
                 logger.info("Search is disabled for research")
-                self.failed_searches[query] = "web search is turned off"
+                self.last_search_error = "web search is turned off"
+                self.failed_searches[query] = self.last_search_error
                 return []
 
             chain = _build_provider_chain(provider)
-            raised = False
+            provider_answered = False
             failures: list[str] = []
             for prov in chain:
                 try:
@@ -215,18 +216,20 @@ class ResearchNavigator:
                         if prov not in self.providers_used:
                             self.providers_used.append(prov)
                         return results
+                    if not provider_failures:
+                        provider_answered = True
                 except Exception as e:
-                    raised = True
                     logger.warning("Research search provider %s failed: %s", prov, e)
-                    self.last_search_error = f"{prov}: {e}"
-                    failures.append(self.last_search_error)
-            if failures:
-                self.failed_searches[query] = _failure_text(failures)
-            if not raised:
-                self.last_search_error = (
-                    "no results from search provider(s): "
-                    f"{', '.join(chain) if chain else provider}"
+                    failures.append(f"{prov}: {e}")
+            if failures and not provider_answered:
+                self.last_search_error = _failure_text(failures)
+                self.failed_searches[query] = self.last_search_error
+            else:
+                self.last_search_error = "no results from search provider(s): " + (
+                    ", ".join(chain) if chain else provider
                 )
+                if failures:
+                    self.last_search_error += f"; some providers failed: {_failure_text(failures)}"
             return []
         except Exception as e:
             logger.error("Research search failed for %r: %s", query, e)
