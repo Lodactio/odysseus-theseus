@@ -2164,8 +2164,21 @@ class DeepResearcher:
 
     def _parse_extraction(self, response: str) -> Optional[Dict[str, str]]:
         """Normalize extractor output before attaching page provenance."""
+        if not isinstance(response, str):
+            return None
         text = self._strip_code_block(response)
-        parsed = self._parse_json_object(text)
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            if text.startswith(("{", "[")):
+                return None
+            parsed = self._parse_json_object(text)
+            if parsed is None:
+                return {
+                    "rational": "LLM extraction (raw)",
+                    "evidence": text[:_RAW_EXTRACTION_EVIDENCE_CHARS],
+                    "summary": text[:_RAW_EXTRACTION_SUMMARY_CHARS],
+                }
         if isinstance(parsed, list) and len(parsed) == 1:
             parsed = parsed[0]
         if isinstance(parsed, dict):
@@ -2173,13 +2186,7 @@ class DeepResearcher:
             if all(isinstance(value, str) for value in fields.values()):
                 return {name: value.strip() for name, value in fields.items()}
             return None
-        if parsed is not None or text == "null" or text.startswith(("{", "[")):
-            return None
-        return {
-            "rational": "LLM extraction (raw)",
-            "evidence": text[:_RAW_EXTRACTION_EVIDENCE_CHARS],
-            "summary": text[:_RAW_EXTRACTION_SUMMARY_CHARS],
-        }
+        return None
 
     def _format_findings(self, findings: List[Dict]) -> str:
         """Format findings list into readable text for synthesis prompt."""

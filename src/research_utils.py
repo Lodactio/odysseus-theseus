@@ -134,7 +134,7 @@ LOW_QUALITY_MARKERS = [
     "insufficient to",
     "content is insufficient",
     "no substantive data",
-    "does not contain",
+    "does not contain relevant",
     "not relevant to",
     "no relevant information",
     "unable to extract",
@@ -159,15 +159,23 @@ LOW_QUALITY_MARKERS = [
     "generic request",
 ]
 
+_EXTRACTION_REFUSAL = re.compile(
+    r"^(?:i (?:could not|couldn't) find anything (?:on|in) (?:this|the) (?:page|source)"
+    r" (?:that )?(?:answers|address(?:es)?)|nothing (?:on|in) (?:this|the) (?:page|source)"
+    r" (?:answers|addresses))\b"
+)
+
 
 def is_low_quality(summary: str) -> bool:
     """Check if a finding summary indicates useless or irrelevant content."""
     try:
         if not isinstance(summary, str) or not summary:
             return True
-        low = summary.lower()
-        if low.strip() in {"(no content)", "no content", "(no relevant content)"}:
+        low = summary.lower().strip()
+        if not low or low in {"(no content)", "no content", "(no relevant content)"}:
             return True
-        return any(marker in low for marker in LOW_QUALITY_MARKERS)
+        return bool(_EXTRACTION_REFUSAL.match(low)) or any(
+            marker in low for marker in LOW_QUALITY_MARKERS
+        )
     except Exception:
         return False  # fail open

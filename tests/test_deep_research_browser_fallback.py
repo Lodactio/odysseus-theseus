@@ -86,10 +86,14 @@ def _researcher_for_fetch(nav: ResearchNavigator) -> DeepResearcher:
 
 
 @pytest.mark.parametrize("reply", [
+    None,
     "",
     "  \n ",
     '{"summary": "", "evidence": "  "}',
     "No relevant information was found on this page.",
+    "I could not find anything on this page that answers the question.",
+    "Nothing on this page answers the research goal.",
+    '[{"summary": "The app opens a shared catalog."}',
     '[{"summary": "First claim"}, {"summary": "Second claim"}]',
     '{"summary": [], "evidence": "A textual claim"}',
 ])
@@ -119,11 +123,18 @@ def test_unusable_extraction_is_not_a_finding_after_browser_recovery(monkeypatch
     assert rejected_reads == ["web_fetch", "browser_read"]
 
 
-@pytest.mark.parametrize("reply", [
-    "The app opens a shared catalog.",
-    '[{"summary": "The app opens a shared catalog.", "url": "https://model.example"}]',
+@pytest.mark.parametrize(("reply", "summary"), [
+    ("The app opens a shared catalog.", "The app opens a shared catalog."),
+    (
+        "The local data store does not contain customer passwords.",
+        "The local data store does not contain customer passwords.",
+    ),
+    (
+        '[{"summary": "The app opens a shared catalog.", "url": "https://model.example"}]',
+        "The app opens a shared catalog.",
+    ),
 ])
-def test_usable_extraction_keeps_retrieved_source(monkeypatch, reply):
+def test_usable_extraction_keeps_retrieved_source(monkeypatch, reply, summary):
     monkeypatch.setattr("src.settings.get_setting", lambda key, default=None: True)
     navigator = _WeakFetchNavigator()
     researcher = _researcher_for_fetch(navigator)
@@ -137,7 +148,7 @@ def test_usable_extraction_keeps_retrieved_source(monkeypatch, reply):
     ))
 
     assert finding["url"] == "https://example.com/app"
-    assert finding["summary"] == "The app opens a shared catalog."
+    assert finding["summary"] == summary
     assert finding["retrieval"] == "fetch"
     assert not navigator.browser_called
 
