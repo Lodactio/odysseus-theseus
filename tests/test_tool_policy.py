@@ -1,6 +1,7 @@
 import asyncio
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2847,10 +2848,30 @@ def test_explicit_open_calendar_month_view_preserves_view():
     )
 
 
-def test_explicit_open_calendar_month_names_and_years():
+@pytest.mark.parametrize(
+    "reference_date, expected_year, expected_next_year",
+    [
+        ("2026-11-30", 2026, 2027),
+        ("2026-12-15", 2026, 2027),
+        ("2026-12-31", 2026, 2027),
+        ("2027-01-01", 2027, 2028),
+    ],
+)
+def test_explicit_open_calendar_month_names_and_years(
+    monkeypatch, reference_date, expected_year, expected_next_year
+):
+    local_now = datetime.fromisoformat(reference_date)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return local_now.replace(tzinfo=tz)
+
+    monkeypatch.setattr(al, "datetime", FixedDateTime)
+
     assert al._parse_explicit_open_panel_request("open calendar december") == (
         "ui_control",
-        "open_panel calendar month 2026-12",
+        f"open_panel calendar month {expected_year}-12",
     )
     assert al._parse_explicit_open_panel_request("open calendar October 2028") == (
         "ui_control",
@@ -2862,15 +2883,15 @@ def test_explicit_open_calendar_month_names_and_years():
     )
     assert al._parse_explicit_open_panel_request("open calendar next year october") == (
         "ui_control",
-        "open_panel calendar month 2027-10",
+        f"open_panel calendar month {expected_next_year}-10",
     )
     assert al._parse_explicit_open_panel_request("open calendar october next year") == (
         "ui_control",
-        "open_panel calendar month 2027-10",
+        f"open_panel calendar month {expected_next_year}-10",
     )
     assert al._parse_explicit_open_panel_request("open calendar next year") == (
         "ui_control",
-        "open_panel calendar year 2027-01",
+        f"open_panel calendar year {expected_next_year}-01",
     )
 
 
