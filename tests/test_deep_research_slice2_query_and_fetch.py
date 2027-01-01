@@ -153,8 +153,7 @@ def test_fetch_and_extract_skips_redundant_browser_fallback_after_denial():
     assert browser_calls == 1
     assert r.analyzed_urls[0]["outcome"] == "fetch_error"
     assert r.analyzed_urls[1]["outcome"] == "fetch_error"
-    assert "https://one.invalid" in r.unavailable
-    assert "https://two.invalid" in r.unavailable
+    assert set(r.unavailable.keys()) == {"https://one.invalid", "https://two.invalid"}
     assert all(item.get("status") == "browser_unavailable" for item in r.navigation_trace if item.get("tool") == "browser_read")
     assert all(item.get("retryable") is False for item in r.navigation_trace if item.get("tool") == "browser_read")
 
