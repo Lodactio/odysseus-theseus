@@ -121,10 +121,14 @@ class AuthorityScope(str, Enum):
     """Instructional authority carried by a record.
 
     Evidence and model outputs never grant execution authority.
+    Scoped skill/style procedures retain their scope independently of ``trusted``
+    taint (matching ``src.context.builder.view_of``).
     """
 
     POLICY = "policy"
     SCOPED_TASK = "scoped_task"
+    SCOPED_SKILL_PROCEDURE = "scoped_skill_procedure"
+    SCOPED_WRITING_STYLE = "scoped_writing_style"
     USER_REQUEST = "user_request"
     EVIDENCE_ONLY = "evidence_only"
     NONE = "none"
@@ -140,77 +144,93 @@ class PartKind(str, Enum):
 
 
 def _freeze(value: Any, _seen: Optional[set[int]] = None) -> Any:
-    """Return an immutable plain-data copy without invoking custom copy hooks."""
-    if value is None or type(value) in (str, int, float, bool):
+    """Return an immutable plain-data copy using exact built-in types only."""
+    if value is None:
+        return None
+    vtype = type(value)
+    if vtype is str or vtype is int or vtype is float or vtype is bool:
         return value
     if _seen is None:
         _seen = set()
     obj_id = id(value)
-    if isinstance(value, dict):
+    if vtype is dict or vtype is MappingProxyType:
         if obj_id in _seen:
             return "<cycle>"
         _seen.add(obj_id)
         try:
+            items = dict.items(value) if vtype is dict else value.items()
             return MappingProxyType({
-                (k if type(k) is str else str(k)): _freeze(v, _seen)
-                for k, v in dict.items(value)
+                (k if type(k) is str else str(k) if type(k) in (int, float, bool) or k is None else f"<key:{type(k).__name__}>"): _freeze(v, _seen)
+                for k, v in items
             })
         finally:
             _seen.discard(obj_id)
-    if isinstance(value, Mapping):
+    if vtype is list or vtype is tuple:
         if obj_id in _seen:
             return "<cycle>"
         _seen.add(obj_id)
         try:
-            return MappingProxyType({
-                (k if type(k) is str else str(k)): _freeze(v, _seen)
-                for k, v in value.items()
-            })
+            it = list.__iter__(value) if vtype is list else tuple.__iter__(value)
+            return tuple(_freeze(item, _seen) for item in it)
         finally:
             _seen.discard(obj_id)
-    if isinstance(value, list):
+    if vtype is set or vtype is frozenset:
         if obj_id in _seen:
-            return "<cycle>"
+            return frozenset(("<cycle>",))
         _seen.add(obj_id)
         try:
-            return tuple(_freeze(item, _seen) for item in list.__iter__(value))
+            it = set.__iter__(value) if vtype is set else frozenset.__iter__(value)
+            return frozenset(_freeze(item, _seen) for item in it)
         finally:
             _seen.discard(obj_id)
-    if isinstance(value, tuple):
-        if obj_id in _seen:
-            return "<cycle>"
-        _seen.add(obj_id)
-        try:
-            return tuple(_freeze(item, _seen) for item in tuple.__iter__(value))
-        finally:
-            _seen.discard(obj_id)
-    if isinstance(value, (set, frozenset)):
-        return frozenset(_freeze(item, _seen) for item in set.__iter__(value)) if isinstance(value, set) else frozenset(_freeze(item, _seen) for item in frozenset.__iter__(value))
-    if isinstance(value, (str, int, float, bool)):
+    return f"<non-plain:{vtype.__name__}>"
+
+
+def _thaw(value: Any, _seen: Optional[set[int]] = None) -> Any:
+    """Convert frozen canonical structures into JSON-ready plain data with zero custom hooks."""
+    if value is None:
+        return None
+    vtype = type(value)
+    if vtype is str or vtype is int or vtype is float or vtype is bool:
         return value
-    return f"<non-plain:{type(value).__name__}>"
-
-
-def _thaw(value: Any) -> Any:
-    """Convert frozen canonical structures into JSON-ready plain Python data."""
-    if isinstance(value, Enum):
+    if issubclass(vtype, Enum):
         return value.value
-    if hasattr(value, "to_dict") and not isinstance(value, (CanonicalRecord, CanonicalEnvelope, CanonicalRequest)):
-        return value.to_dict()
-    if isinstance(value, dict):
-        return {
-            (k if type(k) is str else str(k)): _thaw(v)
-            for k, v in dict.items(value)
-        }
-    if isinstance(value, Mapping):
-        return {str(k): _thaw(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_thaw(item) for item in list.__iter__(value)]
-    if isinstance(value, tuple):
-        return [_thaw(item) for item in tuple.__iter__(value)]
-    if isinstance(value, (set, frozenset)):
-        return sorted(_thaw(item) for item in value)
-    return value
+    if vtype is ItemRef:
+        return ItemRef.to_dict(value)
+    if _seen is None:
+        _seen = set()
+    obj_id = id(value)
+    if vtype is dict or vtype is MappingProxyType:
+        if obj_id in _seen:
+            return "<cycle>"
+        _seen.add(obj_id)
+        try:
+            items = dict.items(value) if vtype is dict else value.items()
+            return {
+                (k if type(k) is str else str(k) if type(k) in (int, float, bool) or k is None else f"<key:{type(k).__name__}>"): _thaw(v, _seen)
+                for k, v in items
+            }
+        finally:
+            _seen.discard(obj_id)
+    if vtype is list or vtype is tuple:
+        if obj_id in _seen:
+            return "<cycle>"
+        _seen.add(obj_id)
+        try:
+            it = list.__iter__(value) if vtype is list else tuple.__iter__(value)
+            return [_thaw(item, _seen) for item in it]
+        finally:
+            _seen.discard(obj_id)
+    if vtype is set or vtype is frozenset:
+        if obj_id in _seen:
+            return ["<cycle>"]
+        _seen.add(obj_id)
+        try:
+            it = set.__iter__(value) if vtype is set else frozenset.__iter__(value)
+            return sorted(_thaw(item, _seen) for item in it)
+        finally:
+            _seen.discard(obj_id)
+    return f"<non-plain:{vtype.__name__}>"
 
 
 def _safe_token(raw: str) -> str:
@@ -824,11 +844,17 @@ def canonical_record_from_prompt_slot(
         actor = ActorKind.HARNESS
         authority = AuthorityScope.SCOPED_TASK
         trusted = True
-    elif explicit_auth:
+    elif explicit_auth == "scoped_skill_procedure":
         kind = RecordKind.AUTHORIZED_INSTRUCTION
         role = SemanticRole.SYSTEM
         actor = ActorKind.SYSTEM
-        authority = AuthorityScope.SCOPED_TASK
+        authority = AuthorityScope.SCOPED_SKILL_PROCEDURE
+        trusted = True
+    elif explicit_auth == "scoped_writing_style":
+        kind = RecordKind.AUTHORIZED_INSTRUCTION
+        role = SemanticRole.SYSTEM
+        actor = ActorKind.SYSTEM
+        authority = AuthorityScope.SCOPED_WRITING_STYLE
         trusted = True
     else:
         kind = RecordKind.OBSERVATION_RESULT
@@ -1099,25 +1125,33 @@ def project_canonical_request(
             parent_id = call_intent_by_id.get(ctx_call_id, "") if ctx_call_id else ""
             association = str(metadata.get("association") or "")
             raw_inst_auth = metadata.get("instructional_authority")
-            scoped_auth = (
+            inst_auth = (
                 raw_inst_auth
-                if (trusted is True and isinstance(raw_inst_auth, str) and raw_inst_auth in _KNOWN_SCOPED_AUTHORITIES)
+                if (isinstance(raw_inst_auth, str) and raw_inst_auth in _KNOWN_SCOPED_AUTHORITIES)
                 else ""
             )
-            if scoped_auth == "task":
+            if inst_auth == "task" and trusted is True:
                 rec_kind = RecordKind.TASK_OBJECTIVE
                 rec_role: Optional[SemanticRole] = None
                 rec_actor = ActorKind.HARNESS
                 rec_authority = AuthorityScope.SCOPED_TASK
                 rec_trusted = True
                 id_prefix = "task_slot"
-            elif scoped_auth:
-                rec_kind = RecordKind.AUTHORIZED_INSTRUCTION
-                rec_role = SemanticRole.SYSTEM
-                rec_actor = ActorKind.SYSTEM
-                rec_authority = AuthorityScope.SCOPED_TASK
-                rec_trusted = True
-                id_prefix = "scoped_instruction"
+            elif inst_auth == "scoped_skill_procedure":
+                # Keep instructional scope and trusted taint independent (builder.view_of).
+                rec_kind = RecordKind.OBSERVATION_RESULT
+                rec_role = SemanticRole.TOOL
+                rec_actor = ActorKind.HARNESS
+                rec_authority = AuthorityScope.SCOPED_SKILL_PROCEDURE
+                rec_trusted = False if trusted is None else trusted
+                id_prefix = "scoped_skill"
+            elif inst_auth == "scoped_writing_style":
+                rec_kind = RecordKind.OBSERVATION_RESULT
+                rec_role = SemanticRole.TOOL
+                rec_actor = ActorKind.HARNESS
+                rec_authority = AuthorityScope.SCOPED_WRITING_STYLE
+                rec_trusted = False if trusted is None else trusted
+                id_prefix = "scoped_style"
             else:
                 rec_kind = RecordKind.OBSERVATION_RESULT
                 rec_role = SemanticRole.TOOL
@@ -1127,7 +1161,7 @@ def project_canonical_request(
                 id_prefix = "context"
             rid = _unique_id(
                 f"rec:{sequence}:{id_prefix}:{_safe_token(ctx_call_id)}" if ctx_call_id
-                else f"rec:{sequence}:{id_prefix}:{_safe_token(resolved_slot_id)}" if resolved_slot_id and scoped_auth
+                else f"rec:{sequence}:{id_prefix}:{_safe_token(resolved_slot_id)}" if resolved_slot_id and inst_auth and rec_authority is not AuthorityScope.EVIDENCE_ONLY
                 else f"rec:{sequence}:{id_prefix}",
                 used_ids, sequence,
             )
@@ -1139,7 +1173,7 @@ def project_canonical_request(
                 actor=rec_actor,
                 initiator=rec_actor,
                 source_ref=_source_ref_for(
-                    "task" if scoped_auth == "task" else "context",
+                    "task" if rec_authority is AuthorityScope.SCOPED_TASK else "context",
                     metadata, parts, matched_slot=matched_slot, call_id=ctx_call_id,
                 ),
                 source_label=source_label,

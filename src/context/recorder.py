@@ -29,6 +29,7 @@ from src.context.types import (
 logger = logging.getLogger(__name__)
 
 EXTENSION_KEY = "theseus_context_run"
+MANIFEST_ID_EXTENSION_KEY = "theseus_manifest_id"
 
 # Memory guards for a disk that stops answering. In normal use the queue holds
 # a handful of entries.
@@ -39,93 +40,134 @@ _MAX_WAITING_BODY_BYTES = 256 * 1024 * 1024
 # or slowness never competes with real recording events or marks them incomplete.
 _MAX_SHADOW_WAITING_EVENTS = 256
 _MAX_SHADOW_WAITING_BODY_BYTES = 16 * 1024 * 1024
+_MAX_SHADOW_SNAPSHOT_NODES = 4096
 _MAX_SNAPSHOT_DEPTH = 32
+
+
+class _SnapshotLimitExceeded(Exception):
+    """Internal control-flow signal when shadow snapshot budgets are exceeded."""
+
+
+def _account_bytes(state: dict[str, int], delta: int, max_bytes: int) -> None:
+    new_total = state["bytes"] + delta
+    if new_total > max_bytes:
+        raise _SnapshotLimitExceeded("byte_limit")
+    state["bytes"] = new_total
 
 
 def _plain_snapshot(
     value: Any,
     *,
+    max_nodes: int = _MAX_SHADOW_SNAPSHOT_NODES,
+    max_bytes: int = _MAX_SHADOW_WAITING_BODY_BYTES,
     _depth: int = 0,
     _seen: Optional[set[int]] = None,
+    _state: Optional[dict[str, int]] = None,
 ) -> tuple[Any, int]:
-    """Build a detached plain-data copy and rough byte size without copy hooks.
+    """Build a detached plain-data copy and byte estimate with zero custom hooks.
 
-    Uses exact built-in type checks and C-level ``dict.items`` / ``list.__iter__``
-    / ``tuple.__iter__`` so subclasses overriding ``__deepcopy__``, ``__copy__``,
-    ``items``, or ``__iter__`` are never triggered and caller objects are never
-    mutated. Non-plain/uncopyable objects become safe type markers.
+    Uses ``type(value)`` (never ``value.__class__``), exact built-in type checks
+    before calling ``len``, and C-level ``dict.items`` / ``list.__iter__`` /
+    ``tuple.__iter__``. Node-visit and byte budgets are enforced during traversal
+    so oversized or shared-tree inputs abort immediately.
     """
+    if _state is None:
+        _state = {"nodes": 0, "bytes": 0}
+    if _state["nodes"] >= max_nodes:
+        raise _SnapshotLimitExceeded("node_limit")
+    _state["nodes"] += 1
+
     if value is None:
-        return None, 4
+        _account_bytes(_state, 4, max_bytes)
+        return None, _state["bytes"]
     vtype = type(value)
     if vtype is str:
-        return value, len(value)
+        _account_bytes(_state, len(value), max_bytes)
+        return value, _state["bytes"]
     if vtype is bool:
-        return value, 5
+        _account_bytes(_state, 5, max_bytes)
+        return value, _state["bytes"]
     if vtype is int or vtype is float:
-        return value, 8
+        _account_bytes(_state, 8, max_bytes)
+        return value, _state["bytes"]
+    if vtype is bytes or vtype is bytearray:
+        marker = f"<bytes:{len(value)}>"
+        _account_bytes(_state, len(marker), max_bytes)
+        return marker, _state["bytes"]
+    if issubclass(vtype, (bytes, bytearray)):
+        marker = f"<bytes:{vtype.__name__}>"
+        _account_bytes(_state, len(marker), max_bytes)
+        return marker, _state["bytes"]
     if _depth >= _MAX_SNAPSHOT_DEPTH:
-        return f"<max-depth:{vtype.__name__}>", 16
+        marker = f"<max-depth:{vtype.__name__}>"
+        _account_bytes(_state, len(marker), max_bytes)
+        return marker, _state["bytes"]
     if _seen is None:
         _seen = set()
     obj_id = id(value)
-    if isinstance(value, dict):
+    if vtype is dict or issubclass(vtype, dict):
         if obj_id in _seen:
-            return "<cycle>", 7
+            _account_bytes(_state, 7, max_bytes)
+            return "<cycle>", _state["bytes"]
         _seen.add(obj_id)
         try:
+            _account_bytes(_state, 2, max_bytes)
             out: dict[Any, Any] = {}
-            size = 2
             for key, item in dict.items(value):
-                snap_key, ksize = _plain_snapshot(key, _depth=_depth + 1, _seen=_seen)
+                snap_key, _ = _plain_snapshot(
+                    key, max_nodes=max_nodes, max_bytes=max_bytes,
+                    _depth=_depth + 1, _seen=_seen, _state=_state,
+                )
                 if type(snap_key) not in (str, int, float, bool) and snap_key is not None:
                     snap_key = f"<key:{type(key).__name__}>"
-                snap_val, vsize = _plain_snapshot(item, _depth=_depth + 1, _seen=_seen)
+                snap_val, _ = _plain_snapshot(
+                    item, max_nodes=max_nodes, max_bytes=max_bytes,
+                    _depth=_depth + 1, _seen=_seen, _state=_state,
+                )
+                _account_bytes(_state, 2, max_bytes)
                 out[snap_key] = snap_val
-                size += ksize + vsize + 2
-            return out, size
+            return out, _state["bytes"]
         finally:
             _seen.discard(obj_id)
-    if isinstance(value, list):
+    if vtype is list or issubclass(vtype, list):
         if obj_id in _seen:
-            return "<cycle>", 7
+            _account_bytes(_state, 7, max_bytes)
+            return "<cycle>", _state["bytes"]
         _seen.add(obj_id)
         try:
+            _account_bytes(_state, 2, max_bytes)
             out_list = []
-            size = 2
             for item in list.__iter__(value):
-                snap_val, vsize = _plain_snapshot(item, _depth=_depth + 1, _seen=_seen)
+                snap_val, _ = _plain_snapshot(
+                    item, max_nodes=max_nodes, max_bytes=max_bytes,
+                    _depth=_depth + 1, _seen=_seen, _state=_state,
+                )
+                _account_bytes(_state, 1, max_bytes)
                 out_list.append(snap_val)
-                size += vsize + 1
-            return out_list, size
+            return out_list, _state["bytes"]
         finally:
             _seen.discard(obj_id)
-    if isinstance(value, tuple):
+    if vtype is tuple or issubclass(vtype, tuple):
         if obj_id in _seen:
-            return "<cycle>", 7
+            _account_bytes(_state, 7, max_bytes)
+            return "<cycle>", _state["bytes"]
         _seen.add(obj_id)
         try:
+            _account_bytes(_state, 2, max_bytes)
             out_tuple = []
-            size = 2
             for item in tuple.__iter__(value):
-                snap_val, vsize = _plain_snapshot(item, _depth=_depth + 1, _seen=_seen)
+                snap_val, _ = _plain_snapshot(
+                    item, max_nodes=max_nodes, max_bytes=max_bytes,
+                    _depth=_depth + 1, _seen=_seen, _state=_state,
+                )
+                _account_bytes(_state, 1, max_bytes)
                 out_tuple.append(snap_val)
-                size += vsize + 1
-            return out_tuple, size
+            return out_tuple, _state["bytes"]
         finally:
             _seen.discard(obj_id)
-    if isinstance(value, str):
-        return str.__str__(value), len(str.__str__(value))
-    if isinstance(value, bool):
-        return bool(value), 5
-    if isinstance(value, int):
-        return int.__int__(value), 8
-    if isinstance(value, float):
-        return float.__float__(value), 8
-    if isinstance(value, (bytes, bytearray)):
-        marker = f"<bytes:{len(value)}>"
-        return marker, len(marker)
-    return f"<non-plain:{vtype.__name__}>", len(vtype.__name__) + 12
+    marker = f"<non-plain:{vtype.__name__}>"
+    _account_bytes(_state, len(marker), max_bytes)
+    return marker, _state["bytes"]
 
 
 @dataclass(frozen=True)
@@ -243,8 +285,6 @@ class ContextRun:
         self._recorder = recorder
         self._canonical_shadow_sink = canonical_shadow_sink
         self._shadow_dropped = 0
-        self._shadow_id_lock = threading.Lock()
-        self._pending_manifest_id: Optional[str] = None
         self._data = _RunData(RunState(self.id, request))
         # The newest usage object of the last request, until the thread reads it.
         self._usage: dict[str, Any] = {}
@@ -352,7 +392,6 @@ class ContextRun:
         size = len(json.dumps(snapshot, ensure_ascii=False).encode('utf-8'))
         self._later(lambda: setattr(self._data, 'rendered_messages', snapshot), size)
 
-    @_quietly
     def shadow_canonical(
         self,
         messages: Sequence[Mapping[str, Any]],
@@ -363,63 +402,77 @@ class ContextRun:
         session_id: str = "",
         prompt_slots: Sequence[Any] = (),
         manifest_id: str = "",
-    ) -> None:
+    ) -> Optional[str]:
         """Opt-in read-only canonical projection on an isolated shadow dispatcher.
 
-        Does nothing unless ``canonical_shadow_sink`` is configured. Never uses
-        ``copy.deepcopy`` on caller-owned objects, never shares ``Recorder``'s
-        FIFO/budget/worker thread, and never mutates ``incomplete``.
+        Returns the accepted per-request ``manifest_id`` only when shadow is
+        enabled and admitted to the shadow queue; returns ``None`` when off,
+        dropped, or failed. Never uses ``copy.deepcopy``, never triggers custom
+        ``__class__``/``__len__``/copy hooks, never shares ``Recorder``'s
+        FIFO/budget/worker thread, and never stores run-wide pending IDs.
         """
         sink = self._canonical_shadow_sink
         if sink is None:
-            return
-        if manifest_id:
-            linked_manifest_id = manifest_id
-        else:
-            linked_manifest_id = uuid.uuid4().hex
-            with self._shadow_id_lock:
-                self._pending_manifest_id = linked_manifest_id
-        snapshot, msg_bytes = _plain_snapshot(
-            list(list.__iter__(messages)) if isinstance(messages, list)
-            else list(tuple.__iter__(messages)) if isinstance(messages, tuple)
-            else list(messages or ())
-        )
-        tools_snapshot: Optional[list[Any]] = None
-        tool_bytes = 0
-        if tools:
-            raw_tools = (
-                list(list.__iter__(tools)) if isinstance(tools, list)
-                else list(tuple.__iter__(tools)) if isinstance(tools, tuple)
-                else list(tools)
+            return None
+        try:
+            state = {"nodes": 0, "bytes": 0}
+            snapshot, _ = _plain_snapshot(
+                messages,
+                max_nodes=_MAX_SHADOW_SNAPSHOT_NODES,
+                max_bytes=_MAX_SHADOW_WAITING_BODY_BYTES,
+                _state=state,
             )
-            tools_snapshot, tool_bytes = _plain_snapshot(raw_tools)
-        slots_snapshot = tuple(prompt_slots) if prompt_slots else ()
-        est_bytes = msg_bytes + tool_bytes
-
-        def work() -> None:
-            try:
-                from src.context.canonical import project_canonical_request
-
-                canonical = project_canonical_request(
-                    snapshot,
-                    request=self.request,
-                    run_id=self.id,
-                    session_id=session_id,
-                    tools=tools_snapshot,
-                    prompt_slots=slots_snapshot,
-                    provider=provider,
-                    model=model,
-                    manifest_id=linked_manifest_id,
+            tools_snapshot: Optional[list[Any]] = None
+            if tools is not None:
+                snapped_tools, _ = _plain_snapshot(
+                    tools,
+                    max_nodes=_MAX_SHADOW_SNAPSHOT_NODES,
+                    max_bytes=_MAX_SHADOW_WAITING_BODY_BYTES,
+                    _state=state,
                 )
-                sink(canonical)
-            except Exception as error:
-                # Shadow failures must never mark the real request Manifest incomplete.
-                logger.warning("[context-record] shadow_canonical failed: %s", type(error).__name__)
+                if type(snapped_tools) is list:
+                    tools_snapshot = snapped_tools
+            slots_snapshot = tuple(prompt_slots) if prompt_slots is not None else ()
+            est_bytes = state["bytes"]
+            linked_manifest_id = (
+                manifest_id
+                if (type(manifest_id) is str and manifest_id)
+                else uuid.uuid4().hex
+            )
 
-        self._recorder._put_shadow(self, work, est_bytes)
+            def work() -> None:
+                try:
+                    from src.context.canonical import project_canonical_request
 
-    def extensions(self) -> dict[str, Any]:
+                    canonical = project_canonical_request(
+                        snapshot if type(snapshot) is list else (),
+                        request=self.request,
+                        run_id=self.id,
+                        session_id=session_id,
+                        tools=tools_snapshot,
+                        prompt_slots=slots_snapshot,
+                        provider=provider,
+                        model=model,
+                        manifest_id=linked_manifest_id,
+                    )
+                    sink(canonical)
+                except Exception as error:
+                    # Shadow failures must never mark the real request Manifest incomplete.
+                    logger.warning("[context-record] shadow_canonical failed: %s", type(error).__name__)
+
+            admitted = self._recorder._put_shadow(self, work, est_bytes)
+            return linked_manifest_id if admitted else None
+        except _SnapshotLimitExceeded:
+            self._recorder._record_shadow_drop(self)
+            return None
+        except Exception as error:
+            logger.warning("[context-record] shadow_canonical failed: %s", type(error).__name__)
+            return None
+
+    def extensions(self, *, manifest_id: Optional[str] = None) -> dict[str, Any]:
         """Pass to the HTTP client with the request, so its hooks find this run."""
+        if type(manifest_id) is str and manifest_id:
+            return {EXTENSION_KEY: self, MANIFEST_ID_EXTENSION_KEY: manifest_id}
         return {EXTENSION_KEY: self}
 
     @_quietly
@@ -429,10 +482,11 @@ class ContextRun:
         sent_at = self._recorder.clock()
         self._usage = {}
         record_id = ""
-        if self._canonical_shadow_sink is not None:
-            with self._shadow_id_lock:
-                record_id = self._pending_manifest_id or ""
-                self._pending_manifest_id = None
+        raw_ext = getattr(request, "extensions", None)
+        if type(raw_ext) is dict:
+            candidate = raw_ext.get(MANIFEST_ID_EXTENSION_KEY)
+            if type(candidate) is str and candidate:
+                record_id = candidate
         self._later(lambda: self._save(body, sent_at, record_id=record_id), len(body))
 
     @_quietly
@@ -567,13 +621,18 @@ class Recorder:
                     self._busy = False
                     self._ready.notify_all()
 
-    def _put_shadow(self, run: ContextRun, work: Callable[[], None], size: int) -> None:
+    def _record_shadow_drop(self, run: ContextRun) -> None:
+        with self._shadow_ready:
+            self._shadow_dropped += 1
+            run._shadow_dropped += 1
+
+    def _put_shadow(self, run: ContextRun, work: Callable[[], None], size: int) -> bool:
         with self._shadow_ready:
             if (len(self._shadow_waiting) >= _MAX_SHADOW_WAITING_EVENTS
                     or self._shadow_waiting_bytes + size > _MAX_SHADOW_WAITING_BODY_BYTES):
                 self._shadow_dropped += 1
                 run._shadow_dropped += 1
-                return
+                return False
             self._shadow_waiting.append((run, work, size))
             self._shadow_waiting_bytes += size
             if self._shadow_thread is None or not self._shadow_thread.is_alive():
@@ -581,6 +640,7 @@ class Recorder:
                     target=self._empty_shadow, name="context-canonical-shadow", daemon=True)
                 self._shadow_thread.start()
             self._shadow_ready.notify_all()
+            return True
 
     def _empty_shadow(self) -> None:
         while True:

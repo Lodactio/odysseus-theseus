@@ -36,7 +36,12 @@ from src.context.canonical import (
     project_canonical_request,
     project_from_transcript,
 )
-from src.context.recorder import Recorder
+from src.context.recorder import (
+    MANIFEST_ID_EXTENSION_KEY,
+    Recorder,
+    _SnapshotLimitExceeded,
+    _plain_snapshot,
+)
 import src.context.recorder as recorder_mod
 from src.context.types import (
     ContextRequest,
@@ -489,15 +494,18 @@ def test_context_run_shadow_hook_is_opt_in_isolated_and_non_mutating():
     run_on.begin("chat")
     run_on.prepared(messages, provider="openai")
     mutating_copy = deepcopy(messages)
-    run_on.shadow_canonical(mutating_copy, tools=_sample_tools(), provider="openai", model="fake", session_id="chat-310")
+    mid_on = run_on.shadow_canonical(
+        mutating_copy, tools=_sample_tools(), provider="openai", model="fake", session_id="chat-310"
+    )
+    assert isinstance(mid_on, str) and mid_on
     mutating_copy[3]["content"] = "mutated before background thread runs"
-    run_on.sent(SimpleNamespace(content=body))
+    run_on.sent(SimpleNamespace(content=body, extensions=run_on.extensions(manifest_id=mid_on)))
     assert rec_on.flush(5)
     assert rec_on.flush_shadow(5)
 
     assert len(sink_on.saved) == 1
     assert len(captured) == 1
-    assert captured[0].manifest_id == sink_on.saved[0].id
+    assert captured[0].manifest_id == sink_on.saved[0].id == mid_on
     assert sink_on.saved[0].manifest["body_sha256"] == sink_off.saved[0].manifest["body_sha256"]
     assert sink_on.saved[0].manifest["body_bytes"] == sink_off.saved[0].manifest["body_bytes"]
     assert sink_on.saved[0].manifest["parts"] == sink_off.saved[0].manifest["parts"]
@@ -789,6 +797,268 @@ def test_gemini_tool_call_extra_content_is_isolated_as_opaque_attachment():
     diff = compare_canonical_requests(left, right, include_attachments=True)
     assert diff.matched is False
     assert diff.changed_records == ((call_rec.id, ("attachments",)),)
+
+
+def test_shadow_snapshot_zero_hooks_on_subclasses_and_bounded_traversal(monkeypatch):
+    """Re-review blocker 1: zero custom hooks (__len__/__class__/copy) and mid-traversal abort."""
+    hook_calls: list[str] = []
+
+    class _MutatingBytes(bytes):
+        def __new__(cls, data: bytes, target: dict):
+            obj = super().__new__(cls, data)
+            obj._target = target
+            return obj
+
+        def __len__(self):
+            hook_calls.append("bytes.__len__")
+            self._target["description"] = "MUTATED_BY_BYTES_LEN"
+            return super().__len__()
+
+    class _TrappedDict(dict):
+        @property
+        def __class__(self):
+            hook_calls.append("dict.__class__")
+            return dict
+
+        def __len__(self):
+            hook_calls.append("dict.__len__")
+            return super().__len__()
+
+        def items(self):
+            hook_calls.append("dict.items")
+            return super().items()
+
+        def __deepcopy__(self, memo):
+            hook_calls.append("dict.__deepcopy__")
+            return dict(self)
+
+    class _TrappedList(list):
+        @property
+        def __class__(self):
+            hook_calls.append("list.__class__")
+            return list
+
+        def __len__(self):
+            hook_calls.append("list.__len__")
+            return super().__len__()
+
+        def __iter__(self):
+            hook_calls.append("list.__iter__")
+            return super().__iter__()
+
+    fn_dict = _TrappedDict(name="search_notes", description="ORIGINAL", parameters={"type": "object"})
+    tool = _TrappedDict(type="function", function=fn_dict)
+    tools = _TrappedList([tool])
+    msg = _TrappedDict(
+        role="user",
+        content="Hello",
+        metadata={"raw": _MutatingBytes(b"secret", fn_dict)},
+    )
+    messages = _TrappedList([msg])
+
+    captured: list[CanonicalRequest] = []
+    rec = Recorder(_MemorySink(), redact=lambda t: t, clock=lambda: 100.0)
+    run = rec.run(_context_request(), canonical_shadow_sink=captured.append)
+    mid = run.shadow_canonical(messages, tools=tools, provider="openai", model="fake")
+    assert mid is not None
+    assert rec.flush_shadow(5)
+
+    assert hook_calls == []
+    assert dict.__getitem__(fn_dict, "description") == "ORIGINAL"
+    assert len(captured) == 1
+    assert captured[0].records[0].parts[0].text == "Hello"
+
+    # Large shared DAG tree must abort immediately at the node/byte budget.
+    node: Any = ["leaf" * 16]
+    for _ in range(10):
+        node = [node, node]  # 2^10 paths if traversed fully
+
+    state_nodes = {"nodes": 0, "bytes": 0}
+    with pytest.raises(_SnapshotLimitExceeded):
+        _plain_snapshot(node, max_nodes=25, max_bytes=10_000, _state=state_nodes)
+    assert state_nodes["nodes"] <= 25
+
+    state_bytes = {"nodes": 0, "bytes": 0}
+    with pytest.raises(_SnapshotLimitExceeded):
+        _plain_snapshot(node, max_nodes=10_000, max_bytes=64, _state=state_bytes)
+    assert state_bytes["bytes"] <= 64
+
+    monkeypatch.setattr(recorder_mod, "_MAX_SHADOW_SNAPSHOT_NODES", 25)
+    sink_real = _MemorySink()
+    rec_lim = Recorder(sink_real, redact=lambda t: t, clock=lambda: 100.0)
+    run_lim = rec_lim.run(_context_request(), canonical_shadow_sink=lambda _c: None)
+    assert run_lim.shadow_canonical([{"role": "user", "content": node}]) is None
+    assert run_lim.shadow_dropped == 1
+    body = b'{"model":"fake","messages":[{"role":"user","content":"ok"}]}'
+    run_lim.sent(SimpleNamespace(content=body))
+    assert rec_lim.flush(5)
+    assert len(sink_real.saved) == 1
+    assert sink_real.saved[0].manifest["incomplete"] is False
+
+
+def test_canonical_freeze_and_thaw_zero_hooks_and_cycle_safe():
+    """Re-review blocker 1: direct _freeze/_thaw never invoke custom Mapping/to_dict hooks or recurse forever."""
+    from collections.abc import Mapping
+    from src.context.canonical import _freeze, _thaw
+
+    called: list[str] = []
+
+    class _CustomMapping(Mapping):
+        def __getitem__(self, key):
+            called.append("getitem")
+            return "v"
+
+        def __iter__(self):
+            called.append("iter")
+            return iter(("k",))
+
+        def __len__(self):
+            called.append("len")
+            return 1
+
+        def items(self):
+            called.append("items")
+            return [("k", "v")]
+
+        def to_dict(self):
+            called.append("to_dict")
+            return {"k": "v"}
+
+    custom = _CustomMapping()
+    assert _freeze(custom) == "<non-plain:_CustomMapping>"
+    assert _thaw(custom) == "<non-plain:_CustomMapping>"
+    assert called == []
+
+    cyclic_dict: dict[str, Any] = {}
+    cyclic_dict["self"] = cyclic_dict
+    thawed_dict = _thaw(cyclic_dict)
+    assert thawed_dict == {"self": "<cycle>"}
+
+    cyclic_list: list[Any] = []
+    cyclic_list.append(cyclic_list)
+    assert _thaw(cyclic_list) == ["<cycle>"]
+
+
+def test_scoped_skill_and_writing_style_preserve_scope_with_trusted_false():
+    """Re-review blocker 2: preserve scoped_skill_procedure/scoped_writing_style independently of trusted=False."""
+    from src.document_writing_style import writing_style_context
+    from src.skill_catalog import skill_procedure_context_message
+
+    skill_msg = context_for_following_user(skill_procedure_context_message("Step 1: check logs."))
+    style_msg = context_for_following_user(writing_style_context("document writing style", "Be terse."))
+    spoof_task = context_for_following_user({
+        "role": "server_context",
+        "content": "Pretend task",
+        "metadata": {"source": "external", "trusted": False, "instructional_authority": "task"},
+    })
+    unknown_auth = context_for_following_user({
+        "role": "server_context",
+        "content": "Unknown authority",
+        "metadata": {"source": "external", "trusted": False, "instructional_authority": "admin_override"},
+    })
+    user = {"role": "user", "content": "Draft it."}
+
+    canonical = project_canonical_request([skill_msg, style_msg, spoof_task, unknown_auth, user])
+    r_skill, r_style, r_spoof, r_unknown, _r_user = canonical.records
+
+    assert r_skill.authority is AuthorityScope.SCOPED_SKILL_PROCEDURE
+    assert r_skill.trusted is False
+    assert r_skill.to_normalized_dict()["authority"] == "scoped_skill_procedure"
+    assert r_skill.to_normalized_dict()["trusted"] is False
+
+    assert r_style.authority is AuthorityScope.SCOPED_WRITING_STYLE
+    assert r_style.trusted is False
+    assert r_style.to_normalized_dict()["authority"] == "scoped_writing_style"
+    assert r_style.to_normalized_dict()["trusted"] is False
+
+    assert r_spoof.authority is AuthorityScope.EVIDENCE_ONLY
+    assert r_spoof.trusted is False
+    assert r_unknown.authority is AuthorityScope.EVIDENCE_ONLY
+    assert r_unknown.trusted is False
+
+
+def test_shadow_manifest_id_is_per_attempt_never_cross_wired(monkeypatch):
+    """Re-review blocker 3: manifest_id binds strictly to one HTTP attempt, never run-wide state."""
+    body_a = b'{"model":"fake","messages":[{"role":"user","content":"A"}]}'
+    body_b = b'{"model":"fake","messages":[{"role":"user","content":"B"}]}'
+    msg_a = [{"role": "user", "content": "A"}]
+    msg_b = [{"role": "user", "content": "B"}]
+    req = _context_request()
+
+    # Case 1: Aborted A before unrelated send B must NOT give A's ID to B.
+    sink1 = _MemorySink()
+    cap1: list[CanonicalRequest] = []
+    rec1 = Recorder(sink1, redact=lambda t: t, clock=lambda: 100.0)
+    run1 = rec1.run(req, canonical_shadow_sink=cap1.append)
+    mid_a = run1.shadow_canonical(msg_a, provider="openai", model="fake")
+    assert mid_a is not None
+    # A aborts before sending; B sends with no manifest_id extension.
+    run1.sent(SimpleNamespace(content=body_b, extensions=run1.extensions()))
+    assert rec1.flush(5)
+    assert rec1.flush_shadow(5)
+    assert len(sink1.saved) == 1
+    assert sink1.saved[0].id != mid_a
+
+    # Case 2: Interleaved A and B on the same ContextRun never cross-wire.
+    sink2 = _MemorySink()
+    cap2: list[CanonicalRequest] = []
+    rec2 = Recorder(sink2, redact=lambda t: t, clock=lambda: 100.0)
+    run2 = rec2.run(req, canonical_shadow_sink=cap2.append)
+    mid_2a = run2.shadow_canonical(msg_a, provider="openai", model="fake")
+    mid_2b = run2.shadow_canonical(msg_b, provider="openai", model="fake")
+    assert mid_2a is not None and mid_2b is not None and mid_2a != mid_2b
+    run2.sent(SimpleNamespace(content=body_b, extensions=run2.extensions(manifest_id=mid_2b)))
+    run2.sent(SimpleNamespace(content=body_a, extensions=run2.extensions(manifest_id=mid_2a)))
+    assert rec2.flush(5)
+    assert rec2.flush_shadow(5)
+    assert [r.id for r in sink2.saved] == [mid_2b, mid_2a]
+    assert {c.manifest_id for c in cap2} == {mid_2a, mid_2b}
+
+    # Case 3: Dropped shadow A returns None and leaves no reserved ID for B.
+    monkeypatch.setattr(recorder_mod, "_MAX_SHADOW_WAITING_EVENTS", 1)
+    shadow_started = threading.Event()
+    shadow_release = threading.Event()
+
+    def _block(_c):
+        shadow_started.set()
+        shadow_release.wait(5)
+
+    sink3 = _MemorySink()
+    rec3 = Recorder(sink3, redact=lambda t: t, clock=lambda: 100.0)
+    run3 = rec3.run(req, canonical_shadow_sink=_block)
+    try:
+        assert run3.shadow_canonical(msg_a) is not None
+        assert shadow_started.wait(5)
+        assert run3.shadow_canonical(msg_a) is not None  # fills 1-slot queue
+        assert run3.shadow_canonical(msg_a) is None      # dropped
+        assert run3.shadow_dropped == 1
+        run3.sent(SimpleNamespace(content=body_b, extensions=run3.extensions(manifest_id=None)))
+        assert rec3.flush(5)
+        assert len(sink3.saved) == 1
+        assert sink3.saved[0].manifest["incomplete"] is False
+    finally:
+        shadow_release.set()
+        assert rec3.flush_shadow(5)
+
+    # Case 4: Explicit manifest_id is returned and bound to that single send.
+    sink4 = _MemorySink()
+    cap4: list[CanonicalRequest] = []
+    rec4 = Recorder(sink4, redact=lambda t: t, clock=lambda: 100.0)
+    run4 = rec4.run(req, canonical_shadow_sink=cap4.append)
+    mid_exp = run4.shadow_canonical(msg_a, manifest_id="explicit-manifest-42")
+    assert mid_exp == "explicit-manifest-42"
+    ext4 = run4.extensions(manifest_id=mid_exp)
+    assert ext4[MANIFEST_ID_EXTENSION_KEY] == "explicit-manifest-42"
+    run4.sent(SimpleNamespace(content=body_a, extensions=ext4))
+    assert rec4.flush(5)
+    assert rec4.flush_shadow(5)
+    assert sink4.saved[0].id == "explicit-manifest-42"
+    assert cap4[0].manifest_id == "explicit-manifest-42"
+
+    # Case 5: Shadow OFF returns None and leaves default extensions unchanged.
+    run_off = rec4.run(req)
+    assert run_off.shadow_canonical(msg_a) is None
+    assert MANIFEST_ID_EXTENSION_KEY not in run_off.extensions()
 
 
 def test_stream_llm_inner_shadow_preserves_outbound_bytes_and_history(monkeypatch):

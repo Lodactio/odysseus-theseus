@@ -894,9 +894,12 @@ def _get_http_client() -> httpx.AsyncClient:
         )
     return _http_client
 
-def _recorded(context_run: Optional[ContextRun]) -> Dict:
+def _recorded(context_run: Optional[ContextRun], *, manifest_id: Optional[str] = None) -> Dict:
     """Client arguments that let the HTTP hooks record this request."""
-    return {"extensions": context_run.extensions()} if context_run is not None else {}
+    if context_run is None:
+        return {}
+    ext = context_run.extensions(manifest_id=manifest_id) if manifest_id else context_run.extensions()
+    return {"extensions": ext}
 
 
 def _usage_api(provider: str) -> str:
@@ -3774,11 +3777,12 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         return
     note_model_activity(target_url, model)
     degenerate_guard = _DegenerateStreamGuard(model)
+    shadow_manifest_id: Optional[str] = None
     if context_run is not None:
         context_run.prepared(messages, provider=provider)
         context_run.rendered(messages_copy)
         # Opt-in canonical shadow view only; does not fabricate PromptSlots here.
-        context_run.shadow_canonical(
+        shadow_manifest_id = context_run.shadow_canonical(
             messages,
             tools=tools,
             provider=provider,
@@ -3795,7 +3799,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         _responses_model_announced = False
         try:
             client = _get_http_client()
-            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout, **_recorded(context_run)) as r:
+            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout, **_recorded(context_run, manifest_id=shadow_manifest_id)) as r:
                 _clear_host_dead(target_url)
                 if r.status_code != 200:
                     raw = (await r.aread()).decode(errors="replace")
@@ -3923,7 +3927,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         _ollama_model_announced = False
         try:
             client = _get_http_client()
-            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout, **_recorded(context_run)) as r:
+            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout, **_recorded(context_run, manifest_id=shadow_manifest_id)) as r:
                 _clear_host_dead(target_url)
                 if r.status_code != 200:
                     raw = (await r.aread()).decode(errors="replace")
@@ -4026,7 +4030,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         _anth_block_type = ""
         try:
             client = _get_http_client()
-            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout, **_recorded(context_run)) as r:
+            async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout, **_recorded(context_run, manifest_id=shadow_manifest_id)) as r:
                 _clear_host_dead(target_url)
                 if r.status_code != 200:
                     raw = (await r.aread()).decode(errors="replace")
@@ -4220,7 +4224,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     try:
         client = _get_http_client()
         h = await apply_kimi_code_headers_async(client, h, target_url)
-        async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout, **_recorded(context_run)) as r:
+        async with client.stream('POST', target_url, json=payload, headers=h, timeout=stream_timeout, **_recorded(context_run, manifest_id=shadow_manifest_id)) as r:
             _clear_host_dead(target_url)
             if r.status_code != 200:
                 raw = (await r.aread()).decode(errors="replace")
