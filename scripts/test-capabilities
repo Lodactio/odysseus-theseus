@@ -19,12 +19,14 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import errno
 import hashlib
 import json
 import math
 import os
 import platform
 import re
+import select
 import shutil
 import signal
 import socket
@@ -48,9 +50,19 @@ EXIT_UNKNOWN = 21
 OUTPUT_LIMIT_BYTES = 256 * 1024
 # How much of a failed collection's output is passed on.
 COLLECTION_TAIL_BYTES = 4000
-# The longest pause between two looks at whether a child has exited.
+# The longest pause between two looks at whether a child has exited or exec finished.
 WAIT_STEP_SECONDS = 0.05
+# How long reaping waits after SIGKILL succeeds before reporting the child unreaped.
+REAP_TIMEOUT_SECONDS = 5.0
 TERMINATION_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+_RESTORED_SIGNALS = tuple(
+    sig for sig in (
+        getattr(signal, "SIGPIPE", None),
+        getattr(signal, "SIGXFZ", None),
+        getattr(signal, "SIGXFSZ", None),
+    )
+    if sig is not None
+)
 
 # The only variables a probe inherits: no application settings or credentials.
 PROBE_ENVIRONMENT = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "NODE_PATH", "PLAYWRIGHT_BROWSERS_PATH")
@@ -126,12 +138,121 @@ def _classify_error(error: dict) -> str:
     return "failed"
 
 
-def _kill_group(process: subprocess.Popen) -> None:
-    # The child leads its own session, so this reaches only what it started.
+class _Child:
+    """One child process started in its own process group (pgid == pid)."""
+
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.returncode: int | None = None
+        self.reaped = False
+        self.unwaitable = False
+
+
+def _prepare_exec(
+    argv: list[str], env: dict, cwd: Path
+) -> tuple[list[bytes], dict[bytes, bytes], bytes, tuple[bytes, ...]]:
+    """Encode arguments and search path before masking signals or forking."""
+    argv_bytes = [os.fsencode(arg) for arg in argv]
+    if not argv_bytes:
+        raise ValueError("argv must not be empty")
+    env_bytes = {}
+    for key, value in env.items():
+        raw_key = os.fsencode(key)
+        if b"=" in raw_key:
+            raise ValueError("illegal environment variable name")
+        env_bytes[raw_key] = os.fsencode(value)
+    cwd_bytes = os.fsencode(cwd)
+    executable = argv_bytes[0]
+    if os.fsencode(os.sep) in executable:
+        candidates = (executable,)
+    else:
+        candidates = tuple(
+            os.path.join(os.fsencode(directory), executable)
+            for directory in os.get_exec_path(env)
+        )
+    return argv_bytes, env_bytes, cwd_bytes, candidates
+
+
+def _child_exec(
+    argv_bytes: list[bytes],
+    env_bytes: dict[bytes, bytes],
+    cwd_bytes: bytes,
+    candidates: tuple[bytes, ...],
+    output_fd: int,
+    errpipe_read: int,
+    errpipe_write: int,
+    old_mask,
+) -> None:
+    """Run inside the forked child only; always exits via ``os._exit`` on failure."""
     try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except OSError:
-        pass
+        try:
+            os.setpgid(0, 0)
+        except OSError:
+            pass
+        for sig in _RESTORED_SIGNALS:
+            signal.signal(sig, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+        os.close(errpipe_read)
+        while output_fd < 3:
+            output_fd = os.dup(output_fd)
+        devnull_fd = os.open(os.devnull, os.O_RDONLY)
+        try:
+            if devnull_fd != 0:
+                os.dup2(devnull_fd, 0)
+            else:
+                os.set_inheritable(0, True)
+            os.dup2(output_fd, 1)
+            os.dup2(output_fd, 2)
+        finally:
+            if devnull_fd > 2:
+                os.close(devnull_fd)
+            if output_fd > 2:
+                os.close(output_fd)
+        os.chdir(cwd_bytes)
+        saved_error: OSError | None = None
+        for candidate in candidates:
+            try:
+                os.execve(candidate, argv_bytes, env_bytes)
+            except OSError as error:
+                if error.errno in (errno.ENOENT, errno.ENOTDIR):
+                    continue
+                if error.errno == errno.EACCES:
+                    if saved_error is None:
+                        saved_error = error
+                    continue
+                saved_error = error
+                break
+        errnum = saved_error.errno if saved_error and isinstance(saved_error.errno, int) else errno.ENOENT
+        os.write(errpipe_write, str(errnum).encode("ascii"))
+    except BaseException as error:
+        errnum = getattr(error, "errno", None)
+        if not isinstance(errnum, int):
+            errnum = 0
+        try:
+            os.write(errpipe_write, str(errnum).encode("ascii"))
+        except OSError:
+            pass
+    finally:
+        try:
+            os.close(errpipe_write)
+        except OSError:
+            pass
+        os._exit(127)
+
+
+def _kill_group(child: _Child) -> OSError | None:
+    """Signal the child's process group. Returns the error if signalling failed.
+
+    ``ProcessLookupError`` (ESRCH) means no process remains in the group.
+    Any other error (such as EPERM) means the group could not be signalled.
+    """
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+        return None
+    except ProcessLookupError:
+        return None
+    except OSError as error:
+        return error
 
 
 def _capture_file():
@@ -166,26 +287,102 @@ def _stop_held():
             sys.exit(128 + _Stop.number)
 
 
-def _has_exited(process: subprocess.Popen) -> bool:
-    """Whether a child has exited, without reaping it where that is possible.
+def _wait_exec(errpipe_read: int, deadline: float) -> tuple[bytes, bool, bool]:
+    """Read the child's exec handshake until EOF, timeout, or a held stop signal.
+
+    Returns ``(data, timed_out, stopped)``.
+    """
+    data = bytearray()
+    step = 0.001
+    while True:
+        if _Stop.number is not None:
+            return bytes(data), False, True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return bytes(data), True, False
+        ready, _, _ = select.select([errpipe_read], [], [], min(step, remaining))
+        step = min(step * 2, WAIT_STEP_SECONDS)
+        if not ready:
+            continue
+        part = os.read(errpipe_read, 4096)
+        if not part:
+            return bytes(data), False, False
+        data.extend(part)
+        if len(data) > 4096:
+            return bytes(data), False, False
+
+
+def _try_reap(child: _Child) -> bool:
+    """Reap the child without blocking if it has exited. True once resolved."""
+    if child.reaped:
+        return True
+    try:
+        done_pid, status = os.waitpid(child.pid, os.WNOHANG)
+    except ChildProcessError:
+        # SIGCHLD=SIG_IGN, SA_NOCLDWAIT, or another reaper discarded the status.
+        child.reaped = True
+        child.unwaitable = True
+        child.returncode = None
+        return True
+    if done_pid == child.pid:
+        child.reaped = True
+        child.returncode = os.waitstatus_to_exitcode(status)
+        return True
+    return False
+
+
+def _reap_bounded(child: _Child, kill_error: OSError | None, *, leader_exited: bool) -> None:
+    """Reap the child within a bound, or warn truthfully without hanging."""
+    if kill_error is not None:
+        code = errno.errorcode.get(kill_error.errno, type(kill_error).__name__)
+        # Without a way to signal the child, do not wait for it to exit on its own.
+        _try_reap(child)
+        scope = "descendants" if (leader_exited or child.reaped) else "child"
+        print(
+            f"warning: could not signal process group {child.pid} ({code}); {scope} may still be running",
+            file=sys.stderr,
+        )
+        return
+
+    reap_deadline = time.monotonic() + REAP_TIMEOUT_SECONDS
+    step = 0.001
+    while not _try_reap(child):
+        remaining = reap_deadline - time.monotonic()
+        if remaining <= 0:
+            print(
+                f"warning: child {child.pid} could not be reaped within {REAP_TIMEOUT_SECONDS}s; "
+                "it may still be running",
+                file=sys.stderr,
+            )
+            return
+        time.sleep(min(step, remaining))
+        step = min(step * 2, WAIT_STEP_SECONDS)
+
+
+def _has_exited(child: _Child) -> bool:
+    """Whether a child has exited, without reaping it where ``os.waitid`` exists.
 
     Its number is also its group's. Until it is reaped, no other process can be
     given that number, so ``_kill_group`` cannot reach a stranger.
     """
+    if child.reaped:
+        return True
     if not hasattr(os, "waitid"):  # macOS before Python 3.13: this reaps
-        return process.poll() is not None
+        return _try_reap(child)
     try:
-        return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
-    except ChildProcessError:  # the caller ignores SIGCHLD
+        return os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:  # the caller ignores SIGCHLD or another reaper took it
+        child.reaped = True
+        child.unwaitable = True
+        child.returncode = None
         return True
 
 
-def _wait_unreaped(process: subprocess.Popen, timeout: float) -> bool:
+def _wait_unreaped(child: _Child, deadline: float) -> bool:
     """Wait for a child to exit. False when time ran out or a stop signal is held."""
-    deadline = time.monotonic() + timeout
     step = 0.001
     while _Stop.number is None:
-        if _has_exited(process):
+        if _has_exited(child):
             return True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -195,24 +392,84 @@ def _wait_unreaped(process: subprocess.Popen, timeout: float) -> bool:
     return False
 
 
-def _run_bounded(argv: list[str], timeout: float, *, env: dict, cwd: Path, output) -> tuple[int, bool]:
+def _run_bounded(argv: list[str], timeout: float, *, env: dict, cwd: Path, output) -> tuple[int | None, bool]:
     """Run a child in a process group of its own, then end what is left in that group.
 
     A process that moved to another group or session is not reached. A stop
-    signal takes effect only after the group was signalled and the child reaped.
-    Returns ``Popen.returncode``, negative for a signal, and whether time ran out.
+    signal takes effect after the group is signalled and the child is reaped
+    (or reported unsignallable/unreaped within the cleanup bound).
+    The time limit starts before launch and covers through wait and reap.
+    Returns the child's exit code (negative for a signal, ``None`` when the
+    exit status could not be read) and whether time ran out.
     """
-    with _stop_held():
-        process = subprocess.Popen(
-            argv, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-            env=env, cwd=cwd, start_new_session=True,
-        )
+    deadline = time.monotonic() + timeout
+    argv_bytes, env_bytes, cwd_bytes, candidates = _prepare_exec(argv, env, cwd)
+    output_fd = output.fileno()
+    errpipe_read, errpipe_write = os.pipe()
+    low_fds: list[int] = []
+    try:
+        while errpipe_write < 3:
+            low_fds.append(errpipe_write)
+            errpipe_write = os.dup(errpipe_write)
+    except BaseException:
+        os.close(errpipe_read)
+        if errpipe_write not in low_fds:
+            os.close(errpipe_write)
+        raise
+    finally:
+        for fd in low_fds:
+            os.close(fd)
+
+    child: _Child | None = None
+    leader_exited = False
+    timed_out = False
+    errpipe_data = b""
+    try:
+        # Hold stop signals only from fork() through cleanup. Everything before
+        # fork() stays immediately interruptible; SIG_BLOCK across fork() ensures
+        # the child's PID and process group are recorded before a stop can run.
+        with _stop_held():
+            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, TERMINATION_SIGNALS)
+            try:
+                pid = os.fork()
+                if pid == 0:
+                    _child_exec(
+                        argv_bytes, env_bytes, cwd_bytes, candidates,
+                        output_fd, errpipe_read, errpipe_write, old_mask,
+                    )
+                child = _Child(pid)
+                try:
+                    os.setpgid(pid, pid)
+                except OSError:
+                    pass
+            finally:
+                os.close(errpipe_write)
+                errpipe_write = -1
+                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+            try:
+                errpipe_data, timed_out, stopped = _wait_exec(errpipe_read, deadline)
+                if not timed_out and not stopped and not errpipe_data:
+                    leader_exited = _wait_unreaped(child, deadline)
+                    timed_out = not leader_exited and _Stop.number is None
+            finally:
+                kill_error = _kill_group(child)
+                _reap_bounded(child, kill_error, leader_exited=leader_exited)
+    finally:
+        if errpipe_write >= 0:
+            os.close(errpipe_write)
+        os.close(errpipe_read)
+
+    if errpipe_data and not timed_out:
         try:
-            timed_out = not _wait_unreaped(process, timeout)
-        finally:
-            _kill_group(process)
-            process.wait()
-    return process.returncode, timed_out
+            errnum = int(errpipe_data.decode("ascii"))
+        except ValueError:
+            raise OSError("child exec failed")
+        if errnum > 0:
+            raise OSError(errnum, os.strerror(errnum))
+        raise OSError("child exec failed")
+
+    return child.returncode, timed_out
 
 
 def run_child(argv: list[str], timeout: float, *, env: dict, cwd: Path, exit_only: bool = False) -> dict:
@@ -239,6 +496,8 @@ def run_child(argv: list[str], timeout: float, *, env: dict, cwd: Path, exit_onl
 
     if timed_out:
         return outcome("timeout", raw_exit=raw_exit)
+    if raw_exit is None:
+        return outcome("unknown", raw_exit=None, reason="the child's exit status could not be read")
     if exit_only:
         if raw_exit == 0:
             return outcome("available", raw_exit=raw_exit)
@@ -621,7 +880,7 @@ def static_inventory(catalog: dict, root: Path = ROOT) -> dict:
 
 
 def collect_fixtures(python: str, targets: list[str], root: Path = ROOT, *,
-                     timeout: float | None = None) -> tuple[int, dict | None, bool]:
+                     timeout: float | None = None) -> tuple[int | None, dict | None, bool]:
     """Fixture counts from pytest's own collection. Runs no test or fixture.
 
     Returns pytest's raw exit status, the observation if there is one, and
@@ -731,6 +990,11 @@ def main(argv: list[str] | None = None) -> int:
         }
         if timed_out:
             print(f"collection did not finish within {limit} seconds", file=sys.stderr)
+        if code is None:
+            if not timed_out:
+                print("collection exit status could not be read", file=sys.stderr)
+            _emit(redact(inventory, ROOT), options.output)
+            return EXIT_UNKNOWN
         if code == 0 and observed is None:
             code = 1
     _emit(redact(inventory, ROOT), options.output)
@@ -739,6 +1003,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # A caller that ignores SIGCHLD makes the kernel discard exit statuses before
+    # they can be read; restore default handling so child results stay truthful.
+    if hasattr(signal, "SIGCHLD"):
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     for number in TERMINATION_SIGNALS:
         # A signal that the caller ignores stays ignored.
         if signal.getsignal(number) != signal.SIG_IGN:

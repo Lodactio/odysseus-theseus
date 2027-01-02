@@ -192,9 +192,14 @@ items per file and a hash of the node IDs. It does not list each item's closure.
 It exits with pytest's status. It ends collection after the catalog's limit
 (`--timeout SECONDS` overrides it).
 
-Each probe, and collection, runs in a process group of its own. When it ends,
-times out, or the command receives `SIGINT` or `SIGTERM`, the command kills that
-group and reaps its leader before it goes on or exits. This is not containment:
+Each probe, and collection, runs in a process group of its own. The time limit
+starts before launch and covers through wait and reap. When it ends, times out,
+or the command receives `SIGINT` or `SIGTERM`, the command kills that group and
+reaps its leader within a bound before it goes on or exits. If signalling or
+reaping fails, it prints a warning to stderr instead of hanging. An exit status
+that cannot be read is never reported as success or as available (collection
+exits `21`). The command restores default `SIGCHLD` handling at startup so an
+inherited `SIG_IGN` does not hide child statuses. This is not containment:
 
 - A process that moves to another group or session (`setsid`,
   `start_new_session`, most daemons) is not reached and keeps running.

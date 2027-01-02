@@ -294,7 +294,7 @@ def _command_line(entry: str, fake: Path, ending: str) -> list[str]:
 # Sends the signal to the command itself as it reaches ``point`` for the first
 # child that leads a group of its own: a probe, or the collection.
 _STOP_AT = """
-import os, pathlib, runpy, signal, subprocess, sys, time
+import os, pathlib, runpy, signal, subprocess, sys, threading, time
 point, number, record = sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3])
 sys.argv = sys.argv[4:]
 leaders, sent = set(), []
@@ -305,31 +305,33 @@ def stop(at):
         limit = time.monotonic() + 30
         while not record.exists():
             assert time.monotonic() < limit
-            time.sleep(0.01)
+            threading.Event().wait(0.01)
         sent.append(at)
         pathlib.Path(str(record) + ".sent").touch()
         os.kill(os.getpid(), number)
 
-execute, wait, killpg = subprocess.Popen._execute_child, subprocess.Popen.wait, os.killpg
+real_fork, real_waitpid, real_killpg = os.fork, os.waitpid, os.killpg
 
-def spawned(process, *args, **kwargs):
-    execute(process, *args, **kwargs)
-    if os.getpgid(process.pid) == process.pid:
-        leaders.add(process.pid)
+def forked():
+    pid = real_fork()
+    if pid > 0:
+        leaders.add(pid)
         stop("spawn")
+    return pid
 
 def signalled(group, sig):
     stop("before-kill")
-    killpg(group, sig)
+    result = real_killpg(group, sig)
     stop("after-kill")
+    return result
 
-def reaped(process, timeout=None):
-    if process.pid in leaders:
+def reaped(pid, options):
+    if pid in leaders:
         stop("before-reap")
-    code = wait(process, timeout)
-    if process.pid in leaders:
+    result = real_waitpid(pid, options)
+    if pid in leaders:
         stop("after-reap")
-    return code
+    return result
 
 run = subprocess.run
 
@@ -340,7 +342,7 @@ def listed(argv, *args, **kwargs):
     return run(argv, *args, **kwargs)
 
 subprocess.run = listed
-subprocess.Popen._execute_child, subprocess.Popen.wait, os.killpg = spawned, reaped, signalled
+os.fork, os.waitpid, os.killpg = forked, reaped, signalled
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
@@ -370,7 +372,7 @@ def test_a_first_stop_signal_at_any_boundary_leaves_no_process(tmp_path, entry, 
 # Interrupts ``_run_bounded`` before one bytecode instruction after another, from
 # the start of its child on. The named boundaries above cannot promise that.
 _SWEEP = """
-import json, os, pathlib, signal, subprocess, sys, time
+import json, os, pathlib, signal, sys, threading, time
 from tests.helpers.cli_loader import load_script
 cli = load_script("test-capabilities")
 script, number, fake, record, limit = (
@@ -380,13 +382,15 @@ script, number, fake, record, limit = (
 if sys.argv[5] == "no-waitid" and hasattr(os, "waitid"):
     del os.waitid
 children = []
-execute = subprocess.Popen._execute_child
+real_fork = os.fork
 
-def spawned(process, *args, **kwargs):
-    execute(process, *args, **kwargs)
-    children.append(process.pid)
+def forked():
+    pid = real_fork()
+    if pid > 0:
+        children.append(pid)
+    return pid
 
-subprocess.Popen._execute_child = spawned
+os.fork = forked
 interrupted = []
 while True:
     point = len(interrupted) + 1
@@ -403,7 +407,7 @@ while True:
             deadline = time.monotonic() + 30
             while not record.exists():
                 assert time.monotonic() < deadline
-                time.sleep(0.005)
+                threading.Event().wait(0.005)
             seen.append(None)
             if len(seen) == point:
                 os.kill(os.getpid(), number)
@@ -854,3 +858,274 @@ def test_a_child_left_by_a_finished_collection_does_not_survive_it(tmp_path):
         assert json.loads(done.stdout) == [0, 1, [False]]
     finally:
         _end_recorded(record)
+
+
+# Launch stalls, unsignallable/unreaped children, and ignored SIGCHLD (#308 slice A)
+
+
+@pytest.mark.parametrize("number", cli.TERMINATION_SIGNALS, ids=lambda n: n.name)
+@pytest.mark.parametrize("entry", ["preflight", "collection"])
+def test_a_stop_signal_during_stalled_prefork_exits_promptly(tmp_path, entry, number):
+    """Before fork there is no child to protect, so a stop signal exits right away."""
+    args = (
+        [str(SCRIPT), "preflight", "--python", sys.executable, "--timeout", "60"]
+        if entry == "preflight"
+        else [str(SCRIPT), "inventory", "--collect", "--python", sys.executable, "--timeout", "60"]
+    )
+    harness = (
+        "import os, runpy, subprocess, sys, threading\n"
+        "from tests.helpers.cli_loader import load_script\n"
+        "real_run = subprocess.run\n"
+        "def listed(argv, *a, **kw):\n"
+        "    if 'ls-files' in argv:\n"
+        "        return subprocess.CompletedProcess(argv, 0, stdout=b'tests/conftest.py\\0')\n"
+        "    return real_run(argv, *a, **kw)\n"
+        "subprocess.run = listed\n"
+        "cli = load_script('test-capabilities')\n"
+        "def stalled_prepare(*a, **kw):\n"
+        f"    threading.Timer(0.05, lambda: os.kill(os.getpid(), {int(number)})).start()\n"
+        "    threading.Event().wait(60)\n"
+        "cli._prepare_exec = stalled_prepare\n"
+        f"sys.argv = {args!r}\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    # Run directly against the module's __main__ setup so the hook stays active.
+    harness = harness.replace(
+        "runpy.run_path(sys.argv[0], run_name='__main__')",
+        "import signal\n"
+        "for sig in cli.TERMINATION_SIGNALS:\n"
+        "    if signal.getsignal(sig) != signal.SIG_IGN:\n"
+        "        signal.signal(sig, cli._exit_on_signal)\n"
+        "raise SystemExit(cli.main(sys.argv[1:]))",
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", harness],
+        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+    )
+
+    assert done.returncode == 128 + number
+
+
+@pytest.mark.parametrize("mode", ["timeout", "SIGINT", "SIGTERM"])
+def test_a_child_suspended_before_exec_is_bounded_and_ended(tmp_path, mode):
+    """A child stopped between fork and exec leaves the handshake pipe open."""
+    record = tmp_path / "child_pid"
+    harness = (
+        "import json, os, pathlib, signal, sys, threading\n"
+        "from tests.helpers.cli_loader import load_script\n"
+        "cli = load_script('test-capabilities')\n"
+        "real_exec = cli._child_exec\n"
+        f"record = pathlib.Path({str(record)!r})\n"
+        "def paused_exec(*args, **kwargs):\n"
+        "    record.write_text(str(os.getpid()))\n"
+        "    os.kill(os.getpid(), signal.SIGSTOP)\n"
+        "    return real_exec(*args, **kwargs)\n"
+        "cli._child_exec = paused_exec\n"
+        "for sig in cli.TERMINATION_SIGNALS:\n"
+        "    signal.signal(sig, cli._exit_on_signal)\n"
+        f"mode = {mode!r}\n"
+        "limit = 0.2 if mode == 'timeout' else 60\n"
+        "if mode != 'timeout':\n"
+        "    sig = getattr(signal, mode)\n"
+        "    def send():\n"
+        "        while not record.exists():\n"
+        "            threading.Event().wait(0.01)\n"
+        "        os.kill(os.getpid(), sig)\n"
+        "    threading.Thread(target=send, daemon=True).start()\n"
+        f"result = cli.run_child([sys.executable, '-I', '-c', 'pass'], limit, env={{}}, cwd=pathlib.Path({str(ROOT)!r}))\n"
+        "print(json.dumps(result))\n"
+    )
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", harness],
+            cwd=ROOT, capture_output=True, text=True, timeout=15,
+        )
+
+        assert record.exists(), f"child never reached pre-exec pause: {done.stderr}"
+        _assert_ends(int(record.read_text()))
+        if mode == "timeout":
+            assert done.returncode == 0, done.stderr
+            result = json.loads(done.stdout)
+            assert (result["status"], result["availability"], result["raw_exit"]) == (
+                "timeout", "unavailable", -signal.SIGKILL
+            )
+        else:
+            assert done.returncode == 128 + getattr(signal, mode), done.stderr
+    finally:
+        _end_recorded(record)
+
+
+@pytest.mark.parametrize("number", cli.TERMINATION_SIGNALS, ids=lambda n: n.name)
+def test_stop_with_unsignallable_group_warns_and_exits_instead_of_hanging(tmp_path, number):
+    record = tmp_path / "pids"
+    fake = _fake_python(tmp_path, record, _HANG)
+    harness = (
+        "import errno, os, pathlib, signal, sys, threading\n"
+        "from tests.helpers.cli_loader import load_script\n"
+        "cli = load_script('test-capabilities')\n"
+        "def deny(pgid, sig):\n"
+        "    raise PermissionError(errno.EPERM, 'Operation not permitted')\n"
+        "os.killpg = deny\n"
+        "for sig in cli.TERMINATION_SIGNALS:\n"
+        "    signal.signal(sig, cli._exit_on_signal)\n"
+        f"record = pathlib.Path({str(record)!r})\n"
+        "def send():\n"
+        "    while not record.exists():\n"
+        "        threading.Event().wait(0.01)\n"
+        f"    os.kill(os.getpid(), {int(number)})\n"
+        "threading.Thread(target=send, daemon=True).start()\n"
+        f"raise SystemExit(cli.main(['preflight', '--python', {str(fake)!r}, '--timeout', '60']))\n"
+    )
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", harness],
+            cwd=ROOT, capture_output=True, text=True, timeout=15,
+        )
+
+        assert done.returncode == 128 + number
+        assert "EPERM" in done.stderr and "may still be running" in done.stderr
+    finally:
+        _end_recorded(record)
+
+
+def test_normal_exit_with_unsignallable_group_keeps_real_status_and_warns(monkeypatch, capsys):
+    def deny(pgid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(cli.os, "killpg", deny)
+    check = _raw(
+        f"print({cli.REPORT_MARKER!r} + '{{\"ok\": true, \"facts\": {{}}}}'); raise SystemExit(7)"
+    )
+
+    err = capsys.readouterr().err
+    assert (check["availability"], check["status"], check["raw_exit"]) == ("unavailable", "failed", 7)
+    assert "EPERM" in err and "descendants may still be running" in err
+
+
+def test_timeout_with_unsignallable_group_reports_timeout_with_unknown_exit(tmp_path, monkeypatch, capsys):
+    record = tmp_path / "pids"
+    fake = _fake_python(tmp_path, record, _HANG)
+
+    def deny(pgid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(cli.os, "killpg", deny)
+    try:
+        check = cli.run_child([str(fake)], 0.2, env={}, cwd=ROOT)
+
+        err = capsys.readouterr().err
+        assert (check["availability"], check["status"], check["raw_exit"]) == ("unavailable", "timeout", None)
+        assert "EPERM" in err and "child may still be running" in err
+    finally:
+        _end_recorded(record)
+
+
+def test_stuck_reap_is_bounded_and_warns_instead_of_hanging(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "REAP_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(cli.os, "waitpid", lambda pid, opts: (0, 0))
+    child = cli._Child(123456)
+
+    cli._reap_bounded(child, None, leader_exited=False)
+
+    err = capsys.readouterr().err
+    assert not child.reaped
+    assert child.returncode is None
+    assert "could not be reaped" in err
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGCHLD"), reason="requires POSIX SIGCHLD")
+def test_inherited_sigchld_ignored_preserves_probe_failure_in_cli(tmp_path):
+    fake = tmp_path / "python"
+    fake.write_text(
+        f"#!/bin/sh\necho '{cli.REPORT_MARKER}{{\"ok\": true, \"facts\": {{}}}}'\nexit 7\n"
+    )
+    fake.chmod(0o755)
+    output = tmp_path / "preflight.json"
+    launcher = (
+        "import os, signal, sys\n"
+        "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
+        f"os.execv(sys.executable, [sys.executable, {str(SCRIPT)!r}, 'preflight', "
+        f"'--python', {str(fake)!r}, '--output', {str(output)!r}])\n"
+    )
+
+    done = subprocess.run(
+        [sys.executable, "-c", launcher], cwd=ROOT, capture_output=True, text=True, timeout=60
+    )
+
+    report = json.loads(output.read_text())
+    check = report["checks"]["runtime.pytest"]
+    assert done.returncode == cli.EXIT_UNAVAILABLE == 20
+    assert (check["availability"], check["status"], check["raw_exit"]) == ("unavailable", "failed", 7)
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGCHLD"), reason="requires POSIX SIGCHLD")
+def test_inherited_sigchld_ignored_preserves_collection_failure_in_cli(tmp_path):
+    project = _project(tmp_path, "import no_such_module_308\n")
+    output = tmp_path / "inventory.json"
+    launcher = (
+        "import os, signal, sys\n"
+        "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
+        f"os.execv(sys.executable, [sys.executable, {str(SCRIPT)!r}, 'inventory', '--collect', "
+        f"'--python', sys.executable, '--output', {str(output)!r}, {str(project)!r}])\n"
+    )
+
+    done = subprocess.run(
+        [sys.executable, "-c", launcher], cwd=ROOT, capture_output=True, text=True, timeout=60
+    )
+
+    report = json.loads(output.read_text())
+    assert done.returncode == pytest.ExitCode.INTERRUPTED
+    assert report["collection"]["pytest_exit"] == pytest.ExitCode.INTERRUPTED
+    assert "no_such_module_308" in done.stderr
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGCHLD"), reason="requires POSIX SIGCHLD")
+def test_direct_call_under_sigchld_ignored_never_reports_success(tmp_path):
+    """Bypassing __main__ with SIGCHLD ignored still never fabricates exit 0."""
+    project = _project(tmp_path, "import no_such_module_308\n")
+    output = tmp_path / "inventory.json"
+    harness = (
+        "import json, pathlib, signal, sys\n"
+        "from tests.helpers.cli_loader import load_script\n"
+        "cli = load_script('test-capabilities')\n"
+        "signal.signal(signal.SIGCHLD, signal.SIG_IGN)\n"
+        f"probe = cli.run_child([sys.executable, '-I', '-c', "
+        f"\"print({cli.REPORT_MARKER!r} + '{{\\\"ok\\\": true, \\\"facts\\\": {{}}}}'); raise SystemExit(7)\"], "
+        f"10, env={{}}, cwd=pathlib.Path({str(ROOT)!r}))\n"
+        f"exit_only = cli.run_child([sys.executable, '-I', '-c', 'raise SystemExit(0)'], "
+        f"10, env={{}}, cwd=pathlib.Path({str(ROOT)!r}), exit_only=True)\n"
+        f"coll_exit = cli.main(['inventory', '--collect', '--python', sys.executable, "
+        f"'--output', {str(output)!r}, {str(project)!r}])\n"
+        "print(json.dumps({'probe': probe, 'exit_only': exit_only, 'coll_exit': coll_exit}))\n"
+    )
+
+    done = subprocess.run(
+        [sys.executable, "-c", harness], cwd=ROOT, capture_output=True, text=True, timeout=60
+    )
+
+    assert done.returncode == 0, done.stderr
+    result = json.loads(done.stdout)
+    assert (result["probe"]["availability"], result["probe"]["status"], result["probe"]["raw_exit"]) == (
+        "unknown", "unknown", None
+    )
+    assert (result["exit_only"]["availability"], result["exit_only"]["status"], result["exit_only"]["raw_exit"]) == (
+        "unknown", "unknown", None
+    )
+    report = json.loads(output.read_text())
+    assert result["coll_exit"] == cli.EXIT_UNKNOWN == 21
+    assert report["collection"]["pytest_exit"] is None
+    assert "exit status could not be read" in done.stderr
+
+
+def test_exec_errors_and_path_lookup(tmp_path):
+    not_exec = tmp_path / "not_exec"
+    not_exec.write_text("#!/bin/sh\nexit 0\n")
+    not_exec.chmod(0o644)
+    tool = tmp_path / "mytool"
+    tool.write_text("#!/bin/sh\nexit 0\n")
+    tool.chmod(0o755)
+
+    assert cli.run_child([str(tmp_path / "missing")], 5, env={}, cwd=ROOT)["status"] == "absent"
+    assert cli.run_child([str(not_exec)], 5, env={}, cwd=ROOT)["status"] == "permission_denied"
+    assert cli.run_child([str(tool)], 5, env={}, cwd=tmp_path / "no_such_dir")["status"] == "absent"
+    assert cli.run_child(["mytool"], 5, env={"PATH": str(tmp_path)}, cwd=ROOT, exit_only=True)["status"] == "available"
