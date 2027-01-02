@@ -215,7 +215,8 @@ def test_slot_whose_run_already_finished_moves_on_instead_of_rerunning(monkeypat
 
 def test_startup_records_missed_monthly_slot_but_still_catches_up_weekly(monkeypatch, task_db):
     factory, _ = task_db
-    now = ts._utcnow().replace(microsecond=0)
+    now = NOW
+    monkeypatch.setattr(ts, "_utcnow", lambda: now)
     _add_task(factory, id="monthly", schedule="monthly", scheduled_day=1, next_run=now - timedelta(days=20))
     _add_task(factory, id="weekly", schedule="weekly", scheduled_day=0, next_run=now - timedelta(days=20))
     monkeypatch.setattr("src.task_scheduler.asyncio.create_task", lambda coro: coro.close())
