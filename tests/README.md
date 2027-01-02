@@ -189,20 +189,52 @@ mentions are candidates for review, not proven requirements. `--collect` adds
 totals from pytest's own collection, running no test or fixture: for each
 fixture the number of items and files whose fixture closure includes it, the
 items per file and a hash of the node IDs. It does not list each item's closure.
-It exits with pytest's status. It ends collection after the catalog's limit
-(`--timeout SECONDS` overrides it).
+It exits with pytest's status, or `21` when the exit status could not be read
+or cleanup of a zero-exit collection could not be confirmed. It ends collection
+after the catalog's limit (`--timeout SECONDS` overrides it).
 
-Each probe, and collection, runs in a process group of its own. When it ends,
-times out, or the command receives `SIGINT` or `SIGTERM`, the command kills that
-group and reaps its leader before it goes on or exits. This is not containment:
+Each probe, and collection, runs through Python's standard
+`subprocess.Popen(start_new_session=True)` with default descriptor closing. Its
+per-child time limit starts after `Popen` returns. Cleanup uses a separate
+bounded budget (`CLEANUP_TIMEOUT_SECONDS = 5.0`, owned by
+`scripts/test-capabilities`), and no wait is unbounded on any path, including
+after a successful group signal.
 
+When a probe or collection ends, times out, or the command receives `SIGINT` or
+`SIGTERM`, the command records the first stop signal the handler observes,
+preserves inherited ignored or blocked signals, and prevents later handled stops
+from overriding it or interrupting cleanup. A stop pending when `Popen` returns
+goes straight to bounded cleanup and then exits `130` or `143`. Default
+`SIGCHLD` is restored at CLI entry so inherited `SIG_IGN` cannot discard exit
+statuses; a lost status is never turned into success (`raw_exit: null` /
+`pytest_exit: null` with `unknown`, or `timeout` with `raw_exit: null`).
+
+If signalling the process group genuinely fails (not `ESRCH`), the command tries
+a direct `SIGKILL` of the leader only while it is still demonstrably the
+command's own live unreaped child, never a reaped or unowned ID. If cleanup
+cannot be confirmed, the JSON report marks `cleanup_confirmed: false` with
+`cleanup_error`, and an otherwise green required probe or collection becomes
+`unknown` and exits `21` while keeping any known raw exit status (including
+nonzero pytest) and any observed timeout separately.
+
+This is not containment:
+
+- The per-child budget is not a whole-command deadline and does not bound
+  initial `Popen` launch, signal delivery, other preflight work, or every OS
+  call. A stop signal delivered while `Popen` is still starting may be delayed
+  until `Popen` returns.
 - A process that moves to another group or session (`setsid`,
   `start_new_session`, most daemons) is not reached and keeps running.
-- Ending the command in any other way, such as `SIGHUP` or `SIGKILL`, does not
-  kill the group.
-- Where Python has no `os.waitid` (macOS before 3.13), a child that exits is
-  reaped before its group is signalled, so its number is not held back from
-  reuse in between.
+- Ending the command in any other way, such as `SIGHUP` or `SIGKILL`, skips
+  cleanup. A plain outer timeout bounds waiting for the CLI, subject to OS
+  scheduling, while a probe in its own session can remain alive as an orphan.
+- A leader or group that cannot be signalled or reaped within
+  `CLEANUP_TIMEOUT_SECONDS` can survive (or stay a zombie while the parent
+  remains alive).
+- Where Python has no `os.waitid` (such as macOS before 3.13), a child that
+  exits is reaped before its group is signalled, so its numeric ID is not held
+  back from reuse in between; that path does not carry the same ownership
+  guarantee and is not natively verified here (see issue #314).
 
 ```bash
 ./venv/bin/python scripts/test-capabilities inventory --collect --output inventory.json

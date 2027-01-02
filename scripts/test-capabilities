@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import errno
 import hashlib
 import json
 import math
@@ -50,6 +51,9 @@ OUTPUT_LIMIT_BYTES = 256 * 1024
 COLLECTION_TAIL_BYTES = 4000
 # The longest pause between two looks at whether a child has exited.
 WAIT_STEP_SECONDS = 0.05
+# Separate bounded budget for signalling and reaping a child after execution stops.
+# Single authoritative owner: scripts/test-capabilities (documented in tests/README.md).
+CLEANUP_TIMEOUT_SECONDS = 5.0
 TERMINATION_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 # The only variables a probe inherits: no application settings or credentials.
@@ -126,12 +130,20 @@ def _classify_error(error: dict) -> str:
     return "failed"
 
 
-def _kill_group(process: subprocess.Popen) -> None:
-    # The child leads its own session, so this reaches only what it started.
+def _kill_group(process: subprocess.Popen) -> str | None:
+    """Signal the child's process group (its own session).
+
+    Returns ``None`` if the group was signalled or is already empty (``ESRCH``).
+    Returns an error label (e.g. ``"EPERM"``) on a genuine signal failure.
+    The caller must verify ownership before calling this.
+    """
     try:
         os.killpg(process.pid, signal.SIGKILL)
-    except OSError:
-        pass
+        return None
+    except ProcessLookupError:
+        return None
+    except OSError as error:
+        return errno.errorcode.get(error.errno, type(error).__name__)
 
 
 def _capture_file():
@@ -143,7 +155,7 @@ def _capture_file():
 
 
 class _Stop:
-    """A stop signal that arrives while a child runs is noted here, not raised.
+    """The first stop signal observed while a child runs is noted here, not raised.
 
     Raising between any two instructions could leave ``_run_bounded`` after it
     started a child and before it ended that child's group.
@@ -166,60 +178,217 @@ def _stop_held():
             sys.exit(128 + _Stop.number)
 
 
-def _has_exited(process: subprocess.Popen) -> bool:
-    """Whether a child has exited, without reaping it where that is possible.
+def _poll_leader(process: subprocess.Popen) -> tuple[str, int | None]:
+    """Check whether a child is still owned, without reaping when ``os.waitid`` exists.
 
+    Returns ``("alive", None)``, ``("exited", code_or_none)``, or ``("lost", None)``.
     Its number is also its group's. Until it is reaped, no other process can be
-    given that number, so ``_kill_group`` cannot reach a stranger.
+    given that number, so ``_kill_group`` cannot reach a stranger. On platforms
+    without ``os.waitid`` (macOS before Python 3.13), ``os.waitpid(WNOHANG)``
+    reaps an exited leader before its group is signalled.
     """
-    if not hasattr(os, "waitid"):  # macOS before Python 3.13: this reaps
-        return process.poll() is not None
+    if process.returncode is not None:
+        return "exited", process.returncode
+    if hasattr(os, "waitid"):
+        try:
+            info = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:  # caller ignores SIGCHLD or another reaper took it
+            return "lost", None
+        return ("exited", None) if info is not None else ("alive", None)
     try:
-        return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
-    except ChildProcessError:  # the caller ignores SIGCHLD
-        return True
+        pid, status = os.waitpid(process.pid, os.WNOHANG)
+    except ChildProcessError:
+        return "lost", None
+    if pid == 0:
+        return "alive", None
+    code = os.waitstatus_to_exitcode(status)
+    process.returncode = code
+    return "exited", code
 
 
-def _wait_unreaped(process: subprocess.Popen, timeout: float) -> bool:
-    """Wait for a child to exit. False when time ran out or a stop signal is held."""
+def _wait_unreaped(process: subprocess.Popen, timeout: float) -> tuple[str, int | None]:
+    """Wait for a child to exit.
+
+    Returns ``("exited", code_or_none)``, ``("lost", None)``, ``("stopped", None)``,
+    or ``("timeout", None)``.
+    """
     deadline = time.monotonic() + timeout
     step = 0.001
     while _Stop.number is None:
-        if _has_exited(process):
-            return True
+        state, code = _poll_leader(process)
+        if state in ("exited", "lost"):
+            return state, code
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            break
+            return "timeout", None
         time.sleep(min(step, remaining))
         step = min(step * 2, WAIT_STEP_SECONDS)
-    return False
+    return "stopped", None
 
 
-def _run_bounded(argv: list[str], timeout: float, *, env: dict, cwd: Path, output) -> tuple[int, bool]:
-    """Run a child in a process group of its own, then end what is left in that group.
+def _reap_bounded(process: subprocess.Popen, timeout: float | None = None) -> tuple[str, int | None]:
+    """Reap a child within ``timeout`` seconds (defaults to ``CLEANUP_TIMEOUT_SECONDS``).
 
-    A process that moved to another group or session is not reached. A stop
-    signal takes effect only after the group was signalled and the child reaped.
-    Returns ``Popen.returncode``, negative for a signal, and whether time ran out.
+    Returns ``("reaped", exit_code)``, ``("lost", None)``, or ``("timeout", None)``.
+    """
+    if process.returncode is not None:
+        return "reaped", process.returncode
+    if timeout is None:
+        timeout = CLEANUP_TIMEOUT_SECONDS
+    deadline = time.monotonic() + timeout
+    step = 0.001
+    while True:
+        try:
+            pid, status = os.waitpid(process.pid, os.WNOHANG)
+        except ChildProcessError:
+            return "lost", None
+        if pid != 0:
+            code = os.waitstatus_to_exitcode(status)
+            process.returncode = code
+            return "reaped", code
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "timeout", None
+        time.sleep(min(step, remaining))
+        step = min(step * 2, WAIT_STEP_SECONDS)
+
+
+def _kill_owned_leader(process: subprocess.Popen) -> tuple[str, int | None, str | None]:
+    """Best-effort SIGKILL of the leader only while it is still our live child.
+
+    Returns ``(state, exit_code, error_label)``; ``error_label`` is set only on
+    a non-ESRCH ``OSError`` from ``os.kill``.
+    """
+    state, code = _poll_leader(process)
+    if state != "alive":
+        return state, code, None
+    try:
+        os.kill(process.pid, signal.SIGKILL)
+        return state, code, None
+    except ProcessLookupError:
+        return "exited", code, None
+    except OSError as error:
+        return state, code, errno.errorcode.get(error.errno, type(error).__name__)
+
+
+def _cleanup_child(
+    process: subprocess.Popen, *, ownership_lost: bool
+) -> tuple[int | None, str | None]:
+    """Signal the child group and reap the leader within ``CLEANUP_TIMEOUT_SECONDS``.
+
+    Returns ``(raw_exit, cleanup_error)`` where ``cleanup_error`` is ``None``
+    only when cleanup was confirmed.
+    """
+    if ownership_lost:
+        print(
+            f"warning: child {process.pid} ownership was lost (ECHILD); skipping signal and reap",
+            file=sys.stderr,
+        )
+        return None, "child ownership was lost (ECHILD)"
+
+    state, raw_exit = _poll_leader(process)
+    if state == "lost":
+        print(
+            f"warning: child {process.pid} ownership was lost (ECHILD); skipping signal and reap",
+            file=sys.stderr,
+        )
+        return None, "child ownership was lost (ECHILD)"
+
+    cleanup_error = None
+    group_error = _kill_group(process)
+    leader_error = None
+    if group_error is not None:
+        cleanup_error = f"group signal failed ({group_error})"
+        if state == "alive":
+            state, raw_exit, leader_error = _kill_owned_leader(process)
+            if state == "lost":
+                print(
+                    f"warning: group signal failed for child {process.pid} ({group_error}); "
+                    "child ownership was lost before leader fallback",
+                    file=sys.stderr,
+                )
+                return None, f"group signal failed ({group_error}); ownership lost"
+
+    if process.returncode is None:
+        reap_state, reaped_code = _reap_bounded(process, CLEANUP_TIMEOUT_SECONDS)
+        if reap_state == "reaped":
+            raw_exit = reaped_code
+        elif reap_state == "lost":
+            raw_exit = None
+            reason = "child ownership was lost during reap (ECHILD)"
+            cleanup_error = f"{cleanup_error}; {reason}" if cleanup_error else reason
+        else:
+            reason = f"child could not be reaped within {CLEANUP_TIMEOUT_SECONDS}s"
+            cleanup_error = f"{cleanup_error}; {reason}" if cleanup_error else reason
+    else:
+        raw_exit = process.returncode
+
+    if group_error is not None:
+        if leader_error is not None:
+            cleanup_error = f"{cleanup_error}; leader signal failed ({leader_error})"
+        if process.returncode is not None:
+            print(
+                f"warning: group signal failed for child {process.pid} ({group_error}); "
+                "descendants may still be running",
+                file=sys.stderr,
+            )
+        else:
+            leader_detail = f" and leader signal failed ({leader_error})" if leader_error else ""
+            print(
+                f"warning: group signal failed for child {process.pid} ({group_error})"
+                f"{leader_detail}; child may still be running",
+                file=sys.stderr,
+            )
+        return raw_exit, cleanup_error
+
+    if cleanup_error is not None:
+        print(
+            f"warning: child {process.pid} {cleanup_error}; child may still be running",
+            file=sys.stderr,
+        )
+        return raw_exit, cleanup_error
+
+    return raw_exit, None
+
+
+def _run_bounded(
+    argv: list[str], timeout: float, *, env: dict, cwd: Path, output
+) -> tuple[int | None, bool, str | None]:
+    """Run a child in its own session, then end what is left in that group.
+
+    The per-child ``timeout`` starts after ``Popen`` returns; cleanup uses the
+    separate ``CLEANUP_TIMEOUT_SECONDS`` budget. A process that moved to
+    another group or session is not reached. A delivered stop signal takes
+    effect only after bounded cleanup returns; a stop pending when ``Popen``
+    returns goes straight to cleanup. Returns ``(raw_exit, timed_out, cleanup_error)``,
+    where ``raw_exit`` is negative for a signal and ``None`` when lost or unreaped.
     """
     with _stop_held():
         process = subprocess.Popen(
             argv, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
             env=env, cwd=cwd, start_new_session=True,
         )
+        timed_out = False
+        ownership_lost = False
         try:
-            timed_out = not _wait_unreaped(process, timeout)
+            if _Stop.number is None:
+                wait_state, _ = _wait_unreaped(process, timeout)
+                if wait_state == "timeout":
+                    timed_out = True
+                elif wait_state == "lost":
+                    ownership_lost = True
         finally:
-            _kill_group(process)
-            process.wait()
-    return process.returncode, timed_out
+            raw_exit, cleanup_error = _cleanup_child(process, ownership_lost=ownership_lost)
+    return raw_exit, timed_out, cleanup_error
 
 
 def run_child(argv: list[str], timeout: float, *, env: dict, cwd: Path, exit_only: bool = False) -> dict:
     """Run one probe with a time limit and keep its raw exit status.
 
-    ``raw_exit`` is ``Popen.returncode``: negative for a signal. With
-    ``exit_only`` the child prints no report and its status is the result.
+    ``raw_exit`` is ``Popen.returncode`` (negative for a signal) or ``None`` if
+    status could not be read. With ``exit_only`` the child prints no report and
+    its status is the result. Unconfirmed cleanup turns an otherwise green
+    result into ``unknown`` while keeping the known raw status separately.
     """
     try:
         capture = _capture_file()
@@ -227,7 +396,7 @@ def run_child(argv: list[str], timeout: float, *, env: dict, cwd: Path, exit_onl
         return outcome("unknown", raw_exit=None, reason="no place to capture the probe's output")
     with capture as output:
         try:
-            raw_exit, timed_out = _run_bounded(argv, timeout, env=env, cwd=cwd, output=output)
+            raw_exit, timed_out, cleanup_error = _run_bounded(argv, timeout, env=env, cwd=cwd, output=output)
         except FileNotFoundError:
             return outcome("absent", raw_exit=None)
         except PermissionError:
@@ -237,13 +406,22 @@ def run_child(argv: list[str], timeout: float, *, env: dict, cwd: Path, exit_onl
         output.seek(0)
         text = output.read(OUTPUT_LIMIT_BYTES).decode("utf-8", "replace")
 
+    cleanup = {} if cleanup_error is None else {"cleanup_confirmed": False, "cleanup_error": cleanup_error}
     if timed_out:
-        return outcome("timeout", raw_exit=raw_exit)
+        return outcome("timeout", raw_exit=raw_exit, **cleanup)
+    if raw_exit is None:
+        reason = cleanup_error or "the child exit status could not be read"
+        return outcome("unknown", raw_exit=None, reason=reason, **cleanup)
     if exit_only:
         if raw_exit == 0:
+            if cleanup_error is not None:
+                return outcome(
+                    "unknown", raw_exit=raw_exit,
+                    reason=f"cleanup could not be confirmed: {cleanup_error}", **cleanup,
+                )
             return outcome("available", raw_exit=raw_exit)
         denied = "Operation not permitted" in text or "Permission denied" in text
-        return outcome("permission_denied" if denied else "failed", raw_exit=raw_exit)
+        return outcome("permission_denied" if denied else "failed", raw_exit=raw_exit, **cleanup)
 
     report = None
     for line in text.splitlines():
@@ -253,13 +431,18 @@ def run_child(argv: list[str], timeout: float, *, env: dict, cwd: Path, exit_onl
             except ValueError:
                 report = None
     if not isinstance(report, dict) or not isinstance(report.get("ok"), bool):
-        return outcome("unknown", raw_exit=raw_exit, reason="the probe ended without a report")
+        return outcome("unknown", raw_exit=raw_exit, reason="the probe ended without a report", **cleanup)
     if report["ok"]:
         if raw_exit != 0:
-            return outcome("failed", raw_exit=raw_exit, reason="the probe reported success and then failed")
+            return outcome("failed", raw_exit=raw_exit, reason="the probe reported success and then failed", **cleanup)
+        if cleanup_error is not None:
+            return outcome(
+                "unknown", raw_exit=raw_exit,
+                reason=f"cleanup could not be confirmed: {cleanup_error}", **cleanup,
+            )
         return outcome("available", raw_exit=raw_exit, facts=report.get("facts") or {})
     error = report.get("error") or {}
-    return outcome(_classify_error(error), raw_exit=raw_exit, error=error)
+    return outcome(_classify_error(error), raw_exit=raw_exit, error=error, **cleanup)
 
 
 def observe_runner() -> dict:
@@ -500,6 +683,9 @@ def summarize(report: dict) -> str:
     for name, check in report["checks"].items():
         mark = "required" if check["required"] else "optional"
         detail = f" raw_exit={check['raw_exit']}" if check.get("raw_exit") not in (None, 0) else ""
+        if check.get("cleanup_confirmed") is False:
+            cleanup_msg = check.get("cleanup_error") or "unconfirmed"
+            detail += f" cleanup_unconfirmed=({cleanup_msg})"
         reason = f" - {check['reason']}" if check.get("reason") else ""
         hint = " (advisory mark, not proof of origin)" if check.get("advisory") else ""
         lines.append(f"  {check['availability']:<11} {mark:<8} {name} [{check['status']}]{detail}{reason}{hint}")
@@ -620,13 +806,9 @@ def static_inventory(catalog: dict, root: Path = ROOT) -> dict:
     }
 
 
-def collect_fixtures(python: str, targets: list[str], root: Path = ROOT, *,
-                     timeout: float | None = None) -> tuple[int, dict | None, bool]:
-    """Fixture counts from pytest's own collection. Runs no test or fixture.
-
-    Returns pytest's raw exit status, the observation if there is one, and
-    whether time ran out. Without ``timeout`` the catalog's limit applies.
-    """
+def _collect_fixtures(python: str, targets: list[str], root: Path = ROOT, *,
+                      timeout: float | None = None) -> tuple[int | None, dict | None, bool, str | None]:
+    """Run pytest collection under a bounded launcher and keep cleanup state."""
     if timeout is None:
         timeout = load_catalog()[0]["inventory"]["collection_timeout_seconds"]
     with tempfile.TemporaryDirectory() as directory:
@@ -638,7 +820,7 @@ def collect_fixtures(python: str, targets: list[str], root: Path = ROOT, *,
         # Collection writes to stderr, so that standard output stays the inventory.
         # A file, not a pipe: a process that collection leaves behind cannot hold it open.
         with _capture_file() as output:
-            code, timed_out = _run_bounded(
+            code, timed_out, cleanup_error = _run_bounded(
                 [python, "-m", "pytest", "-p", "tests.helpers.fixture_inventory", "--collect-only", "-q",
                  "-p", "no:cacheprovider", f"--fixture-inventory={destination}", *targets],
                 timeout, cwd=root, env=environment, output=output,
@@ -648,6 +830,18 @@ def collect_fixtures(python: str, targets: list[str], root: Path = ROOT, *,
                 sys.stderr.write(output.read().decode("utf-8", "replace"))
         # A run that was cut off may have written only part of the file.
         observed = json.loads(destination.read_text()) if destination.exists() and not timed_out else None
+    return code, observed, timed_out, cleanup_error
+
+
+def collect_fixtures(python: str, targets: list[str], root: Path = ROOT, *,
+                     timeout: float | None = None) -> tuple[int | None, dict | None, bool]:
+    """Fixture counts from pytest's own collection. Runs no test or fixture.
+
+    Returns pytest's raw exit status (``None`` when it could not be read), the
+    observation if there is one, and whether time ran out. Without ``timeout``
+    the catalog's limit applies.
+    """
+    code, observed, timed_out, _ = _collect_fixtures(python, targets, root, timeout=timeout)
     return code, observed, timed_out
 
 
@@ -670,12 +864,15 @@ def _positive(value: str) -> float:
 
 
 def _exit_on_signal(number, _frame):
-    # Leave through the finally blocks. A repeated stop signal must not break
-    # them off, and while a child runs, ``_run_bounded`` leaves them itself.
+    # Leave through the finally blocks. Record only the first stop the handler
+    # observes, and ignore later termination signals so they cannot override it
+    # or break off cleanup.
     for each in TERMINATION_SIGNALS:
-        signal.signal(each, signal.SIG_IGN)
+        if signal.getsignal(each) != signal.SIG_IGN:
+            signal.signal(each, signal.SIG_IGN)
     if _Stop.held:
-        _Stop.number = number
+        if _Stop.number is None:
+            _Stop.number = number
     else:
         sys.exit(128 + number)
 
@@ -724,14 +921,28 @@ def main(argv: list[str] | None = None) -> int:
     code = 0
     if options.collect:
         limit = options.timeout or catalog["inventory"]["collection_timeout_seconds"]
-        code, observed, timed_out = collect_fixtures(options.python, options.targets, timeout=limit)
+        code, observed, timed_out, cleanup_error = _collect_fixtures(
+            options.python, options.targets, timeout=limit
+        )
         inventory["collection"] = {
             "pytest_exit": code, "targets": options.targets, "observed": observed,
             "timed_out": timed_out, "timeout_seconds": limit,
         }
+        if cleanup_error is not None:
+            inventory["collection"]["cleanup_confirmed"] = False
+            inventory["collection"]["cleanup_error"] = cleanup_error
         if timed_out:
             print(f"collection did not finish within {limit} seconds", file=sys.stderr)
-        if code == 0 and observed is None:
+        if code is None:
+            print("collection exit status could not be read", file=sys.stderr)
+            if not timed_out:
+                inventory["collection"]["status"] = "unknown"
+            code = EXIT_UNKNOWN
+        elif code == 0 and cleanup_error is not None:
+            print(f"collection cleanup could not be confirmed: {cleanup_error}", file=sys.stderr)
+            inventory["collection"]["status"] = "unknown"
+            code = EXIT_UNKNOWN
+        elif code == 0 and observed is None:
             code = 1
     _emit(redact(inventory, ROOT), options.output)
     # A negative status is a signal; report it the way a shell does.
@@ -739,6 +950,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if hasattr(signal, "SIGCHLD"):
+        # An inherited SIG_IGN discards child exit statuses before waitid/waitpid.
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     for number in TERMINATION_SIGNALS:
         # A signal that the caller ignores stays ignored.
         if signal.getsignal(number) != signal.SIG_IGN:
