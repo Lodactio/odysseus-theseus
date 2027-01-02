@@ -266,6 +266,12 @@ def observe_runner() -> dict:
     return {"observed": observed, "signals": signals}
 
 
+def disposable_postgres_socket() -> str | None:
+    """The socket directory of the addressed server, if scripts/with-test-postgres started it."""
+    address = DISPOSABLE_POSTGRES.match(os.environ.get("ODYSSEUS_TEST_PG_URL", ""))
+    return address.group(1) if address else None
+
+
 class Host:
     """The real measurements. Tests replace it to stand in for a limited host."""
 
@@ -293,13 +299,13 @@ class Host:
             return run_child([self.bwrap, *BWRAP_ARGUMENTS], timeout, exit_only=True, **child)
         arguments = []
         if probe == "postgres":
-            address = DISPOSABLE_POSTGRES.match(os.environ.get("ODYSSEUS_TEST_PG_URL", ""))
-            if not address:
+            directory = disposable_postgres_socket()
+            if not directory:
                 return outcome(
                     "not_tested", raw_exit=None,
                     reason="only the server of scripts/with-test-postgres is probed; run inside that wrapper",
                 )
-            arguments = [address.group(1)]
+            arguments = [directory]
         return run_child([self.python, "-I", "-B", str(PROBE_PATH), probe, *arguments], timeout, **child)
 
 

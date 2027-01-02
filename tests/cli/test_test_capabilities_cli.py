@@ -438,9 +438,7 @@ def test_a_real_missing_browser_is_reported_absent(monkeypatch, tmp_path):
 
 def _hosted_wrappers() -> bool:
     """The CI pytest job: scripts/test-isolated around scripts/with-test-postgres."""
-    return bool(os.environ.get("CI")) and bool(
-        cli.DISPOSABLE_POSTGRES.match(os.environ.get("ODYSSEUS_TEST_PG_URL", ""))
-    )
+    return bool(os.environ.get("CI")) and cli.disposable_postgres_socket() is not None
 
 
 # CI lists every test that it may skip, and this one is not listed: a CI job
