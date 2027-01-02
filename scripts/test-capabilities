@@ -1,0 +1,1014 @@
+#!/usr/bin/env python3
+"""Measure what this host can run, and list what the tests appear to need (#308).
+
+    scripts/test-capabilities preflight [--profile restricted]
+    scripts/test-capabilities inventory [--collect]
+
+Standard library only. It runs before pytest is imported, installs nothing,
+asks for no privileges and calls no model or outside service. The catalog,
+tests/capability_catalog.json, owns the capabilities, profiles and time limits.
+
+Preflight exit status: 0 every required capability is available, 20 at least one
+is unavailable, 21 none is unavailable but at least one was not established,
+2 wrong usage. A ready preflight is not a test result. What it reports about the
+runner comes from marks that any sandbox or caller can set, so it does not show
+where it ran.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import contextlib
+import errno
+import hashlib
+import json
+import math
+import os
+import platform
+import re
+import select
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CATALOG_PATH = ROOT / "tests" / "capability_catalog.json"
+PROBE_PATH = ROOT / "scripts" / "capability_probe.py"
+REPORT_MARKER = "@@capability-probe "
+SCHEMA_VERSION = 1
+
+EXIT_READY = 0
+EXIT_UNAVAILABLE = 20
+EXIT_UNKNOWN = 21
+
+# A probe prints one short line. Nothing past this is read from a noisy child.
+OUTPUT_LIMIT_BYTES = 256 * 1024
+# How much of a failed collection's output is passed on.
+COLLECTION_TAIL_BYTES = 4000
+# The longest pause between two looks at whether a child has exited or exec finished.
+WAIT_STEP_SECONDS = 0.05
+# How long reaping waits after SIGKILL succeeds before reporting the child unreaped.
+REAP_TIMEOUT_SECONDS = 5.0
+TERMINATION_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+_RESTORED_SIGNALS = tuple(
+    sig for sig in (
+        getattr(signal, "SIGPIPE", None),
+        getattr(signal, "SIGXFZ", None),
+        getattr(signal, "SIGXFSZ", None),
+    )
+    if sig is not None
+)
+
+# The only variables a probe inherits: no application settings or credentials.
+PROBE_ENVIRONMENT = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "NODE_PATH", "PLAYWRIGHT_BROWSERS_PATH")
+# Self-reported by the caller's environment, and published as such.
+PROVENANCE_ENVIRONMENT = (
+    "CI", "GITHUB_ACTIONS", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
+    "GITHUB_WORKFLOW", "GITHUB_JOB", "ImageOS", "ImageVersion",
+)
+# The address that scripts/with-test-postgres exports. No other server is probed.
+DISPOSABLE_POSTGRES = re.compile(
+    r"^postgresql\+psycopg2://odysseus_test@/postgres\?host=(/tmp/ody-pg\.[A-Za-z0-9]+)$"
+)
+BWRAP_ARGUMENTS = (
+    "--ro-bind", "/usr", "/usr", "--ro-bind", "/bin", "/bin", "--ro-bind", "/lib", "/lib",
+    "--ro-bind-try", "/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev",
+    "--unshare-pid", "--die-with-parent", "/bin/true",
+)
+
+_NODE_REPORT = "const report = (body) => console.log(" + json.dumps(REPORT_MARKER) + " + JSON.stringify(body));\n"
+NODE_CHILD_JS = _NODE_REPORT + "report({ok: true, facts: {node: process.versions.node}});\n"
+NODE_BROWSER_JS = _NODE_REPORT + """
+(async () => {
+  const {chromium} = require("playwright");
+  const playwright = require("playwright/package.json").version;
+  const module = require.resolve("playwright");
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent("<title>ready</title>");
+    if ((await page.title()) !== "ready") throw new Error("unexpected title");
+    report({ok: true, facts: {playwright, module, browser: browser.version()}});
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  const message = String(error && error.message);
+  let hint = null;
+  if (message.includes("Executable doesn't exist")) hint = "browser_executable_missing";
+  else if (message.includes("Operation not permitted") || message.includes("Permission denied")) hint = "reported_not_permitted";
+  report({ok: false, error: {type: (error && error.code) || (error && error.name) || "Error", errno: null, hint}});
+  process.exitCode = 1;
+});
+"""
+
+UNAVAILABLE_STATUSES = ("permission_denied", "absent", "failed", "timeout")
+
+
+def load_catalog(path: Path = CATALOG_PATH) -> tuple[dict, str]:
+    raw = Path(path).read_bytes()
+    return json.loads(raw), hashlib.sha256(raw).hexdigest()
+
+
+def outcome(status: str, **details) -> dict:
+    """One check. ``status`` says why; ``availability`` is what selection uses."""
+    if status == "available":
+        availability = "available"
+    elif status in UNAVAILABLE_STATUSES:
+        availability = "unavailable"
+    else:
+        availability = "unknown"
+    return {"availability": availability, "status": status, **details}
+
+
+def _classify_error(error: dict) -> str:
+    if error.get("errno") in ("EPERM", "EACCES") or error.get("hint") == "reported_not_permitted":
+        return "permission_denied"
+    # Not FileNotFoundError: inside a probe it also means "no writable directory".
+    # A missing executable is caught where the probe is started.
+    if error.get("type") in ("ModuleNotFoundError", "MODULE_NOT_FOUND") or (
+        error.get("hint") == "browser_executable_missing"
+    ):
+        return "absent"
+    return "failed"
+
+
+class _Child:
+    """One child process started in its own process group (pgid == pid)."""
+
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.returncode: int | None = None
+        self.reaped = False
+        self.unwaitable = False
+
+
+def _prepare_exec(
+    argv: list[str], env: dict, cwd: Path
+) -> tuple[list[bytes], dict[bytes, bytes], bytes, tuple[bytes, ...]]:
+    """Encode arguments and search path before masking signals or forking."""
+    argv_bytes = [os.fsencode(arg) for arg in argv]
+    if not argv_bytes:
+        raise ValueError("argv must not be empty")
+    env_bytes = {}
+    for key, value in env.items():
+        raw_key = os.fsencode(key)
+        if b"=" in raw_key:
+            raise ValueError("illegal environment variable name")
+        env_bytes[raw_key] = os.fsencode(value)
+    cwd_bytes = os.fsencode(cwd)
+    executable = argv_bytes[0]
+    if os.fsencode(os.sep) in executable:
+        candidates = (executable,)
+    else:
+        candidates = tuple(
+            os.path.join(os.fsencode(directory), executable)
+            for directory in os.get_exec_path(env)
+        )
+    return argv_bytes, env_bytes, cwd_bytes, candidates
+
+
+def _child_exec(
+    argv_bytes: list[bytes],
+    env_bytes: dict[bytes, bytes],
+    cwd_bytes: bytes,
+    candidates: tuple[bytes, ...],
+    output_fd: int,
+    errpipe_read: int,
+    errpipe_write: int,
+    old_mask,
+) -> None:
+    """Run inside the forked child only; always exits via ``os._exit`` on failure."""
+    try:
+        try:
+            os.setpgid(0, 0)
+        except OSError:
+            pass
+        for sig in _RESTORED_SIGNALS:
+            signal.signal(sig, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+        os.close(errpipe_read)
+        while output_fd < 3:
+            output_fd = os.dup(output_fd)
+        devnull_fd = os.open(os.devnull, os.O_RDONLY)
+        try:
+            if devnull_fd != 0:
+                os.dup2(devnull_fd, 0)
+            else:
+                os.set_inheritable(0, True)
+            os.dup2(output_fd, 1)
+            os.dup2(output_fd, 2)
+        finally:
+            if devnull_fd > 2:
+                os.close(devnull_fd)
+            if output_fd > 2:
+                os.close(output_fd)
+        os.chdir(cwd_bytes)
+        saved_error: OSError | None = None
+        for candidate in candidates:
+            try:
+                os.execve(candidate, argv_bytes, env_bytes)
+            except OSError as error:
+                if error.errno in (errno.ENOENT, errno.ENOTDIR):
+                    continue
+                if error.errno == errno.EACCES:
+                    if saved_error is None:
+                        saved_error = error
+                    continue
+                saved_error = error
+                break
+        errnum = saved_error.errno if saved_error and isinstance(saved_error.errno, int) else errno.ENOENT
+        os.write(errpipe_write, str(errnum).encode("ascii"))
+    except BaseException as error:
+        errnum = getattr(error, "errno", None)
+        if not isinstance(errnum, int):
+            errnum = 0
+        try:
+            os.write(errpipe_write, str(errnum).encode("ascii"))
+        except OSError:
+            pass
+    finally:
+        try:
+            os.close(errpipe_write)
+        except OSError:
+            pass
+        os._exit(127)
+
+
+def _kill_group(child: _Child) -> OSError | None:
+    """Signal the child's process group. Returns the error if signalling failed.
+
+    ``ProcessLookupError`` (ESRCH) means no process remains in the group.
+    Any other error (such as EPERM) means the group could not be signalled.
+    """
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+        return None
+    except ProcessLookupError:
+        return None
+    except OSError as error:
+        return error
+
+
+def _capture_file():
+    """A place for a probe's output that needs no writable temporary directory."""
+    try:
+        return os.fdopen(os.memfd_create("capability-probe"), "w+b")
+    except (AttributeError, OSError):
+        return tempfile.TemporaryFile()
+
+
+class _Stop:
+    """A stop signal that arrives while a child runs is noted here, not raised.
+
+    Raising between any two instructions could leave ``_run_bounded`` after it
+    started a child and before it ended that child's group.
+    """
+
+    held = False
+    number: int | None = None
+
+
+@contextlib.contextmanager
+def _stop_held():
+    """Hold a stop signal back, and act on it when the block has been left."""
+    _Stop.number = None
+    _Stop.held = True
+    try:
+        yield
+    finally:
+        _Stop.held = False
+        if _Stop.number is not None:
+            sys.exit(128 + _Stop.number)
+
+
+def _wait_exec(errpipe_read: int, deadline: float) -> tuple[bytes, bool, bool]:
+    """Read the child's exec handshake until EOF, timeout, or a held stop signal.
+
+    Returns ``(data, timed_out, stopped)``.
+    """
+    data = bytearray()
+    step = 0.001
+    while True:
+        if _Stop.number is not None:
+            return bytes(data), False, True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return bytes(data), True, False
+        ready, _, _ = select.select([errpipe_read], [], [], min(step, remaining))
+        step = min(step * 2, WAIT_STEP_SECONDS)
+        if not ready:
+            continue
+        part = os.read(errpipe_read, 4096)
+        if not part:
+            return bytes(data), False, False
+        data.extend(part)
+        if len(data) > 4096:
+            return bytes(data), False, False
+
+
+def _try_reap(child: _Child) -> bool:
+    """Reap the child without blocking if it has exited. True once resolved."""
+    if child.reaped:
+        return True
+    try:
+        done_pid, status = os.waitpid(child.pid, os.WNOHANG)
+    except ChildProcessError:
+        # SIGCHLD=SIG_IGN, SA_NOCLDWAIT, or another reaper discarded the status.
+        child.reaped = True
+        child.unwaitable = True
+        child.returncode = None
+        return True
+    if done_pid == child.pid:
+        child.reaped = True
+        child.returncode = os.waitstatus_to_exitcode(status)
+        return True
+    return False
+
+
+def _reap_bounded(child: _Child, kill_error: OSError | None, *, leader_exited: bool) -> None:
+    """Reap the child within a bound, or warn truthfully without hanging."""
+    if kill_error is not None:
+        code = errno.errorcode.get(kill_error.errno, type(kill_error).__name__)
+        # Without a way to signal the child, do not wait for it to exit on its own.
+        _try_reap(child)
+        scope = "descendants" if (leader_exited or child.reaped) else "child"
+        print(
+            f"warning: could not signal process group {child.pid} ({code}); {scope} may still be running",
+            file=sys.stderr,
+        )
+        return
+
+    reap_deadline = time.monotonic() + REAP_TIMEOUT_SECONDS
+    step = 0.001
+    while not _try_reap(child):
+        remaining = reap_deadline - time.monotonic()
+        if remaining <= 0:
+            print(
+                f"warning: child {child.pid} could not be reaped within {REAP_TIMEOUT_SECONDS}s; "
+                "it may still be running",
+                file=sys.stderr,
+            )
+            return
+        time.sleep(min(step, remaining))
+        step = min(step * 2, WAIT_STEP_SECONDS)
+
+
+def _has_exited(child: _Child) -> bool:
+    """Whether a child has exited, without reaping it where ``os.waitid`` exists.
+
+    Its number is also its group's. Until it is reaped, no other process can be
+    given that number, so ``_kill_group`` cannot reach a stranger.
+    """
+    if child.reaped:
+        return True
+    if not hasattr(os, "waitid"):  # macOS before Python 3.13: this reaps
+        return _try_reap(child)
+    try:
+        return os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:  # the caller ignores SIGCHLD or another reaper took it
+        child.reaped = True
+        child.unwaitable = True
+        child.returncode = None
+        return True
+
+
+def _wait_unreaped(child: _Child, deadline: float) -> bool:
+    """Wait for a child to exit. False when time ran out or a stop signal is held."""
+    step = 0.001
+    while _Stop.number is None:
+        if _has_exited(child):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(step, remaining))
+        step = min(step * 2, WAIT_STEP_SECONDS)
+    return False
+
+
+def _run_bounded(argv: list[str], timeout: float, *, env: dict, cwd: Path, output) -> tuple[int | None, bool]:
+    """Run a child in a process group of its own, then end what is left in that group.
+
+    A process that moved to another group or session is not reached. A stop
+    signal takes effect after the group is signalled and the child is reaped
+    (or reported unsignallable/unreaped within the cleanup bound).
+    The time limit starts before launch and covers through wait and reap.
+    Returns the child's exit code (negative for a signal, ``None`` when the
+    exit status could not be read) and whether time ran out.
+    """
+    deadline = time.monotonic() + timeout
+    argv_bytes, env_bytes, cwd_bytes, candidates = _prepare_exec(argv, env, cwd)
+    output_fd = output.fileno()
+    errpipe_read, errpipe_write = os.pipe()
+    low_fds: list[int] = []
+    try:
+        while errpipe_write < 3:
+            low_fds.append(errpipe_write)
+            errpipe_write = os.dup(errpipe_write)
+    except BaseException:
+        os.close(errpipe_read)
+        if errpipe_write not in low_fds:
+            os.close(errpipe_write)
+        raise
+    finally:
+        for fd in low_fds:
+            os.close(fd)
+
+    child: _Child | None = None
+    leader_exited = False
+    timed_out = False
+    errpipe_data = b""
+    try:
+        # Hold stop signals only from fork() through cleanup. Everything before
+        # fork() stays immediately interruptible; SIG_BLOCK across fork() ensures
+        # the child's PID and process group are recorded before a stop can run.
+        with _stop_held():
+            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, TERMINATION_SIGNALS)
+            try:
+                pid = os.fork()
+                if pid == 0:
+                    _child_exec(
+                        argv_bytes, env_bytes, cwd_bytes, candidates,
+                        output_fd, errpipe_read, errpipe_write, old_mask,
+                    )
+                child = _Child(pid)
+                try:
+                    os.setpgid(pid, pid)
+                except OSError:
+                    pass
+            finally:
+                os.close(errpipe_write)
+                errpipe_write = -1
+                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+
+            try:
+                errpipe_data, timed_out, stopped = _wait_exec(errpipe_read, deadline)
+                if not timed_out and not stopped and not errpipe_data:
+                    leader_exited = _wait_unreaped(child, deadline)
+                    timed_out = not leader_exited and _Stop.number is None
+            finally:
+                kill_error = _kill_group(child)
+                _reap_bounded(child, kill_error, leader_exited=leader_exited)
+    finally:
+        if errpipe_write >= 0:
+            os.close(errpipe_write)
+        os.close(errpipe_read)
+
+    if errpipe_data and not timed_out:
+        try:
+            errnum = int(errpipe_data.decode("ascii"))
+        except ValueError:
+            raise OSError("child exec failed")
+        if errnum > 0:
+            raise OSError(errnum, os.strerror(errnum))
+        raise OSError("child exec failed")
+
+    return child.returncode, timed_out
+
+
+def run_child(argv: list[str], timeout: float, *, env: dict, cwd: Path, exit_only: bool = False) -> dict:
+    """Run one probe with a time limit and keep its raw exit status.
+
+    ``raw_exit`` is ``Popen.returncode``: negative for a signal. With
+    ``exit_only`` the child prints no report and its status is the result.
+    """
+    try:
+        capture = _capture_file()
+    except OSError:
+        return outcome("unknown", raw_exit=None, reason="no place to capture the probe's output")
+    with capture as output:
+        try:
+            raw_exit, timed_out = _run_bounded(argv, timeout, env=env, cwd=cwd, output=output)
+        except FileNotFoundError:
+            return outcome("absent", raw_exit=None)
+        except PermissionError:
+            return outcome("permission_denied", raw_exit=None)
+        except OSError as error:
+            return outcome("failed", raw_exit=None, error={"type": type(error).__name__})
+        output.seek(0)
+        text = output.read(OUTPUT_LIMIT_BYTES).decode("utf-8", "replace")
+
+    if timed_out:
+        return outcome("timeout", raw_exit=raw_exit)
+    if raw_exit is None:
+        return outcome("unknown", raw_exit=None, reason="the child's exit status could not be read")
+    if exit_only:
+        if raw_exit == 0:
+            return outcome("available", raw_exit=raw_exit)
+        denied = "Operation not permitted" in text or "Permission denied" in text
+        return outcome("permission_denied" if denied else "failed", raw_exit=raw_exit)
+
+    report = None
+    for line in text.splitlines():
+        if line.startswith(REPORT_MARKER):
+            try:
+                report = json.loads(line[len(REPORT_MARKER):])
+            except ValueError:
+                report = None
+    if not isinstance(report, dict) or not isinstance(report.get("ok"), bool):
+        return outcome("unknown", raw_exit=raw_exit, reason="the probe ended without a report")
+    if report["ok"]:
+        if raw_exit != 0:
+            return outcome("failed", raw_exit=raw_exit, reason="the probe reported success and then failed")
+        return outcome("available", raw_exit=raw_exit, facts=report.get("facts") or {})
+    error = report.get("error") or {}
+    return outcome(_classify_error(error), raw_exit=raw_exit, error=error)
+
+
+def observe_runner() -> dict:
+    """Marks that scripts/test-isolated leaves. Other sandboxes can leave them too.
+
+    A mark that cannot be read is ``None``. One mark read as absent shows that
+    this is not that runner; short of that, an unread mark leaves it unknown.
+    """
+    try:
+        status = Path("/proc/self/status").read_text()
+        field = re.search(r"^NoNewPrivs:\s*(\d+)$", status, re.MULTILINE)
+        no_new_privs = field.group(1) == "1" if field else None
+    except OSError:
+        no_new_privs = None
+    try:
+        loopback_only = [name for _, name in socket.if_nameindex()] == ["lo"]
+    except OSError:
+        loopback_only = None
+    dotenv_disabled = os.environ.get("PYTHON_DOTENV_DISABLED") == "1"
+    measured = (no_new_privs, loopback_only)
+    if False in measured:
+        observed = "outer"
+    elif None in measured:
+        observed = "unknown"
+    else:
+        # The environment variable is set by whoever starts this, so it counts
+        # only once the process itself could be read.
+        observed = "isolated" if dotenv_disabled else "outer"
+    signals = {
+        "no_new_privs": no_new_privs,
+        "loopback_only": loopback_only,
+        "dotenv_disabled": dotenv_disabled,
+    }
+    return {"observed": observed, "signals": signals}
+
+
+def disposable_postgres_socket() -> str | None:
+    """The socket directory of the addressed server, if scripts/with-test-postgres started it."""
+    address = DISPOSABLE_POSTGRES.match(os.environ.get("ODYSSEUS_TEST_PG_URL", ""))
+    return address.group(1) if address else None
+
+
+class Host:
+    """The real measurements. Tests replace it to stand in for a limited host."""
+
+    def __init__(self, *, python: str, node: str | None, root: Path = ROOT):
+        self.python = os.path.abspath(python) if os.sep in python else (shutil.which(python) or python)
+        self.node = node or shutil.which("node")
+        self.bwrap = shutil.which("bwrap")
+        self.root = root
+        self.environment = {name: os.environ[name] for name in PROBE_ENVIRONMENT if name in os.environ}
+        self.runner = observe_runner()
+
+    def check(self, probe: str, timeout: float) -> dict:
+        child = {"env": self.environment, "cwd": self.root}
+        if probe == "runner_isolated":
+            status = {"isolated": "available", "outer": "failed", "unknown": "unknown"}
+            return outcome(status[self.runner["observed"]], raw_exit=None)
+        if probe in ("node_child", "browser_node"):
+            if not self.node:
+                return outcome("absent", raw_exit=None, reason="no node executable")
+            script = NODE_CHILD_JS if probe == "node_child" else NODE_BROWSER_JS
+            return run_child([self.node, "-e", script], timeout, **child)
+        if probe == "bwrap_pid":
+            if not self.bwrap:
+                return outcome("absent", raw_exit=None, reason="no bwrap executable")
+            return run_child([self.bwrap, *BWRAP_ARGUMENTS], timeout, exit_only=True, **child)
+        arguments = []
+        if probe == "postgres":
+            directory = disposable_postgres_socket()
+            if not directory:
+                return outcome(
+                    "not_tested", raw_exit=None,
+                    reason="only the server of scripts/with-test-postgres is probed; run inside that wrapper",
+                )
+            arguments = [directory]
+        return run_child([self.python, "-I", "-B", str(PROBE_PATH), probe, *arguments], timeout, **child)
+
+
+def source_revision(root: Path) -> dict:
+    def git(*arguments):
+        try:
+            done = subprocess.run(
+                ["git", "-C", str(root), *arguments], capture_output=True, text=True, timeout=30
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return done.stdout if done.returncode == 0 else None
+
+    head = git("rev-parse", "HEAD")
+    changes = git("status", "--porcelain")
+    return {"head": head.strip() if head else None, "dirty": None if changes is None else bool(changes.strip())}
+
+
+def provisioning_hint(root: Path) -> dict:
+    """The cloud setup manifest, as a hint only. Nothing here counts as measured."""
+    path = Path(os.environ.get("THESEUS_MANIFEST") or "/tmp/theseus-environment.json")
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        return {
+            "present": True,
+            "schema_version": manifest.get("schema_version"),
+            "generated_at": manifest.get("generated_at"),
+            "same_checkout": manifest.get("repository") == str(root),
+            "failed_steps": sorted(
+                name for name, step in (manifest.get("steps") or {}).items() if step.get("status") == "failed"
+            ),
+        }
+    except FileNotFoundError:
+        return {"present": False}
+    except (OSError, ValueError, AttributeError):
+        return {"present": True, "readable": False}
+
+
+def _redact(value, replacements: list[tuple[str, str]]):
+    """Keep the checkout and home directory, and so the account name, out of reports."""
+    if isinstance(value, str):
+        for prefix, label in replacements:
+            value = value.replace(prefix, label)
+        return value
+    if isinstance(value, dict):
+        return {key: _redact(item, replacements) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact(item, replacements) for item in value]
+    return value
+
+
+def redact(report: dict, root: Path) -> dict:
+    replacements = [(str(root), "$REPO")]
+    main_checkout = str(root).split("/.cindy-worktrees/")[0]
+    if main_checkout != str(root):
+        replacements.append((main_checkout, "$CHECKOUT"))
+    home = os.path.expanduser("~")
+    if home not in ("~", "/"):
+        replacements.append((home, "~"))
+    return _redact(report, replacements)
+
+
+def _runtime(path: str | None) -> dict | None:
+    return {"path": path, "realpath": os.path.realpath(path)} if path else None
+
+
+def preflight(catalog: dict, digest: str, host, *, profile: str, require: list[str],
+              intended_runner: str | None, timeout: float | None, root: Path = ROOT) -> dict:
+    """Probe the whole catalog and judge the requested profile against it."""
+    selected = catalog["profiles"][profile]
+    suite = [entry["capability"] for entry in catalog["suite_requirements"]]
+    required = list(dict.fromkeys(
+        [*selected["required"], *(suite if selected["required"] else []), *require]
+    ))
+
+    checks = {}
+    for name, capability in catalog["capabilities"].items():
+        limit = timeout or capability["timeout_seconds"]
+        checks[name] = {
+            **host.check(capability["probe"], limit),
+            "required": name in required,
+            "timeout_seconds": limit,
+        }
+        if capability.get("advisory"):
+            checks[name]["advisory"] = True
+    for name in required:
+        if name not in checks:
+            checks[name] = {
+                **outcome("unknown", raw_exit=None, reason="not in the capability catalog"),
+                "required": True,
+            }
+
+    observed = host.runner["observed"]
+    if intended_runner and observed != intended_runner:
+        status = "unknown" if observed == "unknown" else "failed"
+        checks["runner.intended"] = {
+            **outcome(status, raw_exit=None, reason=f"intended {intended_runner}, observed {observed}"),
+            "required": True,
+            "advisory": True,
+        }
+    if not selected["locally_provable"]:
+        checks["profile.execution"] = {
+            **outcome("not_tested", raw_exit=None, reason="this profile is proven by its GitHub Actions run"),
+            "required": True,
+        }
+
+    unavailable = sorted(n for n, c in checks.items() if c["required"] and c["availability"] == "unavailable")
+    unknown = sorted(n for n, c in checks.items() if c["required"] and c["availability"] == "unknown")
+    if unavailable:
+        status, code = "unavailable", EXIT_UNAVAILABLE
+    elif unknown:
+        status, code = "unknown", EXIT_UNKNOWN
+    else:
+        status, code = "ready", EXIT_READY
+
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "kind": "theseus-test-preflight",
+        "catalog": {"version": catalog["catalog_version"], "sha256": digest},
+        "source": source_revision(root),
+        # Process marks can be produced elsewhere: a hint about the runner, never its origin.
+        "runner": {"intended": intended_runner, **host.runner, "advisory": True, "proves_origin": False},
+        "runtimes": {
+            "preflight_python": {"version": platform.python_version(), **_runtime(sys.executable)},
+            "target_python": _runtime(host.python),
+            "node": _runtime(host.node),
+            "bwrap": _runtime(host.bwrap),
+        },
+        "provenance": {
+            # Everything here is what this process was told or shows about itself.
+            # The Actions job or the runner command that started it says where it ran.
+            "establishes_origin": False,
+            "platform": {"system": platform.system(), "release": platform.release(), "machine": platform.machine()},
+            "caller_environment": {n: os.environ[n] for n in PROVENANCE_ENVIRONMENT if n in os.environ},
+            "provisioning_hint": provisioning_hint(root),
+        },
+        "profile": {
+            "name": profile,
+            "locally_provable": selected["locally_provable"],
+            "required": required,
+            "suite_requirements": catalog["suite_requirements"],
+        },
+        "checks": checks,
+        "result": {
+            "status": status,
+            "exit_code": code,
+            "unavailable": unavailable,
+            "unknown": unknown,
+            "next_step": None if code == EXIT_READY else selected["next_step"],
+        },
+    }
+    return redact(report, root)
+
+
+def summarize(report: dict) -> str:
+    result = report["result"]
+    lines = [
+        f"preflight {report['profile']['name']}: {result['status'].upper()} (exit {result['exit_code']})",
+        f"  source {report['source']['head']} dirty={report['source']['dirty']}; runner {report['runner']['observed']}"
+        " (advisory process marks, not proof of origin)",
+    ]
+    for name, check in report["checks"].items():
+        mark = "required" if check["required"] else "optional"
+        detail = f" raw_exit={check['raw_exit']}" if check.get("raw_exit") not in (None, 0) else ""
+        reason = f" - {check['reason']}" if check.get("reason") else ""
+        hint = " (advisory mark, not proof of origin)" if check.get("advisory") else ""
+        lines.append(f"  {check['availability']:<11} {mark:<8} {name} [{check['status']}]{detail}{reason}{hint}")
+    suite = {entry["capability"]: entry["reason"] for entry in report["profile"]["suite_requirements"]}
+    for name in result["unavailable"]:
+        if name in suite:
+            lines.append(f"  why {name}: {suite[name]}")
+    if result["next_step"]:
+        lines.append(f"  next: {result['next_step']}")
+    lines.append("  A preflight measures the host. It runs no test and passes none.")
+    return "\n".join(lines)
+
+
+# Inventory
+
+
+def test_files(root: Path) -> tuple[list[str], str]:
+    """Tracked files under tests/, so that two checkouts of a commit agree."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--", "tests"], capture_output=True, timeout=60
+        )
+        if done.returncode == 0 and done.stdout:
+            return sorted(p for p in done.stdout.decode().split("\0") if p and (root / p).is_file()), "git"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    found = (p for p in (root / "tests").rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    return sorted(p.relative_to(root).as_posix() for p in found), "filesystem"
+
+
+def _fixture_declarations(tree: ast.AST) -> list[dict]:
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in node.decorator_list:
+            call = decorator if isinstance(decorator, ast.Call) else None
+            target = call.func if call else decorator
+            name = getattr(target, "attr", getattr(target, "id", ""))
+            if name != "fixture":
+                continue
+            options = {k.arg: ast.unparse(k.value).strip("'\"") for k in (call.keywords if call else [])}
+            arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+            found.append({
+                "name": options.get("name", node.name),
+                "scope": options.get("scope", "function"),
+                "autouse": options.get("autouse") == "True",
+                "requests": [a.arg for a in arguments if a.arg not in ("self", "cls")],
+            })
+    return found
+
+
+def _references(text: str, helper: str) -> bool:
+    """Whether a file names a helper: by file name, or as a tests.helpers import."""
+    path = Path(helper)
+    if path.suffix != ".py":
+        return path.name in text
+    stem = re.escape(path.stem)
+    return re.search(rf"helpers\.{stem}\b|from tests\.helpers import [^\n]*\b{stem}\b", text) is not None
+
+
+def static_inventory(catalog: dict, root: Path = ROOT) -> dict:
+    """What the sources declare and mention. Candidates for review, not requirements."""
+    paths, file_source = test_files(root)
+    texts = {}
+    for path in paths:
+        if path.endswith((".py", ".js", ".mjs", ".cjs", ".ts")):
+            texts[path] = (root / path).read_text(encoding="utf-8", errors="replace")
+
+    fixtures, plugins, unparsed = [], [], []
+    for path, text in texts.items():
+        if not path.endswith(".py"):
+            continue
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            unparsed.append(path)
+            continue
+        fixtures += [{"file": path, **declaration} for declaration in _fixture_declarations(tree)]
+        if re.search(r"^pytest_plugins\s*=", text, re.MULTILINE):
+            plugins.append(path)
+
+    helpers = [p for p in texts if not Path(p).name.startswith(("test_", "conftest")) and ".test." not in p]
+    signals = {}
+    for name, signal_entry in catalog["inventory_signals"].items():
+        pattern = re.compile(signal_entry["pattern"])
+        direct = sorted(p for p, text in texts.items() if pattern.search(text))
+        reached = set(direct)
+        via = {}
+        pending = [p for p in direct if p in helpers]
+        while pending:
+            helper = pending.pop(0)
+            for path, text in texts.items():
+                if path not in reached and _references(text, helper):
+                    reached.add(path)
+                    via[path] = helper
+                    if path in helpers:
+                        pending.append(path)
+        signals[name] = {"capability": signal_entry["capability"], "direct": direct, "via_helper": via}
+
+    try:
+        scripts = json.loads((root / "package.json").read_text(encoding="utf-8")).get("scripts", {})
+    except (OSError, ValueError):
+        scripts = None
+    return {
+        "file_source": file_source,
+        "test_files": len(paths),
+        "conftests": [p for p in paths if Path(p).name == "conftest.py"],
+        "pytest_plugins": plugins,
+        "unparsed": unparsed,
+        "fixtures": sorted(fixtures, key=lambda f: (f["file"], f["name"])),
+        "native_entry_points": {
+            "package_scripts": scripts,
+            "playwright_configs": sorted(p.name for p in root.glob("playwright*.config.*")),
+            "node_test_files": sum(p.endswith((".test.mjs", ".test.js", ".test.cjs", ".test.ts")) for p in paths),
+        },
+        "signals": signals,
+    }
+
+
+def collect_fixtures(python: str, targets: list[str], root: Path = ROOT, *,
+                     timeout: float | None = None) -> tuple[int | None, dict | None, bool]:
+    """Fixture counts from pytest's own collection. Runs no test or fixture.
+
+    Returns pytest's raw exit status, the observation if there is one, and
+    whether time ran out. Without ``timeout`` the catalog's limit applies.
+    """
+    if timeout is None:
+        timeout = load_catalog()[0]["inventory"]["collection_timeout_seconds"]
+    with tempfile.TemporaryDirectory() as directory:
+        destination = Path(directory) / "fixtures.json"
+        environment = {k: v for k, v in os.environ.items() if k != "APP_PORT"}
+        environment["PYTHONPATH"] = os.pathsep.join(
+            p for p in (str(ROOT), environment.get("PYTHONPATH")) if p
+        )
+        # Collection writes to stderr, so that standard output stays the inventory.
+        # A file, not a pipe: a process that collection leaves behind cannot hold it open.
+        with _capture_file() as output:
+            code, timed_out = _run_bounded(
+                [python, "-m", "pytest", "-p", "tests.helpers.fixture_inventory", "--collect-only", "-q",
+                 "-p", "no:cacheprovider", f"--fixture-inventory={destination}", *targets],
+                timeout, cwd=root, env=environment, output=output,
+            )
+            if code != 0 or timed_out:
+                output.seek(max(0, output.seek(0, os.SEEK_END) - COLLECTION_TAIL_BYTES))
+                sys.stderr.write(output.read().decode("utf-8", "replace"))
+        # A run that was cut off may have written only part of the file.
+        observed = json.loads(destination.read_text()) if destination.exists() and not timed_out else None
+    return code, observed, timed_out
+
+
+# Command line
+
+
+def _emit(report: dict, output: str | None) -> None:
+    text = json.dumps(report, indent=2, sort_keys=True) + "\n"
+    if output:
+        Path(output).write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+
+
+def _positive(value: str) -> float:
+    number = float(value)
+    if not (math.isfinite(number) and number > 0):
+        raise argparse.ArgumentTypeError("must be a finite number above zero")
+    return number
+
+
+def _exit_on_signal(number, _frame):
+    # Leave through the finally blocks. A repeated stop signal must not break
+    # them off, and while a child runs, ``_run_bounded`` leaves them itself.
+    for each in TERMINATION_SIGNALS:
+        signal.signal(each, signal.SIG_IGN)
+    if _Stop.held:
+        _Stop.number = number
+    else:
+        sys.exit(128 + number)
+
+
+def main(argv: list[str] | None = None) -> int:
+    catalog, digest = load_catalog()
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    check = commands.add_parser("preflight", help="measure capabilities and judge a profile")
+    check.add_argument("--profile", choices=sorted(catalog["profiles"]), default="restricted")
+    check.add_argument("--require", action="append", default=[], metavar="CAPABILITY",
+                       help="also require this capability; an unlisted name is unknown")
+    check.add_argument("--runner", choices=("outer", "isolated"), help="the runner you mean to use")
+    check.add_argument("--python", default=sys.executable, help="interpreter that will run the tests")
+    check.add_argument("--node", help="node executable; default: the one on PATH")
+    check.add_argument("--timeout", type=_positive, help="seconds per probe, instead of the catalog's limits")
+
+    listing = commands.add_parser("inventory", help="list fixtures and capability candidates")
+    listing.add_argument("--collect", action="store_true", help="add fixture counts from pytest collection")
+    listing.add_argument("--timeout", type=_positive,
+                         help="seconds for --collect, instead of the catalog's limit")
+    listing.add_argument("--python", default=sys.executable, help="interpreter for --collect")
+    listing.add_argument("targets", nargs="*", help="pytest targets for --collect")
+
+    for command in (check, listing):
+        command.add_argument("--output", help="write the JSON here instead of standard output")
+
+    options = parser.parse_args(argv)
+    if options.command == "preflight":
+        host = Host(python=options.python, node=options.node)
+        report = preflight(catalog, digest, host, profile=options.profile, require=options.require,
+                           intended_runner=options.runner, timeout=options.timeout)
+        _emit(report, options.output)
+        print(summarize(report), file=sys.stderr)
+        return report["result"]["exit_code"]
+
+    inventory = {
+        "schema_version": SCHEMA_VERSION,
+        "kind": "theseus-test-inventory",
+        "catalog": {"version": catalog["catalog_version"], "sha256": digest},
+        "source": source_revision(ROOT),
+        "static": static_inventory(catalog),
+        "collection": None,
+    }
+    code = 0
+    if options.collect:
+        limit = options.timeout or catalog["inventory"]["collection_timeout_seconds"]
+        code, observed, timed_out = collect_fixtures(options.python, options.targets, timeout=limit)
+        inventory["collection"] = {
+            "pytest_exit": code, "targets": options.targets, "observed": observed,
+            "timed_out": timed_out, "timeout_seconds": limit,
+        }
+        if timed_out:
+            print(f"collection did not finish within {limit} seconds", file=sys.stderr)
+        if code is None:
+            if not timed_out:
+                print("collection exit status could not be read", file=sys.stderr)
+            _emit(redact(inventory, ROOT), options.output)
+            return EXIT_UNKNOWN
+        if code == 0 and observed is None:
+            code = 1
+    _emit(redact(inventory, ROOT), options.output)
+    # A negative status is a signal; report it the way a shell does.
+    return 128 - code if code < 0 else code
+
+
+if __name__ == "__main__":
+    # A caller that ignores SIGCHLD makes the kernel discard exit statuses before
+    # they can be read; restore default handling so child results stay truthful.
+    if hasattr(signal, "SIGCHLD"):
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    for number in TERMINATION_SIGNALS:
+        # A signal that the caller ignores stays ignored.
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, _exit_on_signal)
+    raise SystemExit(main())
