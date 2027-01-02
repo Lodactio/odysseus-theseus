@@ -12,6 +12,7 @@ dropped and the next one is marked incomplete.
 from __future__ import annotations
 
 from collections import deque
+import copy
 from dataclasses import dataclass, field
 import json
 import logging
@@ -136,12 +137,20 @@ def _inspection_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict]:
 class ContextRun:
     """One chat turn or agent run. Requests in a run are sent one at a time."""
 
-    def __init__(self, recorder: "Recorder", request: ContextRequest, *, save_text: bool) -> None:
+    def __init__(
+        self,
+        recorder: "Recorder",
+        request: ContextRequest,
+        *,
+        save_text: bool,
+        canonical_shadow_sink: Optional[Callable[[Any], None]] = None,
+    ) -> None:
         self.id = uuid.uuid4().hex
         self.started_at = recorder.clock()
         self.request = request
         self.save_text = save_text
         self._recorder = recorder
+        self._canonical_shadow_sink = canonical_shadow_sink
         self._data = _RunData(RunState(self.id, request))
         # The newest usage object of the last request, until the thread reads it.
         self._usage: dict[str, Any] = {}
@@ -244,6 +253,46 @@ class ContextRun:
         size = len(json.dumps(snapshot, ensure_ascii=False).encode('utf-8'))
         self._later(lambda: setattr(self._data, 'rendered_messages', snapshot), size)
 
+    @_quietly
+    def shadow_canonical(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        *,
+        tools: Optional[Sequence[Mapping[str, Any]]] = None,
+        provider: str = "",
+        model: str = "",
+        session_id: str = "",
+        prompt_slots: Sequence[Any] = (),
+    ) -> None:
+        """Opt-in read-only canonical projection. Does nothing unless a shadow sink is set."""
+        sink = self._canonical_shadow_sink
+        if sink is None:
+            return
+        snapshot = copy.deepcopy(list(messages or ()))
+        tools_snapshot = copy.deepcopy(list(tools)) if tools else None
+        slots_snapshot = tuple(prompt_slots) if prompt_slots else ()
+
+        def work() -> None:
+            try:
+                from src.context.canonical import project_canonical_request
+
+                canonical = project_canonical_request(
+                    snapshot,
+                    request=self.request,
+                    run_id=self.id,
+                    session_id=session_id,
+                    tools=tools_snapshot,
+                    prompt_slots=slots_snapshot,
+                    provider=provider,
+                    model=model,
+                )
+                sink(canonical)
+            except Exception as error:
+                # Shadow failures must never mark the real request Manifest incomplete.
+                logger.warning("[context-record] shadow_canonical failed: %s", type(error).__name__)
+
+        self._later(work)
+
     def extensions(self) -> dict[str, Any]:
         """Pass to the HTTP client with the request, so its hooks find this run."""
         return {EXTENSION_KEY: self}
@@ -333,8 +382,19 @@ class Recorder:
         self._busy = False
         self._thread: Optional[threading.Thread] = None
 
-    def run(self, request: ContextRequest, *, save_text: bool = False) -> ContextRun:
-        return ContextRun(self, request, save_text=save_text)
+    def run(
+        self,
+        request: ContextRequest,
+        *,
+        save_text: bool = False,
+        canonical_shadow_sink: Optional[Callable[[Any], None]] = None,
+    ) -> ContextRun:
+        return ContextRun(
+            self,
+            request,
+            save_text=save_text,
+            canonical_shadow_sink=canonical_shadow_sink,
+        )
 
     def put(self, run: ContextRun, work: Callable[[], None], size: int) -> None:
         with self._ready:

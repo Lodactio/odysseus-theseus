@@ -3777,6 +3777,13 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     if context_run is not None:
         context_run.prepared(messages, provider=provider)
         context_run.rendered(messages_copy)
+        context_run.shadow_canonical(
+            messages,
+            tools=tools,
+            provider=provider,
+            model=model,
+            session_id=session_id or "",
+        )
 
     # ── ChatGPT Subscription / Codex Responses streaming ──
     if provider == "chatgpt-subscription":
