@@ -15,7 +15,6 @@ Existing repository contracts are reused directly rather than duplicated:
 
 from __future__ import annotations
 
-import copy
 from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
@@ -24,9 +23,11 @@ import re
 from types import MappingProxyType
 from typing import Any, Mapping, Optional, Sequence
 
+from src.context.builder import _KNOWN_AUTHORITIES as _KNOWN_SCOPED_AUTHORITIES
 from src.context.types import ContextRequest, Level, Manifest, plain
 from src.harness.transcript import EntryKind, Transcript, TranscriptEntry
 from src.information.ref import ItemRef, content_version
+from src.prompt_security import RESEARCH_SPINOFF_SOURCE, is_research_spinoff_message
 from src.prompts.models import PromptSlot
 
 CANONICAL_SCHEMA_VERSION = 1
@@ -57,6 +58,15 @@ _OPAQUE_METADATA_KEYS = frozenset({
     "thought_signature",
     "thinking_signature",
     "reasoning_signature",
+    "provider_metadata",
+})
+
+_OPAQUE_TOOL_CALL_KEYS = frozenset({
+    "extra_content",
+    "thought_signature",
+    "thinking_signature",
+    "reasoning_signature",
+    "signature",
     "provider_metadata",
 })
 
@@ -129,19 +139,56 @@ class PartKind(str, Enum):
     CITED_SPAN = "cited_span"
 
 
-def _freeze(value: Any) -> Any:
-    """Return an immutable deep copy of nested mappings and sequences."""
-    if isinstance(value, Mapping):
-        return MappingProxyType({str(k): _freeze(v) for k, v in value.items()})
-    if isinstance(value, list):
-        return tuple(_freeze(item) for item in value)
-    if isinstance(value, tuple):
-        return tuple(_freeze(item) for item in value)
-    if isinstance(value, (set, frozenset)):
-        return frozenset(_freeze(item) for item in value)
-    if isinstance(value, (str, int, float, bool)) or value is None:
+def _freeze(value: Any, _seen: Optional[set[int]] = None) -> Any:
+    """Return an immutable plain-data copy without invoking custom copy hooks."""
+    if value is None or type(value) in (str, int, float, bool):
         return value
-    return copy.deepcopy(value)
+    if _seen is None:
+        _seen = set()
+    obj_id = id(value)
+    if isinstance(value, dict):
+        if obj_id in _seen:
+            return "<cycle>"
+        _seen.add(obj_id)
+        try:
+            return MappingProxyType({
+                (k if type(k) is str else str(k)): _freeze(v, _seen)
+                for k, v in dict.items(value)
+            })
+        finally:
+            _seen.discard(obj_id)
+    if isinstance(value, Mapping):
+        if obj_id in _seen:
+            return "<cycle>"
+        _seen.add(obj_id)
+        try:
+            return MappingProxyType({
+                (k if type(k) is str else str(k)): _freeze(v, _seen)
+                for k, v in value.items()
+            })
+        finally:
+            _seen.discard(obj_id)
+    if isinstance(value, list):
+        if obj_id in _seen:
+            return "<cycle>"
+        _seen.add(obj_id)
+        try:
+            return tuple(_freeze(item, _seen) for item in list.__iter__(value))
+        finally:
+            _seen.discard(obj_id)
+    if isinstance(value, tuple):
+        if obj_id in _seen:
+            return "<cycle>"
+        _seen.add(obj_id)
+        try:
+            return tuple(_freeze(item, _seen) for item in tuple.__iter__(value))
+        finally:
+            _seen.discard(obj_id)
+    if isinstance(value, (set, frozenset)):
+        return frozenset(_freeze(item, _seen) for item in set.__iter__(value)) if isinstance(value, set) else frozenset(_freeze(item, _seen) for item in frozenset.__iter__(value))
+    if isinstance(value, (str, int, float, bool)):
+        return value
+    return f"<non-plain:{type(value).__name__}>"
 
 
 def _thaw(value: Any) -> Any:
@@ -150,12 +197,17 @@ def _thaw(value: Any) -> Any:
         return value.value
     if hasattr(value, "to_dict") and not isinstance(value, (CanonicalRecord, CanonicalEnvelope, CanonicalRequest)):
         return value.to_dict()
+    if isinstance(value, dict):
+        return {
+            (k if type(k) is str else str(k)): _thaw(v)
+            for k, v in dict.items(value)
+        }
     if isinstance(value, Mapping):
         return {str(k): _thaw(v) for k, v in value.items()}
-    if isinstance(value, tuple):
-        return [_thaw(item) for item in value]
     if isinstance(value, list):
-        return [_thaw(item) for item in value]
+        return [_thaw(item) for item in list.__iter__(value)]
+    if isinstance(value, tuple):
+        return [_thaw(item) for item in tuple.__iter__(value)]
     if isinstance(value, (set, frozenset)):
         return sorted(_thaw(item) for item in value)
     return value
@@ -646,6 +698,37 @@ def _extract_attachments(
     return tuple(items)
 
 
+def _extract_tool_call_attachments(
+    tool_call: Mapping[str, Any],
+    *,
+    record_id: str,
+    provider: str,
+) -> tuple[ProviderAttachment, ...]:
+    """Extract opaque provider-only continuation fields (e.g. Gemini extra_content)."""
+    provider_name = provider or "unspecified"
+    items: list[ProviderAttachment] = []
+    keys = dict.keys(tool_call) if isinstance(tool_call, dict) else tool_call.keys()
+    for key in sorted(keys, key=str):
+        if key in _OPAQUE_TOOL_CALL_KEYS:
+            value = dict.__getitem__(tool_call, key) if isinstance(tool_call, dict) else tool_call[key]
+            if value is not None:
+                items.append(ProviderAttachment(
+                    provider=provider_name,
+                    key=key,
+                    value=value,
+                    record_id=record_id,
+                ))
+    return tuple(items)
+
+
+def _parts_source_version(parts: tuple[PayloadPart, ...]) -> str:
+    if len(parts) == 1 and parts[0].sha256:
+        return parts[0].sha256
+    if parts:
+        return content_version("\n".join(part.sha256 for part in parts))
+    return ""
+
+
 def _unique_id(base: str, used: set[str], sequence: int) -> str:
     candidate = base
     if candidate in used:
@@ -707,13 +790,53 @@ def canonical_record_from_prompt_slot(
     sequence: int,
     record_id: str = "",
     turn_id: str = "",
+    instructional_authority: str = "",
 ) -> CanonicalRecord:
-    """Project an existing :class:`PromptSlot` into a canonical record without duplicating it."""
+    """Project an existing :class:`PromptSlot` into a canonical record without duplicating it.
+
+    Matches ``src/prompts/renderer.py``: only ``role == "system"`` slots are
+    unconditional ``POLICY`` instructions. Trusted non-system slots carry
+    ``SCOPED_TASK`` authority only when an explicit ``instructional_authority``
+    from ``builder._KNOWN_AUTHORITIES`` is declared; otherwise they stay
+    ``EVIDENCE_ONLY``. Untrusted wrappers are always ``EVIDENCE_ONLY``.
+    """
     is_untrusted = slot.trust_boundary == "untrusted_wrapper"
-    kind = RecordKind.OBSERVATION_RESULT if is_untrusted else RecordKind.AUTHORIZED_INSTRUCTION
-    role = SemanticRole.TOOL if is_untrusted else SemanticRole.SYSTEM
-    actor = ActorKind.HARNESS if is_untrusted else ActorKind.SYSTEM
-    authority = AuthorityScope.EVIDENCE_ONLY if is_untrusted else AuthorityScope.POLICY
+    explicit_auth = (
+        instructional_authority
+        if (not is_untrusted and instructional_authority in _KNOWN_SCOPED_AUTHORITIES)
+        else ""
+    )
+    if is_untrusted:
+        kind = RecordKind.OBSERVATION_RESULT
+        role: Optional[SemanticRole] = SemanticRole.TOOL
+        actor = ActorKind.HARNESS
+        authority = AuthorityScope.EVIDENCE_ONLY
+        trusted = False
+    elif slot.role == "system":
+        kind = RecordKind.AUTHORIZED_INSTRUCTION
+        role = SemanticRole.SYSTEM
+        actor = ActorKind.SYSTEM
+        authority = AuthorityScope.POLICY
+        trusted = True
+    elif explicit_auth == "task":
+        kind = RecordKind.TASK_OBJECTIVE
+        role = None
+        actor = ActorKind.HARNESS
+        authority = AuthorityScope.SCOPED_TASK
+        trusted = True
+    elif explicit_auth:
+        kind = RecordKind.AUTHORIZED_INSTRUCTION
+        role = SemanticRole.SYSTEM
+        actor = ActorKind.SYSTEM
+        authority = AuthorityScope.SCOPED_TASK
+        trusted = True
+    else:
+        kind = RecordKind.OBSERVATION_RESULT
+        role = SemanticRole.TOOL
+        actor = ActorKind.HARNESS
+        authority = AuthorityScope.EVIDENCE_ONLY
+        trusted = True
+
     part = PayloadPart(
         kind=PartKind.TEXT,
         text=slot.content,
@@ -738,10 +861,11 @@ def canonical_record_from_prompt_slot(
         turn_id=turn_id,
         visibility=Visibility.INFERENCE_ONLY,
         authority=authority,
-        trusted=not is_untrusted,
+        trusted=trusted,
         prompt_slot_id=slot.slot_id,
         prompt_slot_version=str(slot.version),
         parts=(part,),
+        status=explicit_auth,
     )
 
 
@@ -766,6 +890,10 @@ def project_canonical_request(
     ``provider``, ``model``, and ``manifest_id`` are recorded only in the
     outer observational fields; they never alter ``envelope``, ``records``,
     record IDs, or sequence numbers.
+
+    ``prompt_slots`` projection is available for slot-aware callers; live
+    callers such as ``src.llm_core._stream_llm_inner`` do not fabricate
+    :class:`PromptSlot` objects where none exist.
     """
     owner = request.caller.user if request is not None else ""
     resolved_session = session_id or (request.caller.chat_id or "" if request is not None else "")
@@ -830,13 +958,22 @@ def project_canonical_request(
         raw_metadata = message.get("metadata")
         metadata: Mapping[str, Any] = raw_metadata if isinstance(raw_metadata, Mapping) else {}
         parts = _content_parts(message.get("content"), legacy_images=message.get("images"))
+        raw_slot_id = (
+            metadata.get("slot_id")
+            if isinstance(metadata.get("slot_id"), str) and metadata.get("slot_id")
+            else metadata.get("prompt_slot_id")
+            if isinstance(metadata.get("prompt_slot_id"), str) and metadata.get("prompt_slot_id")
+            else ""
+        )
         matched_slot = (
-            slots_by_slot_id.get(metadata.get("prompt_slot_id"))
-            if isinstance(metadata.get("prompt_slot_id"), str)
+            slots_by_slot_id.get(raw_slot_id)
+            if raw_slot_id
             else slots_by_prompt_id.get(metadata.get("prompt_id"))
             if isinstance(metadata.get("prompt_id"), str)
             else None
         )
+        resolved_slot_id = matched_slot.slot_id if matched_slot else raw_slot_id
+        resolved_slot_version = str(matched_slot.version) if matched_slot else ""
         trusted = metadata.get("trusted") if isinstance(metadata.get("trusted"), bool) else None
         rep_level = _representation_level(metadata)
         validity = str(metadata.get("validity_generation") or metadata.get("generation") or "")
@@ -867,15 +1004,44 @@ def project_canonical_request(
                     trusted=False if trusted is None else trusted,
                     representation=rep_level or Level.SUMMARY,
                     validity_generation=validity,
-                    prompt_slot_id=matched_slot.slot_id if matched_slot else "",
-                    prompt_slot_version=str(matched_slot.version) if matched_slot else "",
+                    prompt_slot_id=resolved_slot_id,
+                    prompt_slot_version=resolved_slot_version,
                     parts=parts,
                     attachments=_extract_attachments(message, metadata, record_id=rid, provider=provider),
                     status="compacted",
                 ))
+            elif is_research_spinoff_message(message):
+                # Match native serializer (src/llm_core.py -> research_spinoff_context_message):
+                # stored Research Discuss primers are untrusted reference evidence, never POLICY.
+                rid = _unique_id(
+                    f"rec:{sequence}:context:{_safe_token(db_id_str)}" if db_id_str
+                    else f"rec:{sequence}:context",
+                    used_ids, sequence,
+                )
+                records.append(CanonicalRecord(
+                    id=rid,
+                    sequence=sequence,
+                    kind=RecordKind.OBSERVATION_RESULT,
+                    role=SemanticRole.TOOL,
+                    actor=ActorKind.HARNESS,
+                    initiator=ActorKind.HARNESS,
+                    source_ref=_source_ref_for("context", metadata, parts, matched_slot=matched_slot),
+                    source_label=RESEARCH_SPINOFF_SOURCE,
+                    turn_id=turn_id,
+                    visibility=Visibility.INFERENCE_ONLY,
+                    authority=AuthorityScope.EVIDENCE_ONLY,
+                    trusted=False,
+                    representation=rep_level,
+                    validity_generation=validity,
+                    prompt_slot_id=resolved_slot_id,
+                    prompt_slot_version=resolved_slot_version,
+                    parts=parts,
+                    attachments=_extract_attachments(message, metadata, record_id=rid, provider=provider),
+                    status="following_user",
+                ))
             else:
                 rid = _unique_id(
-                    f"rec:{sequence}:instruction:{_safe_token(matched_slot.slot_id)}" if matched_slot
+                    f"rec:{sequence}:instruction:{_safe_token(resolved_slot_id)}" if resolved_slot_id
                     else f"rec:{sequence}:instruction",
                     used_ids, sequence,
                 )
@@ -894,8 +1060,8 @@ def project_canonical_request(
                     trusted=True if trusted is None else trusted,
                     representation=rep_level,
                     validity_generation=validity,
-                    prompt_slot_id=matched_slot.slot_id if matched_slot else "",
-                    prompt_slot_version=str(matched_slot.version) if matched_slot else "",
+                    prompt_slot_id=resolved_slot_id,
+                    prompt_slot_version=resolved_slot_version,
                     parts=parts,
                     attachments=_extract_attachments(message, metadata, record_id=rid, provider=provider),
                 ))
@@ -920,8 +1086,8 @@ def project_canonical_request(
                 trusted=True if trusted is None else trusted,
                 representation=rep_level,
                 validity_generation=validity,
-                prompt_slot_id=matched_slot.slot_id if matched_slot else "",
-                prompt_slot_version=str(matched_slot.version) if matched_slot else "",
+                prompt_slot_id=resolved_slot_id,
+                prompt_slot_version=resolved_slot_version,
                 parts=parts,
                 attachments=_extract_attachments(message, metadata, record_id=rid, provider=provider),
                 status=str(metadata.get("request_kind") or ""),
@@ -932,30 +1098,61 @@ def project_canonical_request(
             ctx_call_id = str(metadata.get("tool_call_id") or "")
             parent_id = call_intent_by_id.get(ctx_call_id, "") if ctx_call_id else ""
             association = str(metadata.get("association") or "")
+            raw_inst_auth = metadata.get("instructional_authority")
+            scoped_auth = (
+                raw_inst_auth
+                if (trusted is True and isinstance(raw_inst_auth, str) and raw_inst_auth in _KNOWN_SCOPED_AUTHORITIES)
+                else ""
+            )
+            if scoped_auth == "task":
+                rec_kind = RecordKind.TASK_OBJECTIVE
+                rec_role: Optional[SemanticRole] = None
+                rec_actor = ActorKind.HARNESS
+                rec_authority = AuthorityScope.SCOPED_TASK
+                rec_trusted = True
+                id_prefix = "task_slot"
+            elif scoped_auth:
+                rec_kind = RecordKind.AUTHORIZED_INSTRUCTION
+                rec_role = SemanticRole.SYSTEM
+                rec_actor = ActorKind.SYSTEM
+                rec_authority = AuthorityScope.SCOPED_TASK
+                rec_trusted = True
+                id_prefix = "scoped_instruction"
+            else:
+                rec_kind = RecordKind.OBSERVATION_RESULT
+                rec_role = SemanticRole.TOOL
+                rec_actor = ActorKind.HARNESS
+                rec_authority = AuthorityScope.EVIDENCE_ONLY
+                rec_trusted = False if trusted is None else trusted
+                id_prefix = "context"
             rid = _unique_id(
-                f"rec:{sequence}:context:{_safe_token(ctx_call_id)}" if ctx_call_id
-                else f"rec:{sequence}:context",
+                f"rec:{sequence}:{id_prefix}:{_safe_token(ctx_call_id)}" if ctx_call_id
+                else f"rec:{sequence}:{id_prefix}:{_safe_token(resolved_slot_id)}" if resolved_slot_id and scoped_auth
+                else f"rec:{sequence}:{id_prefix}",
                 used_ids, sequence,
             )
             records.append(CanonicalRecord(
                 id=rid,
                 sequence=sequence,
-                kind=RecordKind.OBSERVATION_RESULT,
-                role=SemanticRole.TOOL,
-                actor=ActorKind.HARNESS,
-                initiator=ActorKind.HARNESS,
-                source_ref=_source_ref_for("context", metadata, parts, matched_slot=matched_slot, call_id=ctx_call_id),
+                kind=rec_kind,
+                role=rec_role,
+                actor=rec_actor,
+                initiator=rec_actor,
+                source_ref=_source_ref_for(
+                    "task" if scoped_auth == "task" else "context",
+                    metadata, parts, matched_slot=matched_slot, call_id=ctx_call_id,
+                ),
                 source_label=source_label,
                 call_id=ctx_call_id,
                 turn_id=turn_id,
                 parent_record_id=parent_id,
                 visibility=Visibility.INFERENCE_ONLY,
-                authority=AuthorityScope.EVIDENCE_ONLY,
-                trusted=False if trusted is None else trusted,
+                authority=rec_authority,
+                trusted=rec_trusted,
                 representation=rep_level,
                 validity_generation=validity,
-                prompt_slot_id=matched_slot.slot_id if matched_slot else "",
-                prompt_slot_version=str(matched_slot.version) if matched_slot else "",
+                prompt_slot_id=resolved_slot_id,
+                prompt_slot_version=resolved_slot_version,
                 parts=parts,
                 attachments=_extract_attachments(message, metadata, record_id=rid, provider=provider),
                 status=association,
@@ -1058,6 +1255,9 @@ def project_canonical_request(
                             bytes=_text_bytes_len(serialized),
                             sha256=content_version(serialized),
                         ),),
+                        attachments=_extract_tool_call_attachments(
+                            tc, record_id=call_record_id, provider=provider,
+                        ),
                         status="" if tc_id else "missing_call_id",
                     ))
 
@@ -1158,16 +1358,26 @@ def project_from_transcript(
         if not isinstance(entry, TranscriptEntry):
             continue
         sequence += 1
-        parts = (
-            (PayloadPart(
-                kind=PartKind.TEXT,
-                text=entry.text,
-                bytes=_text_bytes_len(entry.text),
-                sha256=content_version(entry.text),
-            ),)
-            if entry.text
-            else ()
-        )
+        extra_content = entry.extra.get("content") if isinstance(entry.extra, Mapping) and "content" in entry.extra else None
+        extra_message = entry.extra.get("message") if isinstance(entry.extra, Mapping) and isinstance(entry.extra.get("message"), Mapping) else {}
+        legacy_images = extra_message.get("images") if isinstance(extra_message, Mapping) else None
+        if extra_content is not None or legacy_images is not None:
+            parts = _content_parts(
+                extra_content if extra_content is not None else entry.text,
+                legacy_images=legacy_images,
+            )
+        else:
+            parts = (
+                (PayloadPart(
+                    kind=PartKind.TEXT,
+                    text=entry.text,
+                    bytes=_text_bytes_len(entry.text),
+                    sha256=content_version(entry.text),
+                ),)
+                if entry.text
+                else ()
+            )
+        parts_version = _parts_source_version(parts)
         base_id = f"tr:{_safe_token(entry.id)}"
         rid = _unique_id(base_id, used_ids, sequence)
 
@@ -1175,7 +1385,7 @@ def project_from_transcript(
             records.append(CanonicalRecord(
                 id=rid, sequence=sequence, kind=RecordKind.USER_TURN,
                 role=SemanticRole.USER, actor=ActorKind.HUMAN, initiator=ActorKind.HUMAN,
-                source_ref=ItemRef("transcript", entry.id, parts[0].sha256 if parts else ""),
+                source_ref=ItemRef("transcript", entry.id, parts_version),
                 turn_id=turn_id, visibility=Visibility.CONVERSATIONAL,
                 authority=AuthorityScope.USER_REQUEST, parts=parts,
             ))
@@ -1183,12 +1393,13 @@ def project_from_transcript(
             records.append(CanonicalRecord(
                 id=rid, sequence=sequence, kind=RecordKind.MODEL_OUTPUT,
                 role=SemanticRole.ASSISTANT, actor=ActorKind.MODEL, initiator=ActorKind.MODEL,
-                source_ref=ItemRef("transcript", entry.id, parts[0].sha256 if parts else ""),
+                source_ref=ItemRef("transcript", entry.id, parts_version),
                 turn_id=turn_id, visibility=Visibility.CONVERSATIONAL,
                 authority=AuthorityScope.NONE, parts=parts,
             ))
         elif entry.kind == EntryKind.THINKING.value:
-            # Reasoning stays in an opaque provider-bound attachment, never prose parts.
+            # Reasoning stays in an opaque provider-bound attachment, never prose
+            # parts or canonical source_ref.version (so default comparison ignores it).
             att = ProviderAttachment(
                 provider=provider or entry.harness or "unspecified",
                 key="reasoning_content",
@@ -1198,7 +1409,7 @@ def project_from_transcript(
             records.append(CanonicalRecord(
                 id=rid, sequence=sequence, kind=RecordKind.MODEL_OUTPUT,
                 role=SemanticRole.ASSISTANT, actor=ActorKind.MODEL, initiator=ActorKind.MODEL,
-                source_ref=ItemRef("transcript", entry.id, content_version(entry.text)),
+                source_ref=ItemRef("transcript", entry.id),
                 turn_id=turn_id, visibility=Visibility.INTERNAL,
                 authority=AuthorityScope.NONE, parts=(), attachments=(att,),
                 status="thinking_attachment",

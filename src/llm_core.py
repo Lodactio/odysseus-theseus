@@ -3777,6 +3777,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
     if context_run is not None:
         context_run.prepared(messages, provider=provider)
         context_run.rendered(messages_copy)
+        # Opt-in canonical shadow view only; does not fabricate PromptSlots here.
         context_run.shadow_canonical(
             messages,
             tools=tools,

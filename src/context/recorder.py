@@ -12,7 +12,6 @@ dropped and the next one is marked incomplete.
 from __future__ import annotations
 
 from collections import deque
-import copy
 from dataclasses import dataclass, field
 import json
 import logging
@@ -35,6 +34,98 @@ EXTENSION_KEY = "theseus_context_run"
 # a handful of entries.
 _MAX_WAITING_EVENTS = 2048
 _MAX_WAITING_BODY_BYTES = 256 * 1024 * 1024
+
+# Independent bounds for opt-in canonical shadow traffic so shadow saturation
+# or slowness never competes with real recording events or marks them incomplete.
+_MAX_SHADOW_WAITING_EVENTS = 256
+_MAX_SHADOW_WAITING_BODY_BYTES = 16 * 1024 * 1024
+_MAX_SNAPSHOT_DEPTH = 32
+
+
+def _plain_snapshot(
+    value: Any,
+    *,
+    _depth: int = 0,
+    _seen: Optional[set[int]] = None,
+) -> tuple[Any, int]:
+    """Build a detached plain-data copy and rough byte size without copy hooks.
+
+    Uses exact built-in type checks and C-level ``dict.items`` / ``list.__iter__``
+    / ``tuple.__iter__`` so subclasses overriding ``__deepcopy__``, ``__copy__``,
+    ``items``, or ``__iter__`` are never triggered and caller objects are never
+    mutated. Non-plain/uncopyable objects become safe type markers.
+    """
+    if value is None:
+        return None, 4
+    vtype = type(value)
+    if vtype is str:
+        return value, len(value)
+    if vtype is bool:
+        return value, 5
+    if vtype is int or vtype is float:
+        return value, 8
+    if _depth >= _MAX_SNAPSHOT_DEPTH:
+        return f"<max-depth:{vtype.__name__}>", 16
+    if _seen is None:
+        _seen = set()
+    obj_id = id(value)
+    if isinstance(value, dict):
+        if obj_id in _seen:
+            return "<cycle>", 7
+        _seen.add(obj_id)
+        try:
+            out: dict[Any, Any] = {}
+            size = 2
+            for key, item in dict.items(value):
+                snap_key, ksize = _plain_snapshot(key, _depth=_depth + 1, _seen=_seen)
+                if type(snap_key) not in (str, int, float, bool) and snap_key is not None:
+                    snap_key = f"<key:{type(key).__name__}>"
+                snap_val, vsize = _plain_snapshot(item, _depth=_depth + 1, _seen=_seen)
+                out[snap_key] = snap_val
+                size += ksize + vsize + 2
+            return out, size
+        finally:
+            _seen.discard(obj_id)
+    if isinstance(value, list):
+        if obj_id in _seen:
+            return "<cycle>", 7
+        _seen.add(obj_id)
+        try:
+            out_list = []
+            size = 2
+            for item in list.__iter__(value):
+                snap_val, vsize = _plain_snapshot(item, _depth=_depth + 1, _seen=_seen)
+                out_list.append(snap_val)
+                size += vsize + 1
+            return out_list, size
+        finally:
+            _seen.discard(obj_id)
+    if isinstance(value, tuple):
+        if obj_id in _seen:
+            return "<cycle>", 7
+        _seen.add(obj_id)
+        try:
+            out_tuple = []
+            size = 2
+            for item in tuple.__iter__(value):
+                snap_val, vsize = _plain_snapshot(item, _depth=_depth + 1, _seen=_seen)
+                out_tuple.append(snap_val)
+                size += vsize + 1
+            return out_tuple, size
+        finally:
+            _seen.discard(obj_id)
+    if isinstance(value, str):
+        return str.__str__(value), len(str.__str__(value))
+    if isinstance(value, bool):
+        return bool(value), 5
+    if isinstance(value, int):
+        return int.__int__(value), 8
+    if isinstance(value, float):
+        return float.__float__(value), 8
+    if isinstance(value, (bytes, bytearray)):
+        marker = f"<bytes:{len(value)}>"
+        return marker, len(marker)
+    return f"<non-plain:{vtype.__name__}>", len(vtype.__name__) + 12
 
 
 @dataclass(frozen=True)
@@ -151,9 +242,17 @@ class ContextRun:
         self.save_text = save_text
         self._recorder = recorder
         self._canonical_shadow_sink = canonical_shadow_sink
+        self._shadow_dropped = 0
+        self._shadow_id_lock = threading.Lock()
+        self._pending_manifest_id: Optional[str] = None
         self._data = _RunData(RunState(self.id, request))
         # The newest usage object of the last request, until the thread reads it.
         self._usage: dict[str, Any] = {}
+
+    @property
+    def shadow_dropped(self) -> int:
+        """Number of canonical shadow captures dropped for this run."""
+        return self._shadow_dropped
 
     def _later(self, work: Callable[[], None], size: int = 0) -> None:
         self._recorder.put(self, work, size)
@@ -263,14 +362,39 @@ class ContextRun:
         model: str = "",
         session_id: str = "",
         prompt_slots: Sequence[Any] = (),
+        manifest_id: str = "",
     ) -> None:
-        """Opt-in read-only canonical projection. Does nothing unless a shadow sink is set."""
+        """Opt-in read-only canonical projection on an isolated shadow dispatcher.
+
+        Does nothing unless ``canonical_shadow_sink`` is configured. Never uses
+        ``copy.deepcopy`` on caller-owned objects, never shares ``Recorder``'s
+        FIFO/budget/worker thread, and never mutates ``incomplete``.
+        """
         sink = self._canonical_shadow_sink
         if sink is None:
             return
-        snapshot = copy.deepcopy(list(messages or ()))
-        tools_snapshot = copy.deepcopy(list(tools)) if tools else None
+        if manifest_id:
+            linked_manifest_id = manifest_id
+        else:
+            linked_manifest_id = uuid.uuid4().hex
+            with self._shadow_id_lock:
+                self._pending_manifest_id = linked_manifest_id
+        snapshot, msg_bytes = _plain_snapshot(
+            list(list.__iter__(messages)) if isinstance(messages, list)
+            else list(tuple.__iter__(messages)) if isinstance(messages, tuple)
+            else list(messages or ())
+        )
+        tools_snapshot: Optional[list[Any]] = None
+        tool_bytes = 0
+        if tools:
+            raw_tools = (
+                list(list.__iter__(tools)) if isinstance(tools, list)
+                else list(tuple.__iter__(tools)) if isinstance(tools, tuple)
+                else list(tools)
+            )
+            tools_snapshot, tool_bytes = _plain_snapshot(raw_tools)
         slots_snapshot = tuple(prompt_slots) if prompt_slots else ()
+        est_bytes = msg_bytes + tool_bytes
 
         def work() -> None:
             try:
@@ -285,13 +409,14 @@ class ContextRun:
                     prompt_slots=slots_snapshot,
                     provider=provider,
                     model=model,
+                    manifest_id=linked_manifest_id,
                 )
                 sink(canonical)
             except Exception as error:
                 # Shadow failures must never mark the real request Manifest incomplete.
                 logger.warning("[context-record] shadow_canonical failed: %s", type(error).__name__)
 
-        self._later(work)
+        self._recorder._put_shadow(self, work, est_bytes)
 
     def extensions(self) -> dict[str, Any]:
         """Pass to the HTTP client with the request, so its hooks find this run."""
@@ -303,7 +428,12 @@ class ContextRun:
         body = request.content
         sent_at = self._recorder.clock()
         self._usage = {}
-        self._later(lambda: self._save(body, sent_at), len(body))
+        record_id = ""
+        if self._canonical_shadow_sink is not None:
+            with self._shadow_id_lock:
+                record_id = self._pending_manifest_id or ""
+                self._pending_manifest_id = None
+        self._later(lambda: self._save(body, sent_at, record_id=record_id), len(body))
 
     @_quietly
     def answered(self, status: int) -> None:
@@ -328,11 +458,11 @@ class ContextRun:
 
     # ── On the background thread ──
 
-    def _save(self, body: bytes, sent_at: float) -> None:
+    def _save(self, body: bytes, sent_at: float, *, record_id: str = "") -> None:
         started = time.perf_counter()
         data, recorder = self._data, self._recorder
         data.last_id, data.result = "", {}
-        record_id = uuid.uuid4().hex
+        record_id = record_id or uuid.uuid4().hex
         manifest, trace, payload = data.state.build(record_id, body, sent_at, data.target)
         text = None
         if self.save_text:
@@ -381,6 +511,13 @@ class Recorder:
         self._waiting_bytes = 0
         self._busy = False
         self._thread: Optional[threading.Thread] = None
+        # Dedicated best-effort shadow dispatcher; never shares queue/budget/thread.
+        self._shadow_ready = threading.Condition()
+        self._shadow_waiting: deque[tuple[ContextRun, Callable[[], None], int]] = deque()
+        self._shadow_waiting_bytes = 0
+        self._shadow_busy = False
+        self._shadow_dropped = 0
+        self._shadow_thread: Optional[threading.Thread] = None
 
     def run(
         self,
@@ -429,6 +566,46 @@ class Recorder:
                     self._waiting_bytes -= size
                     self._busy = False
                     self._ready.notify_all()
+
+    def _put_shadow(self, run: ContextRun, work: Callable[[], None], size: int) -> None:
+        with self._shadow_ready:
+            if (len(self._shadow_waiting) >= _MAX_SHADOW_WAITING_EVENTS
+                    or self._shadow_waiting_bytes + size > _MAX_SHADOW_WAITING_BODY_BYTES):
+                self._shadow_dropped += 1
+                run._shadow_dropped += 1
+                return
+            self._shadow_waiting.append((run, work, size))
+            self._shadow_waiting_bytes += size
+            if self._shadow_thread is None or not self._shadow_thread.is_alive():
+                self._shadow_thread = threading.Thread(
+                    target=self._empty_shadow, name="context-canonical-shadow", daemon=True)
+                self._shadow_thread.start()
+            self._shadow_ready.notify_all()
+
+    def _empty_shadow(self) -> None:
+        while True:
+            with self._shadow_ready:
+                while not self._shadow_waiting:
+                    self._shadow_ready.wait()
+                run, work, size = self._shadow_waiting.popleft()
+                self._shadow_busy = True
+            try:
+                work()
+            except Exception as error:
+                logger.warning("[context-record] shadow_canonical failed: %s", type(error).__name__)
+            finally:
+                del run, work
+                with self._shadow_ready:
+                    self._shadow_waiting_bytes -= size
+                    self._shadow_busy = False
+                    self._shadow_ready.notify_all()
+
+    def flush_shadow(self, timeout: Optional[float] = None) -> bool:
+        """Wait until queued canonical shadow work finishes. Separate from ``flush``."""
+        with self._shadow_ready:
+            return self._shadow_ready.wait_for(
+                lambda: not self._shadow_waiting and not self._shadow_busy, timeout
+            )
 
     def flush(self, timeout: Optional[float] = None) -> bool:
         """Wait until everything queued so far is saved. False if it took too long."""
