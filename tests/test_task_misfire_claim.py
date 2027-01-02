@@ -215,7 +215,8 @@ def test_slot_whose_run_already_finished_moves_on_instead_of_rerunning(monkeypat
 
 def test_startup_records_missed_monthly_slot_but_still_catches_up_weekly(monkeypatch, task_db):
     factory, _ = task_db
-    now = ts._utcnow().replace(microsecond=0)
+    now = NOW
+    monkeypatch.setattr(ts, "_utcnow", lambda: now)
     _add_task(factory, id="monthly", schedule="monthly", scheduled_day=1, next_run=now - timedelta(days=20))
     _add_task(factory, id="weekly", schedule="weekly", scheduled_day=0, next_run=now - timedelta(days=20))
     monkeypatch.setattr("src.task_scheduler.asyncio.create_task", lambda coro: coro.close())
@@ -239,6 +240,46 @@ def test_startup_records_missed_monthly_slot_but_still_catches_up_weekly(monkeyp
         # Weekly: its newest slot is under a week old, so it fires once soon.
         assert now < weekly.next_run <= now + timedelta(seconds=90)
     assert _runs(factory, "weekly") == []
+
+
+def test_startup_catches_up_monthly_and_weekly_just_after_month_boundary(monkeypatch, task_db):
+    """Just after a month/year boundary, both tasks are within the 7-day grace window.
+
+    Contract (src/task_scheduler.py):
+    - plan_misfire: with grace_seconds=WEEK (7 days), coalesce="latest", and
+      now=2027-01-02 03:35 UTC, deadline=2026-12-26 03:35 UTC. Both monthly
+      (first_ok=2027-01-01 09:00 UTC) and weekly (first_ok=2026-12-28 09:00 UTC)
+      have a slot in [deadline, now], so both return MisfirePlan(slot) with
+      missed_count=0.
+    - TaskScheduler.start() startup sweep: overdue active tasks with
+      missed_count=0 and coalesce != "all" are pushed to next_run=now+60s with
+      no TaskRun written.
+    """
+    factory, _ = task_db
+    now = datetime(2027, 1, 2, 3, 35)
+    monkeypatch.setattr(ts, "_utcnow", lambda: now)
+    _add_task(factory, id="monthly", schedule="monthly", scheduled_day=1, next_run=now - timedelta(days=20))
+    _add_task(factory, id="weekly", schedule="weekly", scheduled_day=0, next_run=now - timedelta(days=20))
+    monkeypatch.setattr("src.task_scheduler.asyncio.create_task", lambda coro: coro.close())
+
+    async def _sweep_only():
+        sch = _scheduler()
+        sch._running = True
+        sch._known_task_owners = lambda: []
+        sch._task_defer_counts = {}
+        sch._concurrency_cap = 1
+        await sch.start()
+
+    asyncio.run(_sweep_only())
+
+    expected_next_run = now + timedelta(seconds=60)
+    assert _runs(factory, "monthly") == []
+    assert _runs(factory, "weekly") == []
+    with factory() as db:
+        monthly = db.get(cdb.ScheduledTask, "monthly")
+        weekly = db.get(cdb.ScheduledTask, "weekly")
+        assert (monthly.status, monthly.next_run) == ("active", expected_next_run)
+        assert (weekly.status, weekly.next_run) == ("active", expected_next_run)
 
 
 # ---- schema ------------------------------------------------------------------
