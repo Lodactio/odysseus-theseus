@@ -131,6 +131,55 @@ fast lane; the test stays runnable directly, e.g.:
 ./venv/bin/python -m pytest -m slow
 ```
 
+## Capability preflight and inventory
+
+`scripts/test-capabilities` measures what a host can run before pytest starts.
+It installs nothing, asks for no privileges and calls no model or outside
+service. It does not change which tests pytest runs, and a ready preflight is
+not a test result.
+
+```bash
+./venv/bin/python scripts/test-capabilities preflight                      # profile: restricted
+./venv/bin/python scripts/test-capabilities preflight --require browser.chromium.node
+scripts/test-isolated scripts/with-test-postgres ./venv/bin/python \
+  scripts/test-capabilities preflight --profile local-integration --runner isolated
+```
+
+The JSON report goes to standard output (or `--output FILE`), the summary to
+standard error. Two runs on an unchanged checkout and host give the same JSON.
+Each check is `available`, `unavailable` (`permission_denied`, `absent`,
+`failed` or `timeout`) or `unknown`, and keeps the raw exit status of its probe.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every capability that the profile requires is available |
+| 20 | At least one required capability is unavailable |
+| 21 | None is unavailable, but at least one was not established |
+| 2 | Wrong usage |
+
+[capability_catalog.json](capability_catalog.json) owns the capabilities,
+profiles and time limits (`--timeout SECONDS` overrides the limits).
+
+| Profile | Use it for |
+| --- | --- |
+| `restricted` | Pure and in-process tests on a limited host. For now it also requires loopback, because the root static-server fixture runs for every test |
+| `local-integration` | Servers, browsers and databases, inside `scripts/test-isolated` only |
+| `hosted-full` | The full suite on GitHub Actions. A preflight always answers 21: only the run proves it |
+
+Report a check that could not run as not run. Do not remove fixtures to get a
+result. `runner.isolated` recognizes the marks that the isolated runner leaves,
+and other sandboxes can leave the same ones.
+
+`inventory` lists shared and module fixtures, native entry points and the files
+that mention a capability, following helper files to their wrappers. Those
+mentions are candidates for review, not proven requirements. `--collect` adds
+each collected item's fixture closure from pytest itself, running no test or
+fixture, and exits with pytest's status.
+
+```bash
+./venv/bin/python scripts/test-capabilities inventory --collect --output inventory.json
+```
+
 ## Parallel shards (`--shard N/M`)
 
 The `python-tests` CI matrix has six shards. Each job runs one section:

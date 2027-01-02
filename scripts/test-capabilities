@@ -1,0 +1,622 @@
+#!/usr/bin/env python3
+"""Measure what this host can run, and list what the tests appear to need (#308).
+
+    scripts/test-capabilities preflight [--profile restricted]
+    scripts/test-capabilities inventory [--collect]
+
+Standard library only. It runs before pytest is imported, installs nothing,
+asks for no privileges and calls no model or outside service. The catalog,
+tests/capability_catalog.json, owns the capabilities, profiles and time limits.
+
+Preflight exit status: 0 every required capability is available, 20 at least one
+is unavailable, 21 none is unavailable but at least one was not established,
+2 wrong usage. A ready preflight is not a test result.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CATALOG_PATH = ROOT / "tests" / "capability_catalog.json"
+PROBE_PATH = ROOT / "scripts" / "capability_probe.py"
+REPORT_MARKER = "@@capability-probe "
+SCHEMA_VERSION = 1
+
+EXIT_READY = 0
+EXIT_UNAVAILABLE = 20
+EXIT_UNKNOWN = 21
+
+# A probe prints one short line. Nothing past this is read from a noisy child.
+OUTPUT_LIMIT_BYTES = 256 * 1024
+
+# The only variables a probe inherits: no application settings or credentials.
+PROBE_ENVIRONMENT = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "NODE_PATH", "PLAYWRIGHT_BROWSERS_PATH")
+# Self-reported by the caller's environment, and published as such.
+PROVENANCE_ENVIRONMENT = (
+    "CI", "GITHUB_ACTIONS", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
+    "GITHUB_WORKFLOW", "GITHUB_JOB", "ImageOS", "ImageVersion",
+)
+# The address that scripts/with-test-postgres exports. No other server is probed.
+DISPOSABLE_POSTGRES = re.compile(
+    r"^postgresql\+psycopg2://odysseus_test@/postgres\?host=(/tmp/ody-pg\.[A-Za-z0-9]+)$"
+)
+BWRAP_ARGUMENTS = (
+    "--ro-bind", "/usr", "/usr", "--ro-bind", "/bin", "/bin", "--ro-bind", "/lib", "/lib",
+    "--ro-bind-try", "/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev",
+    "--unshare-pid", "--die-with-parent", "/bin/true",
+)
+
+_NODE_REPORT = "const report = (body) => console.log(" + json.dumps(REPORT_MARKER) + " + JSON.stringify(body));\n"
+NODE_CHILD_JS = _NODE_REPORT + "report({ok: true, facts: {node: process.versions.node}});\n"
+NODE_BROWSER_JS = _NODE_REPORT + """
+(async () => {
+  const {chromium} = require("playwright");
+  const playwright = require("playwright/package.json").version;
+  const module = require.resolve("playwright");
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage();
+    await page.setContent("<title>ready</title>");
+    if ((await page.title()) !== "ready") throw new Error("unexpected title");
+    report({ok: true, facts: {playwright, module, browser: browser.version()}});
+  } finally {
+    await browser.close();
+  }
+})().catch((error) => {
+  const message = String(error && error.message);
+  let hint = null;
+  if (message.includes("Executable doesn't exist")) hint = "browser_executable_missing";
+  else if (message.includes("Operation not permitted") || message.includes("Permission denied")) hint = "reported_not_permitted";
+  report({ok: false, error: {type: (error && error.code) || (error && error.name) || "Error", errno: null, hint}});
+  process.exitCode = 1;
+});
+"""
+
+UNAVAILABLE_STATUSES = ("permission_denied", "absent", "failed", "timeout")
+
+
+def load_catalog(path: Path = CATALOG_PATH) -> tuple[dict, str]:
+    raw = Path(path).read_bytes()
+    return json.loads(raw), hashlib.sha256(raw).hexdigest()
+
+
+def outcome(status: str, **details) -> dict:
+    """One check. ``status`` says why; ``availability`` is what selection uses."""
+    if status == "available":
+        availability = "available"
+    elif status in UNAVAILABLE_STATUSES:
+        availability = "unavailable"
+    else:
+        availability = "unknown"
+    return {"availability": availability, "status": status, **details}
+
+
+def _classify_error(error: dict) -> str:
+    if error.get("errno") in ("EPERM", "EACCES") or error.get("hint") == "reported_not_permitted":
+        return "permission_denied"
+    # Not FileNotFoundError: inside a probe it also means "no writable directory".
+    # A missing executable is caught where the probe is started.
+    if error.get("type") in ("ModuleNotFoundError", "MODULE_NOT_FOUND") or (
+        error.get("hint") == "browser_executable_missing"
+    ):
+        return "absent"
+    return "failed"
+
+
+def _kill_group(process: subprocess.Popen) -> None:
+    # The probe leads its own session, so this reaches only what it started.
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _capture_file():
+    """A place for a probe's output that needs no writable temporary directory."""
+    try:
+        return os.fdopen(os.memfd_create("capability-probe"), "w+b")
+    except (AttributeError, OSError):
+        return tempfile.TemporaryFile()
+
+
+def run_child(argv: list[str], timeout: float, *, env: dict, cwd: Path, exit_only: bool = False) -> dict:
+    """Run one probe with a time limit and keep its raw exit status.
+
+    ``raw_exit`` is ``Popen.returncode``: negative for a signal. With
+    ``exit_only`` the child prints no report and its status is the result.
+    """
+    try:
+        capture = _capture_file()
+    except OSError:
+        return outcome("unknown", raw_exit=None, reason="no place to capture the probe's output")
+    with capture as output:
+        try:
+            process = subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                env=env, cwd=cwd, start_new_session=True,
+            )
+        except FileNotFoundError:
+            return outcome("absent", raw_exit=None)
+        except PermissionError:
+            return outcome("permission_denied", raw_exit=None)
+        except OSError as error:
+            return outcome("failed", raw_exit=None, error={"type": type(error).__name__})
+        timed_out = False
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        finally:
+            _kill_group(process)
+            process.wait()
+        output.seek(0)
+        text = output.read(OUTPUT_LIMIT_BYTES).decode("utf-8", "replace")
+
+    raw_exit = process.returncode
+    if timed_out:
+        return outcome("timeout", raw_exit=raw_exit)
+    if exit_only:
+        if raw_exit == 0:
+            return outcome("available", raw_exit=raw_exit)
+        denied = "Operation not permitted" in text or "Permission denied" in text
+        return outcome("permission_denied" if denied else "failed", raw_exit=raw_exit)
+
+    report = None
+    for line in text.splitlines():
+        if line.startswith(REPORT_MARKER):
+            try:
+                report = json.loads(line[len(REPORT_MARKER):])
+            except ValueError:
+                report = None
+    if not isinstance(report, dict) or not isinstance(report.get("ok"), bool):
+        return outcome("unknown", raw_exit=raw_exit, reason="the probe ended without a report")
+    if report["ok"]:
+        if raw_exit != 0:
+            return outcome("failed", raw_exit=raw_exit, reason="the probe reported success and then failed")
+        return outcome("available", raw_exit=raw_exit, facts=report.get("facts") or {})
+    error = report.get("error") or {}
+    return outcome(_classify_error(error), raw_exit=raw_exit, error=error)
+
+
+def observe_runner() -> dict:
+    """Marks that scripts/test-isolated leaves. Other sandboxes can leave them too."""
+    try:
+        status = Path("/proc/self/status").read_text()
+        no_new_privs = re.search(r"^NoNewPrivs:\s*1$", status, re.MULTILINE) is not None
+    except OSError:
+        no_new_privs = None
+    try:
+        loopback_only = [name for _, name in socket.if_nameindex()] == ["lo"]
+    except OSError:
+        loopback_only = None
+    signals = {
+        "no_new_privs": no_new_privs,
+        "loopback_only": loopback_only,
+        "dotenv_disabled": os.environ.get("PYTHON_DOTENV_DISABLED") == "1",
+    }
+    if all(value is True for value in signals.values()):
+        observed = "isolated"
+    elif any(value is False for value in signals.values()):
+        observed = "outer"
+    else:
+        observed = "unknown"
+    return {"observed": observed, "signals": signals}
+
+
+class Host:
+    """The real measurements. Tests replace it to stand in for a limited host."""
+
+    def __init__(self, *, python: str, node: str | None, root: Path = ROOT):
+        self.python = os.path.abspath(python) if os.sep in python else (shutil.which(python) or python)
+        self.node = node or shutil.which("node")
+        self.bwrap = shutil.which("bwrap")
+        self.root = root
+        self.environment = {name: os.environ[name] for name in PROBE_ENVIRONMENT if name in os.environ}
+        self.runner = observe_runner()
+
+    def check(self, probe: str, timeout: float) -> dict:
+        child = {"env": self.environment, "cwd": self.root}
+        if probe == "runner_isolated":
+            status = {"isolated": "available", "outer": "failed", "unknown": "unknown"}
+            return outcome(status[self.runner["observed"]], raw_exit=None)
+        if probe in ("node_child", "browser_node"):
+            if not self.node:
+                return outcome("absent", raw_exit=None, reason="no node executable")
+            script = NODE_CHILD_JS if probe == "node_child" else NODE_BROWSER_JS
+            return run_child([self.node, "-e", script], timeout, **child)
+        if probe == "bwrap_pid":
+            if not self.bwrap:
+                return outcome("absent", raw_exit=None, reason="no bwrap executable")
+            return run_child([self.bwrap, *BWRAP_ARGUMENTS], timeout, exit_only=True, **child)
+        arguments = []
+        if probe == "postgres":
+            address = DISPOSABLE_POSTGRES.match(os.environ.get("ODYSSEUS_TEST_PG_URL", ""))
+            if not address:
+                return outcome(
+                    "not_tested", raw_exit=None,
+                    reason="only the server of scripts/with-test-postgres is probed; run inside that wrapper",
+                )
+            arguments = [address.group(1)]
+        return run_child([self.python, "-I", "-B", str(PROBE_PATH), probe, *arguments], timeout, **child)
+
+
+def source_revision(root: Path) -> dict:
+    def git(*arguments):
+        try:
+            done = subprocess.run(
+                ["git", "-C", str(root), *arguments], capture_output=True, text=True, timeout=30
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return done.stdout if done.returncode == 0 else None
+
+    head = git("rev-parse", "HEAD")
+    changes = git("status", "--porcelain")
+    return {"head": head.strip() if head else None, "dirty": None if changes is None else bool(changes.strip())}
+
+
+def provisioning_hint(root: Path) -> dict:
+    """The cloud setup manifest, as a hint only. Nothing here counts as measured."""
+    path = Path(os.environ.get("THESEUS_MANIFEST") or "/tmp/theseus-environment.json")
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        return {
+            "present": True,
+            "schema_version": manifest.get("schema_version"),
+            "generated_at": manifest.get("generated_at"),
+            "same_checkout": manifest.get("repository") == str(root),
+            "failed_steps": sorted(
+                name for name, step in (manifest.get("steps") or {}).items() if step.get("status") == "failed"
+            ),
+        }
+    except FileNotFoundError:
+        return {"present": False}
+    except (OSError, ValueError, AttributeError):
+        return {"present": True, "readable": False}
+
+
+def _redact(value, replacements: list[tuple[str, str]]):
+    """Keep the checkout and home directory, and so the account name, out of reports."""
+    if isinstance(value, str):
+        for prefix, label in replacements:
+            value = value.replace(prefix, label)
+        return value
+    if isinstance(value, dict):
+        return {key: _redact(item, replacements) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact(item, replacements) for item in value]
+    return value
+
+
+def redact(report: dict, root: Path) -> dict:
+    replacements = [(str(root), "$REPO")]
+    main_checkout = str(root).split("/.cindy-worktrees/")[0]
+    if main_checkout != str(root):
+        replacements.append((main_checkout, "$CHECKOUT"))
+    home = os.path.expanduser("~")
+    if home not in ("~", "/"):
+        replacements.append((home, "~"))
+    return _redact(report, replacements)
+
+
+def _runtime(path: str | None) -> dict | None:
+    return {"path": path, "realpath": os.path.realpath(path)} if path else None
+
+
+def preflight(catalog: dict, digest: str, host, *, profile: str, require: list[str],
+              intended_runner: str | None, timeout: float | None, root: Path = ROOT) -> dict:
+    """Probe the whole catalog and judge the requested profile against it."""
+    selected = catalog["profiles"][profile]
+    suite = [entry["capability"] for entry in catalog["suite_requirements"]]
+    required = list(dict.fromkeys(
+        [*selected["required"], *(suite if selected["required"] else []), *require]
+    ))
+
+    checks = {}
+    for name, capability in catalog["capabilities"].items():
+        limit = timeout or capability["timeout_seconds"]
+        checks[name] = {
+            **host.check(capability["probe"], limit),
+            "required": name in required,
+            "timeout_seconds": limit,
+        }
+    for name in required:
+        if name not in checks:
+            checks[name] = {
+                **outcome("unknown", raw_exit=None, reason="not in the capability catalog"),
+                "required": True,
+            }
+
+    observed = host.runner["observed"]
+    if intended_runner and observed != intended_runner:
+        status = "unknown" if observed == "unknown" else "failed"
+        checks["runner.intended"] = {
+            **outcome(status, raw_exit=None, reason=f"intended {intended_runner}, observed {observed}"),
+            "required": True,
+        }
+    if not selected["locally_provable"]:
+        checks["profile.execution"] = {
+            **outcome("not_tested", raw_exit=None, reason="this profile is proven by its GitHub Actions run"),
+            "required": True,
+        }
+
+    unavailable = sorted(n for n, c in checks.items() if c["required"] and c["availability"] == "unavailable")
+    unknown = sorted(n for n, c in checks.items() if c["required"] and c["availability"] == "unknown")
+    if unavailable:
+        status, code = "unavailable", EXIT_UNAVAILABLE
+    elif unknown:
+        status, code = "unknown", EXIT_UNKNOWN
+    else:
+        status, code = "ready", EXIT_READY
+
+    report = {
+        "schema_version": SCHEMA_VERSION,
+        "kind": "theseus-test-preflight",
+        "catalog": {"version": catalog["catalog_version"], "sha256": digest},
+        "source": source_revision(root),
+        "runner": {"intended": intended_runner, **host.runner},
+        "runtimes": {
+            "preflight_python": {"version": platform.python_version(), **_runtime(sys.executable)},
+            "target_python": _runtime(host.python),
+            "node": _runtime(host.node),
+            "bwrap": _runtime(host.bwrap),
+        },
+        "provenance": {
+            "platform": {"system": platform.system(), "release": platform.release(), "machine": platform.machine()},
+            "caller_environment": {n: os.environ[n] for n in PROVENANCE_ENVIRONMENT if n in os.environ},
+            "provisioning_hint": provisioning_hint(root),
+        },
+        "profile": {
+            "name": profile,
+            "locally_provable": selected["locally_provable"],
+            "required": required,
+            "suite_requirements": catalog["suite_requirements"],
+        },
+        "checks": checks,
+        "result": {
+            "status": status,
+            "exit_code": code,
+            "unavailable": unavailable,
+            "unknown": unknown,
+            "next_step": None if code == EXIT_READY else selected["next_step"],
+        },
+    }
+    return redact(report, root)
+
+
+def summarize(report: dict) -> str:
+    result = report["result"]
+    lines = [
+        f"preflight {report['profile']['name']}: {result['status'].upper()} (exit {result['exit_code']})",
+        f"  source {report['source']['head']} dirty={report['source']['dirty']}; runner {report['runner']['observed']}",
+    ]
+    for name, check in report["checks"].items():
+        mark = "required" if check["required"] else "optional"
+        detail = f" raw_exit={check['raw_exit']}" if check.get("raw_exit") not in (None, 0) else ""
+        reason = f" - {check['reason']}" if check.get("reason") else ""
+        lines.append(f"  {check['availability']:<11} {mark:<8} {name} [{check['status']}]{detail}{reason}")
+    suite = {entry["capability"]: entry["reason"] for entry in report["profile"]["suite_requirements"]}
+    for name in result["unavailable"]:
+        if name in suite:
+            lines.append(f"  why {name}: {suite[name]}")
+    if result["next_step"]:
+        lines.append(f"  next: {result['next_step']}")
+    lines.append("  A preflight measures the host. It runs no test and passes none.")
+    return "\n".join(lines)
+
+
+# Inventory
+
+
+def test_files(root: Path) -> tuple[list[str], str]:
+    """Tracked files under tests/, so that two checkouts of a commit agree."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--", "tests"], capture_output=True, timeout=60
+        )
+        if done.returncode == 0 and done.stdout:
+            return sorted(p for p in done.stdout.decode().split("\0") if p and (root / p).is_file()), "git"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    found = (p for p in (root / "tests").rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    return sorted(p.relative_to(root).as_posix() for p in found), "filesystem"
+
+
+def _fixture_declarations(tree: ast.AST) -> list[dict]:
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for decorator in node.decorator_list:
+            call = decorator if isinstance(decorator, ast.Call) else None
+            target = call.func if call else decorator
+            name = getattr(target, "attr", getattr(target, "id", ""))
+            if name != "fixture":
+                continue
+            options = {k.arg: ast.unparse(k.value).strip("'\"") for k in (call.keywords if call else [])}
+            arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+            found.append({
+                "name": options.get("name", node.name),
+                "scope": options.get("scope", "function"),
+                "autouse": options.get("autouse") == "True",
+                "requests": [a.arg for a in arguments if a.arg not in ("self", "cls")],
+            })
+    return found
+
+
+def _references(text: str, helper: str) -> bool:
+    """Whether a file names a helper: by file name, or as a tests.helpers import."""
+    path = Path(helper)
+    if path.suffix != ".py":
+        return path.name in text
+    stem = re.escape(path.stem)
+    return re.search(rf"helpers\.{stem}\b|from tests\.helpers import [^\n]*\b{stem}\b", text) is not None
+
+
+def static_inventory(catalog: dict, root: Path = ROOT) -> dict:
+    """What the sources declare and mention. Candidates for review, not requirements."""
+    paths, file_source = test_files(root)
+    texts = {}
+    for path in paths:
+        if path.endswith((".py", ".js", ".mjs", ".cjs", ".ts")):
+            texts[path] = (root / path).read_text(encoding="utf-8", errors="replace")
+
+    fixtures, plugins, unparsed = [], [], []
+    for path, text in texts.items():
+        if not path.endswith(".py"):
+            continue
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            unparsed.append(path)
+            continue
+        fixtures += [{"file": path, **declaration} for declaration in _fixture_declarations(tree)]
+        if re.search(r"^pytest_plugins\s*=", text, re.MULTILINE):
+            plugins.append(path)
+
+    helpers = [p for p in texts if not Path(p).name.startswith(("test_", "conftest")) and ".test." not in p]
+    signals = {}
+    for name, signal_entry in catalog["inventory_signals"].items():
+        pattern = re.compile(signal_entry["pattern"])
+        direct = sorted(p for p, text in texts.items() if pattern.search(text))
+        reached = set(direct)
+        via = {}
+        pending = [p for p in direct if p in helpers]
+        while pending:
+            helper = pending.pop(0)
+            for path, text in texts.items():
+                if path not in reached and _references(text, helper):
+                    reached.add(path)
+                    via[path] = helper
+                    if path in helpers:
+                        pending.append(path)
+        signals[name] = {"capability": signal_entry["capability"], "direct": direct, "via_helper": via}
+
+    try:
+        scripts = json.loads((root / "package.json").read_text(encoding="utf-8")).get("scripts", {})
+    except (OSError, ValueError):
+        scripts = None
+    return {
+        "file_source": file_source,
+        "test_files": len(paths),
+        "conftests": [p for p in paths if Path(p).name == "conftest.py"],
+        "pytest_plugins": plugins,
+        "unparsed": unparsed,
+        "fixtures": sorted(fixtures, key=lambda f: (f["file"], f["name"])),
+        "native_entry_points": {
+            "package_scripts": scripts,
+            "playwright_configs": sorted(p.name for p in root.glob("playwright*.config.*")),
+            "node_test_files": sum(p.endswith((".test.mjs", ".test.js", ".test.cjs", ".test.ts")) for p in paths),
+        },
+        "signals": signals,
+    }
+
+
+def collect_fixtures(python: str, targets: list[str], root: Path = ROOT) -> tuple[int, dict | None]:
+    """Fixture closures from pytest's own collection. Runs no test or fixture.
+
+    Returns pytest's raw exit status with the observation, if there is one.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        destination = Path(directory) / "fixtures.json"
+        environment = {k: v for k, v in os.environ.items() if k != "APP_PORT"}
+        environment["PYTHONPATH"] = os.pathsep.join(
+            p for p in (str(ROOT), environment.get("PYTHONPATH")) if p
+        )
+        # Collection writes to stderr, so that standard output stays the inventory.
+        done = subprocess.run(
+            [python, "-m", "pytest", "-p", "tests.helpers.fixture_inventory", "--collect-only", "-q",
+             "-p", "no:cacheprovider", f"--fixture-inventory={destination}", *targets],
+            cwd=root, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        if done.returncode != 0:
+            sys.stderr.write(done.stdout.decode("utf-8", "replace")[-4000:])
+        observed = json.loads(destination.read_text()) if destination.exists() else None
+    return done.returncode, observed
+
+
+# Command line
+
+
+def _emit(report: dict, output: str | None) -> None:
+    text = json.dumps(report, indent=2, sort_keys=True) + "\n"
+    if output:
+        Path(output).write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+
+
+def _positive(value: str) -> float:
+    number = float(value)
+    if not number > 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return number
+
+
+def main(argv: list[str] | None = None) -> int:
+    catalog, digest = load_catalog()
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    check = commands.add_parser("preflight", help="measure capabilities and judge a profile")
+    check.add_argument("--profile", choices=sorted(catalog["profiles"]), default="restricted")
+    check.add_argument("--require", action="append", default=[], metavar="CAPABILITY",
+                       help="also require this capability; an unlisted name is unknown")
+    check.add_argument("--runner", choices=("outer", "isolated"), help="the runner you mean to use")
+    check.add_argument("--python", default=sys.executable, help="interpreter that will run the tests")
+    check.add_argument("--node", help="node executable; default: the one on PATH")
+    check.add_argument("--timeout", type=_positive, help="seconds per probe, instead of the catalog's limits")
+
+    listing = commands.add_parser("inventory", help="list fixtures and capability candidates")
+    listing.add_argument("--collect", action="store_true", help="add fixture closures from pytest collection")
+    listing.add_argument("--python", default=sys.executable, help="interpreter for --collect")
+    listing.add_argument("targets", nargs="*", help="pytest targets for --collect")
+
+    for command in (check, listing):
+        command.add_argument("--output", help="write the JSON here instead of standard output")
+
+    options = parser.parse_args(argv)
+    if options.command == "preflight":
+        host = Host(python=options.python, node=options.node)
+        report = preflight(catalog, digest, host, profile=options.profile, require=options.require,
+                           intended_runner=options.runner, timeout=options.timeout)
+        _emit(report, options.output)
+        print(summarize(report), file=sys.stderr)
+        return report["result"]["exit_code"]
+
+    inventory = {
+        "schema_version": SCHEMA_VERSION,
+        "kind": "theseus-test-inventory",
+        "catalog": {"version": catalog["catalog_version"], "sha256": digest},
+        "source": source_revision(ROOT),
+        "static": static_inventory(catalog),
+        "collection": None,
+    }
+    code = 0
+    if options.collect:
+        code, observed = collect_fixtures(options.python, options.targets)
+        inventory["collection"] = {"pytest_exit": code, "targets": options.targets, "observed": observed}
+        if code == 0 and observed is None:
+            code = 1
+    _emit(redact(inventory, ROOT), options.output)
+    # A negative status is a signal; report it the way a shell does.
+    return 128 - code if code < 0 else code
+
+
+if __name__ == "__main__":
+    # Leave through the finally blocks, which end the running probe's processes.
+    signal.signal(signal.SIGTERM, lambda number, _frame: sys.exit(128 + number))
+    raise SystemExit(main())
