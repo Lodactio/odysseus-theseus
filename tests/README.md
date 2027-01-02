@@ -131,6 +131,124 @@ fast lane; the test stays runnable directly, e.g.:
 ./venv/bin/python -m pytest -m slow
 ```
 
+## Capability preflight and inventory
+
+`scripts/test-capabilities` measures what a host can run before pytest starts.
+It installs nothing, asks for no privileges and calls no model or outside
+service. It does not change which tests pytest runs, and a ready preflight is
+not a test result.
+
+```bash
+./venv/bin/python scripts/test-capabilities preflight                      # profile: restricted
+./venv/bin/python scripts/test-capabilities preflight --require browser.chromium.node
+scripts/test-isolated scripts/with-test-postgres ./venv/bin/python \
+  scripts/test-capabilities preflight --profile local-integration --runner isolated
+```
+
+The JSON report goes to standard output (or `--output FILE`), the summary to
+standard error. Two runs on an unchanged checkout and host give the same JSON.
+Each check is `available`, `unavailable` (`permission_denied`, `absent`,
+`failed` or `timeout`) or `unknown`, and keeps the raw exit status of its probe.
+Where `scripts/test-isolated` runs the tests, CI also runs the
+`local-integration` preflight as one of them and prints its probes in the pytest
+job's log.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every required capability is available and cleanup was confirmed for every check |
+| 20 | At least one required capability is unavailable |
+| 21 | None is unavailable, but at least one required capability or check cleanup was not established |
+| 2 | Wrong usage |
+
+[capability_catalog.json](capability_catalog.json) owns the capabilities,
+profiles and time limits (`--timeout SECONDS`, a finite number, overrides the
+limits).
+
+| Profile | Use it for |
+| --- | --- |
+| `restricted` | Pure and in-process tests on a limited host. For now it also requires loopback, because the root static-server fixture runs for every test |
+| `local-integration` | Servers, browsers and databases, inside `scripts/test-isolated` only |
+| `hosted-full` | The full suite on GitHub Actions. A preflight never answers ready: it returns 21 unless a required capability is unavailable (20), because only the run proves it |
+
+Report a check that could not run as not run. Do not remove fixtures to get a
+result.
+
+`runner.isolated` recognizes marks that the isolated runner leaves: no new
+privileges, a network with only loopback, and `PYTHON_DOTENV_DISABLED=1`. It is
+an advisory hint, and the report labels it so. `local-integration` needs it, and
+it does not prove where the command ran: other sandboxes and a caller can
+produce the same marks. A mark that cannot be read makes the runner `unknown`,
+unless another is clearly absent. The marks also do not tell the runner's
+ordinary-user mode from its root mode, which adds a process namespace and a
+copy-on-write checkout. To say where a result comes from, name the GitHub Actions
+job and commit, or the runner command that you started.
+
+`inventory` lists shared and module fixtures, native entry points and the files
+that mention a capability, following helper files to their wrappers. Those
+mentions are candidates for review, not proven requirements. `--collect` adds
+totals from pytest's own collection, running no test or fixture: for each
+fixture the number of items and files whose fixture closure includes it, the
+items per file and a hash of the node IDs. It does not list each item's closure.
+It exits with pytest's status, or `21` when the exit status could not be read
+or cleanup of a zero-exit collection could not be confirmed. A partial or
+unreadable observation file is ignored without losing pytest's exit status or
+skipping the inventory receipt (a zero exit with no valid JSON object exits `1`,
+and a lost exit status exits `21`). It ends collection after the catalog's limit
+(`--timeout SECONDS` overrides it).
+
+Each probe, and collection, runs through Python's standard
+`subprocess.Popen(start_new_session=True)` with default descriptor closing. Its
+per-child time limit starts after `Popen` returns. Cleanup uses a separate
+bounded budget (`CLEANUP_TIMEOUT_SECONDS = 5.0`, owned by
+`scripts/test-capabilities`), and no wait is unbounded on any path, including
+after a successful group signal.
+
+When a probe or collection ends, times out, or the command receives `SIGINT` or
+`SIGTERM`, the command records the first stop signal the handler observes before
+changing signal dispositions, preserves inherited ignored or blocked signals, and
+prevents later handled stops (including a stop arriving while the first handler
+is still running, whether or not a child is held) from overriding its exit code
+or interrupting cleanup. A stop pending when `Popen` returns goes straight to
+bounded cleanup and then exits `130` or `143`. Default `SIGCHLD` is restored at
+CLI entry so inherited `SIG_IGN` cannot discard exit statuses; a lost status is
+never turned into success (`raw_exit: null` / `pytest_exit: null` with
+`unknown`, or `timeout` with `raw_exit: null`).
+
+If signalling the process group genuinely fails (not `ESRCH`), the command tries
+a direct `SIGKILL` of the leader only while it is still demonstrably the
+command's own live unreaped child, never a reaped or unowned ID. If cleanup
+cannot be confirmed, the JSON report marks `cleanup_confirmed: false` with
+`cleanup_error`. Unconfirmed cleanup on any check (required or optional) makes
+preflight not ready: exit `21` (`unknown`) unless a required capability is
+unavailable (exit `20`). An otherwise green probe or collection becomes
+`unknown` (exiting `21` for collection) while keeping any known raw exit status
+(including nonzero pytest) and any observed timeout separately. Optional checks
+that are unavailable or unknown for other reasons, with cleanup confirmed, do
+not affect the preflight result.
+
+This is not containment:
+
+- The per-child budget is not a whole-command deadline and does not bound
+  initial `Popen` launch, signal delivery, other preflight work, or every OS
+  call. A stop signal delivered while `Popen` is still starting may be delayed
+  until `Popen` returns.
+- A process that moves to another group or session (`setsid`,
+  `start_new_session`, most daemons) is not reached and keeps running.
+- Ending the command in any other way, such as `SIGHUP` or `SIGKILL`, skips
+  cleanup. A plain outer timeout bounds waiting for the CLI, subject to OS
+  scheduling, while a probe in its own session can remain alive as an orphan.
+- A leader or group that cannot be signalled or reaped within
+  `CLEANUP_TIMEOUT_SECONDS` can survive (or stay a zombie while the parent
+  remains alive).
+- Where Python has no `os.waitid` (such as macOS before 3.13), a child that
+  exits is reaped before its group is signalled, so its numeric ID is not held
+  back from reuse in between; that path does not carry the same ownership
+  guarantee and is not natively verified here (see issue #314).
+
+```bash
+./venv/bin/python scripts/test-capabilities inventory --collect --output inventory.json
+```
+
 ## Parallel shards (`--shard N/M`)
 
 The `python-tests` CI matrix has six shards. Each job runs one section:
