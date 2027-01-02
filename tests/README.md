@@ -155,9 +155,9 @@ job's log.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Every capability that the profile requires is available |
+| 0 | Every required capability is available and cleanup was confirmed for every check |
 | 20 | At least one required capability is unavailable |
-| 21 | None is unavailable, but at least one was not established |
+| 21 | None is unavailable, but at least one required capability or check cleanup was not established |
 | 2 | Wrong usage |
 
 [capability_catalog.json](capability_catalog.json) owns the capabilities,
@@ -168,7 +168,7 @@ limits).
 | --- | --- |
 | `restricted` | Pure and in-process tests on a limited host. For now it also requires loopback, because the root static-server fixture runs for every test |
 | `local-integration` | Servers, browsers and databases, inside `scripts/test-isolated` only |
-| `hosted-full` | The full suite on GitHub Actions. A preflight always answers 21: only the run proves it |
+| `hosted-full` | The full suite on GitHub Actions. A preflight never answers ready: it returns 21 unless a required capability is unavailable (20), because only the run proves it |
 
 Report a check that could not run as not run. Do not remove fixtures to get a
 result.
@@ -190,8 +190,11 @@ totals from pytest's own collection, running no test or fixture: for each
 fixture the number of items and files whose fixture closure includes it, the
 items per file and a hash of the node IDs. It does not list each item's closure.
 It exits with pytest's status, or `21` when the exit status could not be read
-or cleanup of a zero-exit collection could not be confirmed. It ends collection
-after the catalog's limit (`--timeout SECONDS` overrides it).
+or cleanup of a zero-exit collection could not be confirmed. A partial or
+unreadable observation file is ignored without losing pytest's exit status or
+skipping the inventory receipt (a zero exit with no valid JSON object exits `1`,
+and a lost exit status exits `21`). It ends collection after the catalog's limit
+(`--timeout SECONDS` overrides it).
 
 Each probe, and collection, runs through Python's standard
 `subprocess.Popen(start_new_session=True)` with default descriptor closing. Its
@@ -201,21 +204,27 @@ bounded budget (`CLEANUP_TIMEOUT_SECONDS = 5.0`, owned by
 after a successful group signal.
 
 When a probe or collection ends, times out, or the command receives `SIGINT` or
-`SIGTERM`, the command records the first stop signal the handler observes,
-preserves inherited ignored or blocked signals, and prevents later handled stops
-from overriding it or interrupting cleanup. A stop pending when `Popen` returns
-goes straight to bounded cleanup and then exits `130` or `143`. Default
-`SIGCHLD` is restored at CLI entry so inherited `SIG_IGN` cannot discard exit
-statuses; a lost status is never turned into success (`raw_exit: null` /
-`pytest_exit: null` with `unknown`, or `timeout` with `raw_exit: null`).
+`SIGTERM`, the command records the first stop signal the handler observes before
+changing signal dispositions, preserves inherited ignored or blocked signals, and
+prevents later handled stops (including a stop arriving while the first handler
+is still running, whether or not a child is held) from overriding its exit code
+or interrupting cleanup. A stop pending when `Popen` returns goes straight to
+bounded cleanup and then exits `130` or `143`. Default `SIGCHLD` is restored at
+CLI entry so inherited `SIG_IGN` cannot discard exit statuses; a lost status is
+never turned into success (`raw_exit: null` / `pytest_exit: null` with
+`unknown`, or `timeout` with `raw_exit: null`).
 
 If signalling the process group genuinely fails (not `ESRCH`), the command tries
 a direct `SIGKILL` of the leader only while it is still demonstrably the
 command's own live unreaped child, never a reaped or unowned ID. If cleanup
 cannot be confirmed, the JSON report marks `cleanup_confirmed: false` with
-`cleanup_error`, and an otherwise green required probe or collection becomes
-`unknown` and exits `21` while keeping any known raw exit status (including
-nonzero pytest) and any observed timeout separately.
+`cleanup_error`. Unconfirmed cleanup on any check (required or optional) makes
+preflight not ready: exit `21` (`unknown`) unless a required capability is
+unavailable (exit `20`). An otherwise green probe or collection becomes
+`unknown` (exiting `21` for collection) while keeping any known raw exit status
+(including nonzero pytest) and any observed timeout separately. Optional checks
+that are unavailable or unknown for other reasons, with cleanup confirmed, do
+not affect the preflight result.
 
 This is not containment:
 

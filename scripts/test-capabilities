@@ -8,9 +8,10 @@ Standard library only. It runs before pytest is imported, installs nothing,
 asks for no privileges and calls no model or outside service. The catalog,
 tests/capability_catalog.json, owns the capabilities, profiles and time limits.
 
-Preflight exit status: 0 every required capability is available, 20 at least one
-is unavailable, 21 none is unavailable but at least one was not established,
-2 wrong usage. A ready preflight is not a test result. What it reports about the
+Preflight exit status: 0 every required capability is available and every
+check's cleanup was confirmed, 20 at least one required capability is
+unavailable, 21 none is unavailable but at least one required capability or
+check cleanup was not established, 2 wrong usage. A ready preflight is not a test result. What it reports about the
 runner comes from marks that any sandbox or caller can set, so it does not show
 where it ran.
 """
@@ -162,6 +163,7 @@ class _Stop:
     """
 
     held = False
+    handling = False
     number: int | None = None
 
 
@@ -626,7 +628,10 @@ def preflight(catalog: dict, digest: str, host, *, profile: str, require: list[s
         }
 
     unavailable = sorted(n for n, c in checks.items() if c["required"] and c["availability"] == "unavailable")
-    unknown = sorted(n for n, c in checks.items() if c["required"] and c["availability"] == "unknown")
+    unknown = sorted(
+        n for n, c in checks.items()
+        if (c["required"] and c["availability"] == "unknown") or c.get("cleanup_confirmed") is False
+    )
     if unavailable:
         status, code = "unavailable", EXIT_UNAVAILABLE
     elif unknown:
@@ -828,8 +833,20 @@ def _collect_fixtures(python: str, targets: list[str], root: Path = ROOT, *,
             if code != 0 or timed_out:
                 output.seek(max(0, output.seek(0, os.SEEK_END) - COLLECTION_TAIL_BYTES))
                 sys.stderr.write(output.read().decode("utf-8", "replace"))
-        # A run that was cut off may have written only part of the file.
-        observed = json.loads(destination.read_text()) if destination.exists() and not timed_out else None
+        # A run that was cut off or stopped may have left a partial or unreadable file.
+        observed = None
+        if destination.exists() and not timed_out:
+            try:
+                parsed = json.loads(destination.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                parsed = None
+            if isinstance(parsed, dict):
+                observed = parsed
+            else:
+                print(
+                    "warning: collection observation file could not be parsed as a JSON object",
+                    file=sys.stderr,
+                )
     return code, observed, timed_out, cleanup_error
 
 
@@ -865,16 +882,24 @@ def _positive(value: str) -> float:
 
 def _exit_on_signal(number, _frame):
     # Leave through the finally blocks. Record only the first stop the handler
-    # observes, and ignore later termination signals so they cannot override it
-    # or break off cleanup.
-    for each in TERMINATION_SIGNALS:
-        if signal.getsignal(each) != signal.SIG_IGN:
-            signal.signal(each, signal.SIG_IGN)
-    if _Stop.held:
-        if _Stop.number is None:
-            _Stop.number = number
-    else:
-        sys.exit(128 + number)
+    # observes before changing dispositions, so a nested stop arriving while
+    # this handler runs cannot override its exit code or break off cleanup.
+    if _Stop.number is None:
+        _Stop.number = number
+    if _Stop.handling:
+        return
+    _Stop.handling = True
+    first = _Stop.number
+    try:
+        for each in TERMINATION_SIGNALS:
+            if signal.getsignal(each) != signal.SIG_IGN:
+                signal.signal(each, signal.SIG_IGN)
+    finally:
+        _Stop.handling = False
+        if not _Stop.held:
+            _Stop.number = None
+    if not _Stop.held:
+        sys.exit(128 + first)
 
 
 def main(argv: list[str] | None = None) -> int:
