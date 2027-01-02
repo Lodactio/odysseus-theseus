@@ -1,0 +1,69 @@
+{
+  "catalog_version": 1,
+  "capabilities": {
+    "runtime.pytest": {"probe": "pytest_import", "timeout_seconds": 20, "summary": "The target interpreter imports pytest"},
+    "fs.sqlite_file": {"probe": "sqlite_file", "timeout_seconds": 10, "summary": "SQLite query on a temporary file"},
+    "process.python_child": {"probe": "python_child", "timeout_seconds": 10, "summary": "The target interpreter starts a Python child"},
+    "process.node_child": {"probe": "node_child", "timeout_seconds": 10, "summary": "Node runs a script"},
+    "async.loop": {"probe": "async_loop", "timeout_seconds": 10, "summary": "An asyncio event loop runs"},
+    "async.thread_wakeup": {"probe": "async_thread", "timeout_seconds": 10, "summary": "A worker thread wakes the event loop"},
+    "asgi.async_route": {"probe": "asgi_async", "timeout_seconds": 20, "summary": "In-process async ASGI route"},
+    "asgi.thread_route": {"probe": "asgi_thread", "timeout_seconds": 20, "summary": "In-process thread-backed ASGI route"},
+    "asgi.testclient": {"probe": "asgi_testclient", "timeout_seconds": 20, "summary": "Starlette TestClient request"},
+    "ipc.unix_socketpair": {"probe": "unix_socketpair", "timeout_seconds": 10, "summary": "Bytes cross a Unix socket pair"},
+    "ipc.unix_listener": {"probe": "unix_listener", "timeout_seconds": 10, "summary": "Listen and connect on a Unix socket path"},
+    "net.loopback_http": {"probe": "loopback_http", "timeout_seconds": 10, "summary": "HTTP round trip on an ephemeral loopback port"},
+    "browser.chromium.node": {"probe": "browser_node", "timeout_seconds": 60, "summary": "Node Playwright launches Chromium and reads an inline page"},
+    "browser.chromium.python": {"probe": "browser_python", "timeout_seconds": 60, "summary": "Python Playwright launches Chromium and reads an inline page"},
+    "db.postgres": {"probe": "postgres", "timeout_seconds": 20, "summary": "SELECT 1 on the disposable server of scripts/with-test-postgres"},
+    "containment.bwrap_pid": {"probe": "bwrap_pid", "timeout_seconds": 20, "summary": "Minimal bubblewrap PID namespace; says nothing about network containment"},
+    "runner.isolated": {"probe": "runner_isolated", "timeout_seconds": 5, "summary": "This process shows the marks of scripts/test-isolated (not proof of origin)"}
+  },
+  "suite_requirements": [
+    {
+      "capability": "net.loopback_http",
+      "fixture": "_serve_test_static",
+      "reason": "The root session-autouse fixture _serve_test_static binds loopback for every pytest item, pure ones included (#308 slice B moves it to its consumers)"
+    }
+  ],
+  "profiles": {
+    "restricted": {
+      "summary": "Pure and in-process tests on a limited host",
+      "runner": "any",
+      "locally_provable": true,
+      "required": ["runtime.pytest", "fs.sqlite_file", "async.loop"],
+      "next_step": "Use a sanctioned runner (scripts/test-isolated) or hosted GitHub Actions on the pushed commit. Do not drop fixtures or report the tests as passed."
+    },
+    "local-integration": {
+      "summary": "Servers, browsers and databases inside the maintained no-egress runner",
+      "runner": "isolated",
+      "locally_provable": true,
+      "required": [
+        "runtime.pytest", "fs.sqlite_file", "process.python_child", "process.node_child",
+        "async.loop", "async.thread_wakeup", "asgi.async_route", "asgi.thread_route", "asgi.testclient",
+        "ipc.unix_socketpair", "ipc.unix_listener", "net.loopback_http",
+        "browser.chromium.node", "browser.chromium.python", "db.postgres",
+        "containment.bwrap_pid", "runner.isolated"
+      ],
+      "next_step": "Run inside: scripts/test-isolated scripts/with-test-postgres <python> scripts/test-capabilities preflight --profile local-integration --runner isolated. Where that runner cannot start, use hosted GitHub Actions. Do not fall back to the outer host."
+    },
+    "hosted-full": {
+      "summary": "The full suite on GitHub Actions for the exact commit",
+      "runner": "any",
+      "locally_provable": false,
+      "required": [],
+      "next_step": "Push the commit and read its GitHub Actions run. A local preflight cannot stand in for that run."
+    }
+  },
+  "inventory_signals": {
+    "static_origin": {"pattern": "ODYSSEUS_TEST_STATIC_ORIGIN", "capability": "net.loopback_http"},
+    "local_server": {"pattern": "ThreadingTCPServer|HTTPServer\\(|create_server\\(|\\.bind\\(", "capability": "net.loopback_http"},
+    "browser": {"pattern": "chromium|playwright", "capability": "browser.chromium.node"},
+    "node": {"pattern": "which\\([\"']node[\"']\\)|\\[\\s*[\"']node[\"']", "capability": "process.node_child"},
+    "subprocess": {"pattern": "subprocess\\.(run|Popen|check_output|check_call)|create_subprocess_", "capability": "process.python_child"},
+    "testclient": {"pattern": "TestClient\\(", "capability": "asgi.testclient"},
+    "unix_socket": {"pattern": "AF_UNIX|socketpair\\(", "capability": "ipc.unix_socketpair"},
+    "postgres": {"pattern": "ODYSSEUS_TEST_PG_URL", "capability": "db.postgres"},
+    "bubblewrap": {"pattern": "bwrap|bubblewrap", "capability": "containment.bwrap_pid"}
+  }
+}
