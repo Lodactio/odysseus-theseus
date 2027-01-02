@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import hashlib
 import json
 import math
@@ -141,47 +142,76 @@ def _capture_file():
         return tempfile.TemporaryFile()
 
 
-def _wait_unreaped(process: subprocess.Popen, timeout: float) -> bool:
-    """Wait for a child to exit without reaping it. False when time ran out.
+class _Stop:
+    """A stop signal that arrives while a child runs is noted here, not raised.
+
+    Raising between any two instructions could leave ``_run_bounded`` after it
+    started a child and before it ended that child's group.
+    """
+
+    held = False
+    number: int | None = None
+
+
+@contextlib.contextmanager
+def _stop_held():
+    """Hold a stop signal back, and act on it when the block has been left."""
+    _Stop.number = None
+    _Stop.held = True
+    try:
+        yield
+    finally:
+        _Stop.held = False
+        if _Stop.number is not None:
+            sys.exit(128 + _Stop.number)
+
+
+def _has_exited(process: subprocess.Popen) -> bool:
+    """Whether a child has exited, without reaping it where that is possible.
 
     Its number is also its group's. Until it is reaped, no other process can be
     given that number, so ``_kill_group`` cannot reach a stranger.
     """
     if not hasattr(os, "waitid"):  # macOS before Python 3.13: this reaps
-        try:
-            process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            return False
+        return process.poll() is not None
+    try:
+        return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:  # the caller ignores SIGCHLD
         return True
+
+
+def _wait_unreaped(process: subprocess.Popen, timeout: float) -> bool:
+    """Wait for a child to exit. False when time ran out or a stop signal is held."""
     deadline = time.monotonic() + timeout
     step = 0.001
-    while True:
-        try:
-            if os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
-                return True
-        except ChildProcessError:  # the caller ignores SIGCHLD
+    while _Stop.number is None:
+        if _has_exited(process):
             return True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return False
+            break
         time.sleep(min(step, remaining))
         step = min(step * 2, WAIT_STEP_SECONDS)
+    return False
 
 
 def _run_bounded(argv: list[str], timeout: float, *, env: dict, cwd: Path, output) -> tuple[int, bool]:
-    """Run a child in its own session, then end everything left in that session.
+    """Run a child in a process group of its own, then end what is left in that group.
 
+    A process that moved to another group or session is not reached. A stop
+    signal takes effect only after the group was signalled and the child reaped.
     Returns ``Popen.returncode``, negative for a signal, and whether time ran out.
     """
-    process = subprocess.Popen(
-        argv, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-        env=env, cwd=cwd, start_new_session=True,
-    )
-    try:
-        timed_out = not _wait_unreaped(process, timeout)
-    finally:
-        _kill_group(process)
-        process.wait()
+    with _stop_held():
+        process = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+            env=env, cwd=cwd, start_new_session=True,
+        )
+        try:
+            timed_out = not _wait_unreaped(process, timeout)
+        finally:
+            _kill_group(process)
+            process.wait()
     return process.returncode, timed_out
 
 
@@ -640,11 +670,14 @@ def _positive(value: str) -> float:
 
 
 def _exit_on_signal(number, _frame):
-    # Leave through the finally blocks, which end the running child's processes.
-    # A repeated stop signal must not break that cleanup off.
+    # Leave through the finally blocks. A repeated stop signal must not break
+    # them off, and while a child runs, ``_run_bounded`` leaves them itself.
     for each in TERMINATION_SIGNALS:
         signal.signal(each, signal.SIG_IGN)
-    sys.exit(128 + number)
+    if _Stop.held:
+        _Stop.number = number
+    else:
+        sys.exit(128 + number)
 
 
 def main(argv: list[str] | None = None) -> int:

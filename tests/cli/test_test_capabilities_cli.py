@@ -100,30 +100,85 @@ def test_an_exit_only_probe_is_judged_by_its_status(message, status):
     assert (check["status"], check["raw_exit"]) == (status, 1)
 
 
-def _assert_ends(pid: int) -> None:
-    """Observe from outside, with a limit, that a process is gone or a zombie."""
-    state = Path("/proc") / str(pid) / "status"
-    waited = subprocess.run(
-        [sys.executable, "-c",
-         "import pathlib, threading\n"
-         f"path = pathlib.Path({str(state)!r})\n"
-         "while True:\n"
-         "    try:\n"
-         "        if 'State:\\tZ' in path.read_text(): break\n"
-         "    except (FileNotFoundError, ProcessLookupError): break\n"
-         "    threading.Event().wait(0.05)\n"],
-        timeout=30,
+PROC = Path("/proc")
+
+
+def _still_running(pids: list[int], limit: float) -> list[int]:
+    """Observe from outside, with a limit, which processes are neither gone nor a zombie.
+
+    A state that cannot be read, as on a host without procfs and without
+    ``ps``, does not count as ended.
+    """
+    observer = (
+        "import json, os, pathlib, subprocess, sys, time\n"
+        "proc, pids, deadline = pathlib.Path(sys.argv[1]), json.loads(sys.argv[2]), "
+        "time.monotonic() + float(sys.argv[3])\n"
+        "def ended(pid):\n"
+        "    try: os.kill(pid, 0)\n"
+        "    except ProcessLookupError: return True\n"
+        "    try: return 'State:\\tZ' in (proc / str(pid) / 'status').read_text()\n"
+        "    except (FileNotFoundError, ProcessLookupError):\n"
+        "        return subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)],\n"
+        "                              capture_output=True, text=True).stdout.startswith('Z')\n"
+        "while True:\n"
+        "    pids = [pid for pid in pids if not ended(pid)]\n"
+        "    if not pids or time.monotonic() > deadline: break\n"
+        "    time.sleep(0.05)\n"
+        "print(json.dumps(pids))\n"
     )
-    assert waited.returncode == 0
+    done = subprocess.run(
+        [sys.executable, "-c", observer, str(PROC), json.dumps(pids), str(limit)],
+        capture_output=True, text=True, timeout=limit + 60, check=True,
+    )
+    return json.loads(done.stdout)
+
+
+def _assert_ends(*pids: int, limit: float = 30) -> None:
+    left = _still_running(list(pids), limit)
+    assert not left, f"still running: {left}"
 
 
 def _end_recorded(record: Path) -> None:
     """Only if an assertion failed is the recorded process still there."""
     if record.exists():
-        try:
-            os.kill(int(record.read_text()), signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        for pid in record.read_text().split():
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+@pytest.mark.parametrize("procfs", [True, False], ids=["procfs", "no-procfs"])
+def test_the_observer_does_not_report_a_live_process_as_ended(monkeypatch, tmp_path, procfs):
+    if not procfs:
+        monkeypatch.setattr(sys.modules[__name__], "PROC", tmp_path / "no-procfs")
+    sleeper = subprocess.Popen([sys.executable, "-c", "import signal; signal.pause()"])
+    try:
+        with pytest.raises(AssertionError, match="still running"):
+            _assert_ends(sleeper.pid, limit=2)
+        sleeper.kill()
+        # Still unreaped here, so this is the zombie case.
+        _assert_ends(sleeper.pid)
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+    _assert_ends(sleeper.pid)
+
+
+def test_a_child_that_leaves_the_process_group_is_not_ended(tmp_path):
+    """The documented limit: the group is what gets signalled, not every descendant."""
+    record = tmp_path / "grandchild"
+    code = (
+        "import pathlib, subprocess, sys\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'], start_new_session=True)\n"
+        f"pathlib.Path({str(record)!r}).write_text(str(child.pid))\n"
+    )
+    try:
+        _raw(code)
+        with pytest.raises(AssertionError, match="still running"):
+            _assert_ends(int(record.read_text()), limit=2)
+    finally:
+        _end_recorded(record)
 
 
 def test_a_timed_out_probe_leaves_no_process_behind(tmp_path):
@@ -140,6 +195,16 @@ def test_a_timed_out_probe_leaves_no_process_behind(tmp_path):
         _assert_ends(int(record.read_text()))
     finally:
         _end_recorded(record)
+
+
+def test_a_host_without_waitid_still_ends_and_times_out_its_probes(monkeypatch):
+    monkeypatch.delattr(cli.os, "waitid", raising=False)
+
+    ended = _raw("raise SystemExit(3)")
+    hung = _raw("import signal; signal.pause()", timeout=0.5)
+
+    assert (ended["status"], ended["raw_exit"]) == ("unknown", 3)
+    assert (hung["status"], hung["raw_exit"]) == ("timeout", -9)
 
 
 @pytest.mark.skipif(not hasattr(os, "waitid"), reason="waiting without reaping needs os.waitid")
@@ -203,6 +268,187 @@ def test_a_second_stop_signal_does_not_break_off_the_cleanup(tmp_path, first, se
         command.kill()
         command.wait()
         _end_recorded(record)
+
+
+# Starts a sleeper in its group and records both numbers, for a probe or for pytest.
+_HANG = "wait"
+_LEAVE = "exit 0"
+
+
+def _fake_python(tmp_path: Path, record: Path, ending: str) -> Path:
+    fake = tmp_path / "python"
+    fake.write_text(
+        f"#!/bin/sh\nsleep 600 &\necho $$ $! > '{record}.part' && mv '{record}.part' '{record}'\n{ending}\n"
+    )
+    fake.chmod(0o755)
+    return fake
+
+
+def _command_line(entry: str, fake: Path, ending: str) -> list[str]:
+    limit = "0.5" if ending == _HANG else "60"
+    if entry == "preflight":
+        return [str(SCRIPT), "preflight", "--python", str(fake), "--timeout", limit]
+    return [str(SCRIPT), "inventory", "--collect", "--python", str(fake), "--timeout", limit]
+
+
+# Sends the signal to the command itself as it reaches ``point`` for the first
+# child that leads a group of its own: a probe, or the collection.
+_STOP_AT = """
+import os, pathlib, runpy, signal, subprocess, sys, time
+point, number, record = sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3])
+sys.argv = sys.argv[4:]
+leaders, sent = set(), []
+
+def stop(at):
+    if at == point and not sent:
+        # The sleeper must exist, or there is nothing that could be left behind.
+        limit = time.monotonic() + 30
+        while not record.exists():
+            assert time.monotonic() < limit
+            time.sleep(0.01)
+        sent.append(at)
+        pathlib.Path(str(record) + ".sent").touch()
+        os.kill(os.getpid(), number)
+
+execute, wait, killpg = subprocess.Popen._execute_child, subprocess.Popen.wait, os.killpg
+
+def spawned(process, *args, **kwargs):
+    execute(process, *args, **kwargs)
+    if os.getpgid(process.pid) == process.pid:
+        leaders.add(process.pid)
+        stop("spawn")
+
+def signalled(group, sig):
+    stop("before-kill")
+    killpg(group, sig)
+    stop("after-kill")
+
+def reaped(process, timeout=None):
+    if process.pid in leaders:
+        stop("before-reap")
+    code = wait(process, timeout)
+    if process.pid in leaders:
+        stop("after-reap")
+    return code
+
+run = subprocess.run
+
+def listed(argv, *args, **kwargs):
+    # Scanning the whole test tree takes seconds, and is not what is stopped here.
+    if "ls-files" in argv:
+        return subprocess.CompletedProcess(argv, 0, stdout=b"tests/conftest.py\\0")
+    return run(argv, *args, **kwargs)
+
+subprocess.run = listed
+subprocess.Popen._execute_child, subprocess.Popen.wait, os.killpg = spawned, reaped, signalled
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize("number", cli.TERMINATION_SIGNALS, ids=lambda n: n.name)
+@pytest.mark.parametrize("ending", [_LEAVE, _HANG], ids=["completed", "timed-out"])
+@pytest.mark.parametrize("point", ["spawn", "before-kill", "after-kill", "before-reap", "after-reap"])
+@pytest.mark.parametrize("entry", ["preflight", "collection"])
+def test_a_first_stop_signal_at_any_boundary_leaves_no_process(tmp_path, entry, point, ending, number):
+    record = tmp_path / "pids"
+    fake = _fake_python(tmp_path, record, ending)
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _STOP_AT, point, str(int(number)), str(record),
+             *_command_line(entry, fake, ending)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=ROOT, timeout=120,
+        )
+
+        assert Path(f"{record}.sent").exists(), "the command never reached the point"
+        for pid in record.read_text().split():
+            _assert_ends(int(pid))
+        assert done.returncode == 128 + number
+    finally:
+        _end_recorded(record)
+
+
+# Interrupts ``_run_bounded`` before one bytecode instruction after another, from
+# the start of its child on. The named boundaries above cannot promise that.
+_SWEEP = """
+import json, os, pathlib, signal, subprocess, sys, time
+from tests.helpers.cli_loader import load_script
+cli = load_script("test-capabilities")
+script, number, fake, record, limit = (
+    str(cli.ROOT / "scripts" / "test-capabilities"), int(sys.argv[1]), sys.argv[2],
+    pathlib.Path(sys.argv[3]), float(sys.argv[4]),
+)
+if sys.argv[5] == "no-waitid" and hasattr(os, "waitid"):
+    del os.waitid
+children = []
+execute = subprocess.Popen._execute_child
+
+def spawned(process, *args, **kwargs):
+    execute(process, *args, **kwargs)
+    children.append(process.pid)
+
+subprocess.Popen._execute_child = spawned
+interrupted = []
+while True:
+    point = len(interrupted) + 1
+    assert point < 5000
+    seen = []
+    children.clear()
+    record.unlink(missing_ok=True)
+
+    def trace(frame, event, argument):
+        if frame.f_code.co_filename != script:
+            return None
+        frame.f_trace_opcodes = True
+        if event == "opcode" and children:
+            deadline = time.monotonic() + 30
+            while not record.exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.005)
+            seen.append(None)
+            if len(seen) == point:
+                os.kill(os.getpid(), number)
+        return trace
+
+    signal.signal(number, cli._exit_on_signal)
+    stopped = None
+    with open(os.devnull, "w+b") as output:
+        sys.settrace(trace)
+        try:
+            cli._run_bounded([fake], limit, env=dict(os.environ), cwd=cli.ROOT, output=output)
+        except SystemExit as exit:
+            stopped = exit.code
+        finally:
+            sys.settrace(None)
+    if len(seen) < point:
+        break
+    interrupted.append([stopped, record.read_text().split()])
+print(json.dumps(interrupted))
+"""
+
+
+@pytest.mark.parametrize("number", cli.TERMINATION_SIGNALS, ids=lambda n: n.name)
+@pytest.mark.parametrize("ending, limit", [(_LEAVE, 60), (_HANG, 0.01)], ids=["completed", "timed-out"])
+@pytest.mark.parametrize("waiting", ["host", "no-waitid"])
+def test_a_first_stop_signal_before_any_instruction_leaves_no_process(tmp_path, waiting, ending, limit, number):
+    record = tmp_path / "pids"
+    fake = _fake_python(tmp_path, record, ending)
+    done = subprocess.run(
+        [sys.executable, "-c", _SWEEP, str(int(number)), str(fake), str(record), str(limit), waiting],
+        cwd=ROOT, capture_output=True, text=True, timeout=300,
+    )
+    assert done.returncode == 0, done.stderr
+    interrupted = json.loads(done.stdout)
+
+    left = _still_running([int(pid) for _, pids in interrupted for pid in pids], limit=10)
+    try:
+        # Fewer would mean that the trace did not reach the cleanup.
+        assert len(interrupted) >= 20
+        broken = [i for i, (_, pids) in enumerate(interrupted, 1) if {int(p) for p in pids} & set(left)]
+        assert not left, f"a process was left when stopped before instruction {broken}"
+        assert {code for code, _ in interrupted} == {128 + number}
+    finally:
+        for pid in left:
+            os.kill(pid, signal.SIGKILL)
 
 
 @pytest.mark.parametrize("value", ["inf", "nan", "0", "-1"])
@@ -289,7 +535,7 @@ class _Host:
     python, node, bwrap = "/usr/bin/python3", "/usr/bin/node", "/usr/bin/bwrap"
 
     def __init__(self, observed="outer", **statuses):
-        self.runner = {"observed": observed, "signals": {}}
+        self.runner = {"observed": observed, "signals": {"stand_in": observed}}
         self.statuses = statuses
         if observed != "isolated":
             self.statuses.setdefault("runner_isolated", "failed")
@@ -353,7 +599,10 @@ def test_local_integration_does_not_fall_back_to_the_outer_host():
     assert outer["result"]["unavailable"] == ["runner.isolated"]
     assert "scripts/test-isolated" in outer["result"]["next_step"]
     assert inside["result"]["exit_code"] == cli.EXIT_READY
-    assert (inside["runner"]["intended"], inside["runner"]["observed"]) == ("isolated", "isolated")
+    assert inside["runner"] == {
+        "intended": "isolated", "observed": "isolated", "signals": {"stand_in": "isolated"},
+        "advisory": True, "proves_origin": False,
+    }
 
 
 def test_a_runner_other_than_the_intended_one_is_not_ready():

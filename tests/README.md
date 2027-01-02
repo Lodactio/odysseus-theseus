@@ -189,8 +189,20 @@ mentions are candidates for review, not proven requirements. `--collect` adds
 totals from pytest's own collection, running no test or fixture: for each
 fixture the number of items and files whose fixture closure includes it, the
 items per file and a hash of the node IDs. It does not list each item's closure.
-It exits with pytest's status. It ends collection, and any process that
-collection started, after the catalog's limit (`--timeout SECONDS` overrides it).
+It exits with pytest's status. It ends collection after the catalog's limit
+(`--timeout SECONDS` overrides it).
+
+Each probe, and collection, runs in a process group of its own. When it ends,
+times out, or the command receives `SIGINT` or `SIGTERM`, the command kills that
+group and reaps its leader before it goes on or exits. This is not containment:
+
+- A process that moves to another group or session (`setsid`,
+  `start_new_session`, most daemons) is not reached and keeps running.
+- Ending the command in any other way, such as `SIGHUP` or `SIGKILL`, does not
+  kill the group.
+- Where Python has no `os.waitid` (macOS before 3.13), a child that exits is
+  reaped before its group is signalled, so its number is not held back from
+  reuse in between.
 
 ```bash
 ./venv/bin/python scripts/test-capabilities inventory --collect --output inventory.json
