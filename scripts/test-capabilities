@@ -10,7 +10,9 @@ tests/capability_catalog.json, owns the capabilities, profiles and time limits.
 
 Preflight exit status: 0 every required capability is available, 20 at least one
 is unavailable, 21 none is unavailable but at least one was not established,
-2 wrong usage. A ready preflight is not a test result.
+2 wrong usage. A ready preflight is not a test result. What it reports about the
+runner comes from marks that any sandbox or caller can set, so it does not show
+where it ran.
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import argparse
 import ast
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -27,6 +30,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,6 +45,11 @@ EXIT_UNKNOWN = 21
 
 # A probe prints one short line. Nothing past this is read from a noisy child.
 OUTPUT_LIMIT_BYTES = 256 * 1024
+# How much of a failed collection's output is passed on.
+COLLECTION_TAIL_BYTES = 4000
+# The longest pause between two looks at whether a child has exited.
+WAIT_STEP_SECONDS = 0.05
+TERMINATION_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 # The only variables a probe inherits: no application settings or credentials.
 PROBE_ENVIRONMENT = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "NODE_PATH", "PLAYWRIGHT_BROWSERS_PATH")
@@ -117,7 +126,7 @@ def _classify_error(error: dict) -> str:
 
 
 def _kill_group(process: subprocess.Popen) -> None:
-    # The probe leads its own session, so this reaches only what it started.
+    # The child leads its own session, so this reaches only what it started.
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except OSError:
@@ -132,6 +141,50 @@ def _capture_file():
         return tempfile.TemporaryFile()
 
 
+def _wait_unreaped(process: subprocess.Popen, timeout: float) -> bool:
+    """Wait for a child to exit without reaping it. False when time ran out.
+
+    Its number is also its group's. Until it is reaped, no other process can be
+    given that number, so ``_kill_group`` cannot reach a stranger.
+    """
+    if not hasattr(os, "waitid"):  # macOS before Python 3.13: this reaps
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return False
+        return True
+    deadline = time.monotonic() + timeout
+    step = 0.001
+    while True:
+        try:
+            if os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                return True
+        except ChildProcessError:  # the caller ignores SIGCHLD
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(step, remaining))
+        step = min(step * 2, WAIT_STEP_SECONDS)
+
+
+def _run_bounded(argv: list[str], timeout: float, *, env: dict, cwd: Path, output) -> tuple[int, bool]:
+    """Run a child in its own session, then end everything left in that session.
+
+    Returns ``Popen.returncode``, negative for a signal, and whether time ran out.
+    """
+    process = subprocess.Popen(
+        argv, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+        env=env, cwd=cwd, start_new_session=True,
+    )
+    try:
+        timed_out = not _wait_unreaped(process, timeout)
+    finally:
+        _kill_group(process)
+        process.wait()
+    return process.returncode, timed_out
+
+
 def run_child(argv: list[str], timeout: float, *, env: dict, cwd: Path, exit_only: bool = False) -> dict:
     """Run one probe with a time limit and keep its raw exit status.
 
@@ -144,28 +197,16 @@ def run_child(argv: list[str], timeout: float, *, env: dict, cwd: Path, exit_onl
         return outcome("unknown", raw_exit=None, reason="no place to capture the probe's output")
     with capture as output:
         try:
-            process = subprocess.Popen(
-                argv, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                env=env, cwd=cwd, start_new_session=True,
-            )
+            raw_exit, timed_out = _run_bounded(argv, timeout, env=env, cwd=cwd, output=output)
         except FileNotFoundError:
             return outcome("absent", raw_exit=None)
         except PermissionError:
             return outcome("permission_denied", raw_exit=None)
         except OSError as error:
             return outcome("failed", raw_exit=None, error={"type": type(error).__name__})
-        timed_out = False
-        try:
-            process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-        finally:
-            _kill_group(process)
-            process.wait()
         output.seek(0)
         text = output.read(OUTPUT_LIMIT_BYTES).decode("utf-8", "replace")
 
-    raw_exit = process.returncode
     if timed_out:
         return outcome("timeout", raw_exit=raw_exit)
     if exit_only:
@@ -192,27 +233,36 @@ def run_child(argv: list[str], timeout: float, *, env: dict, cwd: Path, exit_onl
 
 
 def observe_runner() -> dict:
-    """Marks that scripts/test-isolated leaves. Other sandboxes can leave them too."""
+    """Marks that scripts/test-isolated leaves. Other sandboxes can leave them too.
+
+    A mark that cannot be read is ``None``. One mark read as absent shows that
+    this is not that runner; short of that, an unread mark leaves it unknown.
+    """
     try:
         status = Path("/proc/self/status").read_text()
-        no_new_privs = re.search(r"^NoNewPrivs:\s*1$", status, re.MULTILINE) is not None
+        field = re.search(r"^NoNewPrivs:\s*(\d+)$", status, re.MULTILINE)
+        no_new_privs = field.group(1) == "1" if field else None
     except OSError:
         no_new_privs = None
     try:
         loopback_only = [name for _, name in socket.if_nameindex()] == ["lo"]
     except OSError:
         loopback_only = None
+    dotenv_disabled = os.environ.get("PYTHON_DOTENV_DISABLED") == "1"
+    measured = (no_new_privs, loopback_only)
+    if False in measured:
+        observed = "outer"
+    elif None in measured:
+        observed = "unknown"
+    else:
+        # The environment variable is set by whoever starts this, so it counts
+        # only once the process itself could be read.
+        observed = "isolated" if dotenv_disabled else "outer"
     signals = {
         "no_new_privs": no_new_privs,
         "loopback_only": loopback_only,
-        "dotenv_disabled": os.environ.get("PYTHON_DOTENV_DISABLED") == "1",
+        "dotenv_disabled": dotenv_disabled,
     }
-    if all(value is True for value in signals.values()):
-        observed = "isolated"
-    elif any(value is False for value in signals.values()):
-        observed = "outer"
-    else:
-        observed = "unknown"
     return {"observed": observed, "signals": signals}
 
 
@@ -333,6 +383,8 @@ def preflight(catalog: dict, digest: str, host, *, profile: str, require: list[s
             "required": name in required,
             "timeout_seconds": limit,
         }
+        if capability.get("advisory"):
+            checks[name]["advisory"] = True
     for name in required:
         if name not in checks:
             checks[name] = {
@@ -346,6 +398,7 @@ def preflight(catalog: dict, digest: str, host, *, profile: str, require: list[s
         checks["runner.intended"] = {
             **outcome(status, raw_exit=None, reason=f"intended {intended_runner}, observed {observed}"),
             "required": True,
+            "advisory": True,
         }
     if not selected["locally_provable"]:
         checks["profile.execution"] = {
@@ -367,7 +420,8 @@ def preflight(catalog: dict, digest: str, host, *, profile: str, require: list[s
         "kind": "theseus-test-preflight",
         "catalog": {"version": catalog["catalog_version"], "sha256": digest},
         "source": source_revision(root),
-        "runner": {"intended": intended_runner, **host.runner},
+        # Process marks can be produced elsewhere: a hint about the runner, never its origin.
+        "runner": {"intended": intended_runner, **host.runner, "advisory": True, "proves_origin": False},
         "runtimes": {
             "preflight_python": {"version": platform.python_version(), **_runtime(sys.executable)},
             "target_python": _runtime(host.python),
@@ -375,6 +429,9 @@ def preflight(catalog: dict, digest: str, host, *, profile: str, require: list[s
             "bwrap": _runtime(host.bwrap),
         },
         "provenance": {
+            # Everything here is what this process was told or shows about itself.
+            # The Actions job or the runner command that started it says where it ran.
+            "establishes_origin": False,
             "platform": {"system": platform.system(), "release": platform.release(), "machine": platform.machine()},
             "caller_environment": {n: os.environ[n] for n in PROVENANCE_ENVIRONMENT if n in os.environ},
             "provisioning_hint": provisioning_hint(root),
@@ -401,13 +458,15 @@ def summarize(report: dict) -> str:
     result = report["result"]
     lines = [
         f"preflight {report['profile']['name']}: {result['status'].upper()} (exit {result['exit_code']})",
-        f"  source {report['source']['head']} dirty={report['source']['dirty']}; runner {report['runner']['observed']}",
+        f"  source {report['source']['head']} dirty={report['source']['dirty']}; runner {report['runner']['observed']}"
+        " (advisory process marks, not proof of origin)",
     ]
     for name, check in report["checks"].items():
         mark = "required" if check["required"] else "optional"
         detail = f" raw_exit={check['raw_exit']}" if check.get("raw_exit") not in (None, 0) else ""
         reason = f" - {check['reason']}" if check.get("reason") else ""
-        lines.append(f"  {check['availability']:<11} {mark:<8} {name} [{check['status']}]{detail}{reason}")
+        hint = " (advisory mark, not proof of origin)" if check.get("advisory") else ""
+        lines.append(f"  {check['availability']:<11} {mark:<8} {name} [{check['status']}]{detail}{reason}{hint}")
     suite = {entry["capability"]: entry["reason"] for entry in report["profile"]["suite_requirements"]}
     for name in result["unavailable"]:
         if name in suite:
@@ -525,11 +584,15 @@ def static_inventory(catalog: dict, root: Path = ROOT) -> dict:
     }
 
 
-def collect_fixtures(python: str, targets: list[str], root: Path = ROOT) -> tuple[int, dict | None]:
-    """Fixture closures from pytest's own collection. Runs no test or fixture.
+def collect_fixtures(python: str, targets: list[str], root: Path = ROOT, *,
+                     timeout: float | None = None) -> tuple[int, dict | None, bool]:
+    """Fixture counts from pytest's own collection. Runs no test or fixture.
 
-    Returns pytest's raw exit status with the observation, if there is one.
+    Returns pytest's raw exit status, the observation if there is one, and
+    whether time ran out. Without ``timeout`` the catalog's limit applies.
     """
+    if timeout is None:
+        timeout = load_catalog()[0]["inventory"]["collection_timeout_seconds"]
     with tempfile.TemporaryDirectory() as directory:
         destination = Path(directory) / "fixtures.json"
         environment = {k: v for k, v in os.environ.items() if k != "APP_PORT"}
@@ -537,15 +600,19 @@ def collect_fixtures(python: str, targets: list[str], root: Path = ROOT) -> tupl
             p for p in (str(ROOT), environment.get("PYTHONPATH")) if p
         )
         # Collection writes to stderr, so that standard output stays the inventory.
-        done = subprocess.run(
-            [python, "-m", "pytest", "-p", "tests.helpers.fixture_inventory", "--collect-only", "-q",
-             "-p", "no:cacheprovider", f"--fixture-inventory={destination}", *targets],
-            cwd=root, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        )
-        if done.returncode != 0:
-            sys.stderr.write(done.stdout.decode("utf-8", "replace")[-4000:])
-        observed = json.loads(destination.read_text()) if destination.exists() else None
-    return done.returncode, observed
+        # A file, not a pipe: a process that collection leaves behind cannot hold it open.
+        with _capture_file() as output:
+            code, timed_out = _run_bounded(
+                [python, "-m", "pytest", "-p", "tests.helpers.fixture_inventory", "--collect-only", "-q",
+                 "-p", "no:cacheprovider", f"--fixture-inventory={destination}", *targets],
+                timeout, cwd=root, env=environment, output=output,
+            )
+            if code != 0 or timed_out:
+                output.seek(max(0, output.seek(0, os.SEEK_END) - COLLECTION_TAIL_BYTES))
+                sys.stderr.write(output.read().decode("utf-8", "replace"))
+        # A run that was cut off may have written only part of the file.
+        observed = json.loads(destination.read_text()) if destination.exists() and not timed_out else None
+    return code, observed, timed_out
 
 
 # Command line
@@ -561,9 +628,17 @@ def _emit(report: dict, output: str | None) -> None:
 
 def _positive(value: str) -> float:
     number = float(value)
-    if not number > 0:
-        raise argparse.ArgumentTypeError("must be greater than zero")
+    if not (math.isfinite(number) and number > 0):
+        raise argparse.ArgumentTypeError("must be a finite number above zero")
     return number
+
+
+def _exit_on_signal(number, _frame):
+    # Leave through the finally blocks, which end the running child's processes.
+    # A repeated stop signal must not break that cleanup off.
+    for each in TERMINATION_SIGNALS:
+        signal.signal(each, signal.SIG_IGN)
+    sys.exit(128 + number)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -581,7 +656,9 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--timeout", type=_positive, help="seconds per probe, instead of the catalog's limits")
 
     listing = commands.add_parser("inventory", help="list fixtures and capability candidates")
-    listing.add_argument("--collect", action="store_true", help="add fixture closures from pytest collection")
+    listing.add_argument("--collect", action="store_true", help="add fixture counts from pytest collection")
+    listing.add_argument("--timeout", type=_positive,
+                         help="seconds for --collect, instead of the catalog's limit")
     listing.add_argument("--python", default=sys.executable, help="interpreter for --collect")
     listing.add_argument("targets", nargs="*", help="pytest targets for --collect")
 
@@ -607,8 +684,14 @@ def main(argv: list[str] | None = None) -> int:
     }
     code = 0
     if options.collect:
-        code, observed = collect_fixtures(options.python, options.targets)
-        inventory["collection"] = {"pytest_exit": code, "targets": options.targets, "observed": observed}
+        limit = options.timeout or catalog["inventory"]["collection_timeout_seconds"]
+        code, observed, timed_out = collect_fixtures(options.python, options.targets, timeout=limit)
+        inventory["collection"] = {
+            "pytest_exit": code, "targets": options.targets, "observed": observed,
+            "timed_out": timed_out, "timeout_seconds": limit,
+        }
+        if timed_out:
+            print(f"collection did not finish within {limit} seconds", file=sys.stderr)
         if code == 0 and observed is None:
             code = 1
     _emit(redact(inventory, ROOT), options.output)
@@ -617,6 +700,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    # Leave through the finally blocks, which end the running probe's processes.
-    signal.signal(signal.SIGTERM, lambda number, _frame: sys.exit(128 + number))
+    for number in TERMINATION_SIGNALS:
+        # A signal that the caller ignores stays ignored.
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, _exit_on_signal)
     raise SystemExit(main())

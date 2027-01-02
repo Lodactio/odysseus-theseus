@@ -1,5 +1,6 @@
 {
   "catalog_version": 1,
+  "inventory": {"collection_timeout_seconds": 600},
   "capabilities": {
     "runtime.pytest": {"probe": "pytest_import", "timeout_seconds": 20, "summary": "The target interpreter imports pytest"},
     "fs.sqlite_file": {"probe": "sqlite_file", "timeout_seconds": 10, "summary": "SQLite query on a temporary file"},
@@ -17,7 +18,7 @@
     "browser.chromium.python": {"probe": "browser_python", "timeout_seconds": 60, "summary": "Python Playwright launches Chromium and reads an inline page"},
     "db.postgres": {"probe": "postgres", "timeout_seconds": 20, "summary": "SELECT 1 on the disposable server of scripts/with-test-postgres"},
     "containment.bwrap_pid": {"probe": "bwrap_pid", "timeout_seconds": 20, "summary": "Minimal bubblewrap PID namespace; says nothing about network containment"},
-    "runner.isolated": {"probe": "runner_isolated", "timeout_seconds": 5, "summary": "This process shows the marks of scripts/test-isolated (not proof of origin)"}
+    "runner.isolated": {"probe": "runner_isolated", "timeout_seconds": 5, "advisory": true, "summary": "This process shows the marks of scripts/test-isolated. Needed by the profile, and not proof of origin"}
   },
   "suite_requirements": [
     {

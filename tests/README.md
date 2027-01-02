@@ -149,6 +149,9 @@ The JSON report goes to standard output (or `--output FILE`), the summary to
 standard error. Two runs on an unchanged checkout and host give the same JSON.
 Each check is `available`, `unavailable` (`permission_denied`, `absent`,
 `failed` or `timeout`) or `unknown`, and keeps the raw exit status of its probe.
+Where `scripts/test-isolated` runs the tests, CI also runs the
+`local-integration` preflight as one of them and prints its probes in the pytest
+job's log.
 
 | Exit | Meaning |
 | --- | --- |
@@ -158,7 +161,8 @@ Each check is `available`, `unavailable` (`permission_denied`, `absent`,
 | 2 | Wrong usage |
 
 [capability_catalog.json](capability_catalog.json) owns the capabilities,
-profiles and time limits (`--timeout SECONDS` overrides the limits).
+profiles and time limits (`--timeout SECONDS`, a finite number, overrides the
+limits).
 
 | Profile | Use it for |
 | --- | --- |
@@ -167,14 +171,26 @@ profiles and time limits (`--timeout SECONDS` overrides the limits).
 | `hosted-full` | The full suite on GitHub Actions. A preflight always answers 21: only the run proves it |
 
 Report a check that could not run as not run. Do not remove fixtures to get a
-result. `runner.isolated` recognizes the marks that the isolated runner leaves,
-and other sandboxes can leave the same ones.
+result.
+
+`runner.isolated` recognizes marks that the isolated runner leaves: no new
+privileges, a network with only loopback, and `PYTHON_DOTENV_DISABLED=1`. It is
+an advisory hint, and the report labels it so. `local-integration` needs it, and
+it does not prove where the command ran: other sandboxes and a caller can
+produce the same marks. A mark that cannot be read makes the runner `unknown`,
+unless another is clearly absent. The marks also do not tell the runner's
+ordinary-user mode from its root mode, which adds a process namespace and a
+copy-on-write checkout. To say where a result comes from, name the GitHub Actions
+job and commit, or the runner command that you started.
 
 `inventory` lists shared and module fixtures, native entry points and the files
 that mention a capability, following helper files to their wrappers. Those
 mentions are candidates for review, not proven requirements. `--collect` adds
-each collected item's fixture closure from pytest itself, running no test or
-fixture, and exits with pytest's status.
+totals from pytest's own collection, running no test or fixture: for each
+fixture the number of items and files whose fixture closure includes it, the
+items per file and a hash of the node IDs. It does not list each item's closure.
+It exits with pytest's status. It ends collection, and any process that
+collection started, after the catalog's limit (`--timeout SECONDS` overrides it).
 
 ```bash
 ./venv/bin/python scripts/test-capabilities inventory --collect --output inventory.json

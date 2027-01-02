@@ -1,9 +1,10 @@
-"""Observation-only pytest plugin: which fixtures every collected item pulls in.
+"""Observation-only pytest plugin: how many collected items pull in each fixture.
 
 Loaded only by name (``-p tests.helpers.fixture_inventory``), normally through
 ``scripts/test-capabilities inventory --collect``. It reads pytest's private
 fixture information and changes no fixture, item or selection. The closure is
 static: ``getfixturevalue`` and what a test body does are not visible in it.
+The closures are counted per fixture and not written out per item.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import pytest
 
 
 def pytest_addoption(parser):
-    parser.addoption("--fixture-inventory", metavar="PATH", help="write fixture closures to PATH")
+    parser.addoption("--fixture-inventory", metavar="PATH", help="write fixture counts to PATH")
 
 
 @pytest.hookimpl(trylast=True)
