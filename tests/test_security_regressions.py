@@ -750,11 +750,11 @@ def test_internal_tool_owner_header_logic_requires_known_user():
     assert resolve_owner("") == "internal-tool"
 
 
-def test_auth_manager_migrates_legacy_admin_role(tmp_path):
+def test_auth_manager_migrates_legacy_admin_role(tmp_path, monkeypatch):
     """Old setup.py wrote role='admin'; startup must turn that into is_admin."""
-    sys.modules.pop("core.auth", None)
+    monkeypatch.delitem(sys.modules, "core.auth", raising=False)
     if "core" in sys.modules and hasattr(sys.modules["core"], "auth"):
-        delattr(sys.modules["core"], "auth")
+        monkeypatch.delattr(sys.modules["core"], "auth", raising=False)
     from core.auth import AuthManager
 
     auth_path = tmp_path / "auth.json"

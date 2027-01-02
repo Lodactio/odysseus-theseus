@@ -187,11 +187,11 @@ def _build_research_router():
     return rh
 
 
-def _fake_request(user=None):
+def _fake_request(user=None, generation=None):
     """Cheap stand-in for fastapi.Request — only `request.state.current_user`
     matters to `get_current_user`."""
     req = SimpleNamespace()
-    req.state = SimpleNamespace(current_user=user)
+    req.state = SimpleNamespace(current_user=user, owner_created=generation)
     # Some endpoints touch .client too — provide a benign default.
     req.client = SimpleNamespace(host="127.0.0.1")
     return req
@@ -216,26 +216,47 @@ def test_research_status_rejects_anonymous():
     assert exc.value.status_code == 401
 
 
-def test_research_status_accepts_authenticated():
+def test_research_status_accepts_authenticated(monkeypatch):
+    from contextlib import nullcontext
     from routes.research_routes import setup_research_routes
+    from routes.research import research_routes
+    account = "0ce7b7d8-285e-4e51-a1b0-8f1e2c21db1c"
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(research_routes, "account_lifecycle", lambda *_args: nullcontext())
+    monkeypatch.setattr(
+        research_routes, "admitted_research_account_id",
+        lambda user, generation: account if user == "alice" and generation == 7.0 else None,
+    )
     rh = MagicMock()
-    rh._active_tasks = {"x": {"owner": "alice", "status": "running"}}
+    rh._active_tasks = {"x": {
+        "owner": "alice", "research_account_id": account, "status": "running"}}
     rh.get_status.return_value = {"status": "running", "progress": {}}
     router = setup_research_routes(rh)
     target = next(r.endpoint for r in router.routes if getattr(r, "path", "") == "/api/research/status/{session_id}")
-    out = asyncio.run(target(session_id="x", request=_fake_request(user="alice")))
+    out = asyncio.run(target(session_id="x", request=_fake_request(user="alice", generation=7.0)))
     assert out == {"status": "running", "progress": {}}
 
 
-def test_research_status_rejects_wrong_owner():
+def test_research_status_rejects_wrong_owner(monkeypatch):
+    from contextlib import nullcontext
     from routes.research_routes import setup_research_routes
+    from routes.research import research_routes
+    alice_account = "0ce7b7d8-285e-4e51-a1b0-8f1e2c21db1c"
+    bob_account = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr(research_routes, "account_lifecycle", lambda *_args: nullcontext())
+    monkeypatch.setattr(
+        research_routes, "admitted_research_account_id",
+        lambda user, generation: bob_account if user == "bob" and generation == 7.0 else None,
+    )
     rh = MagicMock()
-    rh._active_tasks = {"x": {"owner": "alice", "status": "running"}}
+    rh._active_tasks = {"x": {
+        "owner": "alice", "research_account_id": alice_account, "status": "running"}}
     rh.get_status.return_value = {"status": "running", "progress": {}}
     router = setup_research_routes(rh)
     target = next(r.endpoint for r in router.routes if getattr(r, "path", "") == "/api/research/status/{session_id}")
     # Another owner's research is indistinguishable from no research at all.
-    out = asyncio.run(target(session_id="x", request=_fake_request(user="bob")))
+    out = asyncio.run(target(session_id="x", request=_fake_request(user="bob", generation=7.0)))
     assert out == {"status": "none"}
     rh.get_status.assert_not_called()
 

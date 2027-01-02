@@ -2370,6 +2370,44 @@ def _resolve_prompt_thinking_mode(explicit_mode, preset_id, preset_manager):
     return None
 
 
+def _load_admitted_prior_research(
+    research_handler,
+    session_id: str,
+    owner: str,
+    generation: object,
+) -> tuple[bool, Optional[dict]]:
+    """Load prior research JSON only for the admitted account generation.
+
+    Returns ``(admitted, data)``. ``data`` is ``None`` when no prior report
+    exists or when the stored report lacks a matching ``research_account_id``
+    (preserving the narrow auth-disabled, ownerless, absent-key exception via
+    ``research_identity_matches``). Raises ``AccountBusy`` if the lifecycle
+    guard is contended.
+    """
+    from core.account_operations import account_lifecycle
+    from src.research_jobs import (
+        RESEARCH_ACCOUNT_ID,
+        _valid_account_id,
+        research_identity_matches,
+        research_start_account,
+    )
+
+    with account_lifecycle(owner, generation):
+        may_use, account_id = research_start_account(owner, generation)
+        if not may_use:
+            return False, None
+        data = research_handler._get_session_json(session_id)
+        if not isinstance(data, dict):
+            return True, None
+        has_id = RESEARCH_ACCOUNT_ID in data
+        stored_id = data.get(RESEARCH_ACCOUNT_ID)
+        if has_id and not _valid_account_id(stored_id):
+            return True, None
+        if not research_identity_matches(owner, stored_id if has_id else None, account_id or ""):
+            return True, None
+        return True, data
+
+
 def setup_chat_routes(
     session_manager,
     chat_handler,
@@ -4246,7 +4284,28 @@ def setup_chat_routes(
                 # Skip in compare mode — each pane is a fresh session, so every one would
                 # ask clarifying questions and the user would have to answer each pane
                 # separately, breaking the parallel comparison.
-                _prior_json = research_handler._get_session_json(session)
+                from core.account_operations import AccountBusy, account_lifecycle
+                from src.execution.errors import ExecutionError
+                from src.research_jobs import research_start_account
+
+                _generation = getattr(request.state, "owner_created", None)
+                try:
+                    _prior_admitted, _prior_json = await asyncio.to_thread(
+                        _load_admitted_prior_research,
+                        research_handler,
+                        session,
+                        _user,
+                        _generation,
+                    )
+                except AccountBusy:
+                    _prior_admitted, _prior_json = False, None
+                if not _prior_admitted:
+                    yield f"data: {json.dumps({'type': 'error', 'error': 'Research is not available for this account.'})}\n\n"
+                    yield "data: [DONE]\n\n"
+                    _stream_set(session, status="error")
+                    _active_streams.pop(session, None)
+                    return
+
                 _history_len = len(sess.history) if hasattr(sess, 'history') else 0
                 _is_first_research = not _prior_json and _history_len <= 2 and not compare_mode
 
@@ -4269,11 +4328,10 @@ def setup_chat_routes(
 
                 if not _skip_research:
                     # Phase 2: Start actual research
-                    # Check for prior research to continue from
+                    # Reuse the account-bound prior research snapshot loaded above
                     _prior_report = ""
                     _prior_findings = None
                     _prior_urls = None
-                    _prior_json = research_handler._get_session_json(session)
                     if _prior_json:
                         _prior_report = _prior_json.get("raw_report", "")
                         _prior_findings = _prior_json.get("raw_findings")
@@ -4288,18 +4346,42 @@ def setup_chat_routes(
                     )
                     logger.info(f"Research query: {_research_query[:120]}")
 
-                    research_handler.start_research(
-                        session, _research_query, _r_ep, _r_model,
-                        llm_headers=_r_headers,
-                        prior_report=_prior_report,
-                        prior_findings=_prior_findings,
-                        prior_urls=_prior_urls,
-                        owner=_user,
-                        chat_id=session,
-                        # The report is saved to the chat when it is ready, also
-                        # after a restart. An incognito chat keeps nothing.
-                        delivery=None if incognito else DELIVER_REPLY,
-                    )
+                    def _admitted_stamp():
+                        with account_lifecycle(_user, _generation):
+                            return research_start_account(_user, _generation)
+
+                    try:
+                        _may_start, _account_id = await asyncio.to_thread(_admitted_stamp)
+                    except AccountBusy:
+                        _may_start, _account_id = False, None
+                    if not _may_start:
+                        yield f"data: {json.dumps({'type': 'error', 'error': 'Research is not available for this account.'})}\n\n"
+                        yield "data: [DONE]\n\n"
+                        _stream_set(session, status="error")
+                        _active_streams.pop(session, None)
+                        return
+
+                    try:
+                        research_handler.start_research(
+                            session, _research_query, _r_ep, _r_model,
+                            llm_headers=_r_headers,
+                            prior_report=_prior_report,
+                            prior_findings=_prior_findings,
+                            prior_urls=_prior_urls,
+                            owner=_user,
+                            chat_id=session,
+                            owner_created=_generation,
+                            # The report is saved to the chat when it is ready, also
+                            # after a restart. An incognito chat keeps nothing.
+                            delivery=None if incognito else DELIVER_REPLY,
+                            account_id=_account_id,
+                        )
+                    except ExecutionError:
+                        yield f"data: {json.dumps({'type': 'error', 'error': 'Research is not available for this account.'})}\n\n"
+                        yield "data: [DONE]\n\n"
+                        _stream_set(session, status="error")
+                        _active_streams.pop(session, None)
+                        return
 
                     _heartbeat_counter = 0
                     _last_progress = {}

@@ -26,9 +26,64 @@ _START_TIMEOUT_SECONDS = 30
 _MAX_ERROR_CHARS = 200
 
 
+def _dispatcher_owner(owner: Optional[str]) -> str:
+    return str(owner or "").strip().casefold()
+
+
+def _admitted_research_account(owner: Optional[str]) -> Optional[str]:
+    """Return the account id this call may read, or None to fail closed.
+
+    The dispatcher already holds the admission. This function must not take
+    the account lifecycle lock: rename holds that lock while it waits for
+    the admission to drain.
+    """
+    from src.agent_runtime.authority import active_request_authority
+    from src.owner_identity import auth_disabled, normalize_owner
+    from src.research_jobs import _valid_account_id
+
+    authority = active_request_authority()
+    if authority is None or _dispatcher_owner(owner) != authority.owner:
+        return None
+    if auth_disabled():
+        if normalize_owner(authority.owner) is not None:
+            return None
+        return ""
+    if not authority.owner_is_current():
+        return None
+    try:
+        from core.auth import get_auth_manager
+        account_id = get_auth_manager().signed_in_account_id(
+            authority.owner, authority.owner_created)
+    except Exception:
+        return None
+    if not _valid_account_id(account_id):
+        return None
+    return account_id
+
+
+def _report_visible(document: object, account_id: str) -> bool:
+    """The report JSON field is ``research_account_id``. The file's username is not identity.
+
+    ``None`` is only the missing-key signal. A present key whose value is JSON
+    null fails closed in both auth modes.
+    """
+    from src.research_jobs import RESEARCH_ACCOUNT_ID, research_identity_matches
+
+    if not isinstance(document, dict):
+        return False
+    if RESEARCH_ACCOUNT_ID not in document:
+        return research_identity_matches(document.get("owner"), None, account_id)
+    stored = document[RESEARCH_ACCOUNT_ID]
+    if stored is None:
+        return False
+    return research_identity_matches(document.get("owner"), stored, account_id)
+
+
 async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
-    """List, read/open, or delete saved deep-research results from the Library.
+    """List or read saved deep-research results for the admitted account.
+
     Args (JSON): {"action": "list|read|delete", "id": "<id>", "search": "..."}.
+    An owner inside those arguments is ignored. Delete is refused.
     Research is stored as data/deep_research/<id>.json (query, summary, sources)."""
     import json as _json
     from pathlib import Path as _Path
@@ -43,13 +98,18 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
     data_dir = _Path(DEEP_RESEARCH_DIR)
 
     # SECURITY: the research id is interpolated straight into a filesystem
-    # path (data/deep_research/<rid>.json) for read AND delete. Without this
-    # gate an agent-supplied id like "../settings" or "../../etc/passwd"
-    # escapes the research dir — reading exfiltrates arbitrary *.json into
-    # chat, deleting unlinks arbitrary *.json on disk. Allow only a bare
-    # token (research session ids are hex/uuid/slug — no separators).
+    # path (data/deep_research/<rid>.json). Without this gate an
+    # agent-supplied id like "../settings" escapes the research directory.
+    # Allow only a bare token (research session ids are hex/uuid/slug).
+    if action == "delete":
+        return {"error": "Research delete is not available.", "exit_code": 1}
+
     if rid and not re.fullmatch(r"[A-Za-z0-9_-]+", rid):
         return {"error": "Invalid research id."}
+
+    account_id = _admitted_research_account(owner)
+    if account_id is None:
+        return {"error": "Research is not available for this account.", "exit_code": 1}
 
     def _load(p):
         try:
@@ -63,7 +123,9 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
         p = data_dir / f"{rid}.json"
         if not p.exists():
             return {"error": f"Research '{rid}' not found."}
-        d = _load(p) or {}
+        d = _load(p)
+        if not _report_visible(d, account_id):
+            return {"error": f"Research '{rid}' not found."}
         summary = d.get("result") or d.get("raw_report") or d.get("summary") or d.get("report") or "(no report body)"
         srcs = d.get("sources", []) or []
         out = f"# {d.get('query', '(untitled)')}\n\n{summary}"
@@ -73,28 +135,13 @@ async def do_manage_research(content: str, owner: Optional[str] = None) -> Dict:
             )
         return {"output": out[:_READ_MAX_OUTPUT_CHARS], "exit_code": 0}
 
-    if action == "delete":
-        if not rid:
-            return {"error": "Provide the research id to delete (from action='list')."}
-        p = data_dir / f"{rid}.json"
-        if p.exists():
-            report_owner = (_load(p) or {}).get("owner")
-            try:
-                p.unlink()
-                from src.research_jobs import forget_research
-                forget_research(rid, report_owner)
-            except Exception as e:
-                return {"error": f"Failed to delete: {e}"}
-            return {"output": f"Deleted research '{rid}'.", "exit_code": 0}
-        return {"error": f"Research '{rid}' not found."}
-
     # default: list — clickable [query](#research-<id>) rows, most-recent first
     search = (args.get("search") or "").lower()
     items = []
     if data_dir.exists():
         for p in data_dir.glob("*.json"):
             d = _load(p)
-            if not d:
+            if not _report_visible(d, account_id):
                 continue
             q = d.get("query", "")
             if search and search not in q.lower():
@@ -134,6 +181,18 @@ async def do_trigger_research(content: str, owner: Optional[str] = None, *, chat
     topic = args.get("topic", "") or args.get("query", "")
     if not topic:
         return {"error": "topic (or query) is required", "exit_code": 1}
+    account_id = _admitted_research_account(owner)
+    if account_id is None:
+        return {"error": "Research is not available for this account.", "exit_code": 1}
+    headers = _internal_headers(owner)
+    if account_id:
+        from src.agent_runtime.authority import active_request_authority
+        from src.research_jobs import RESEARCH_OWNER_CREATED_HEADER
+
+        created = getattr(active_request_authority(), "owner_created", None)
+        if isinstance(created, bool) or not isinstance(created, (int, float)):
+            return {"error": "Research is not available for this account.", "exit_code": 1}
+        headers[RESEARCH_OWNER_CREATED_HEADER] = repr(float(created))
     payload: Dict[str, Any] = {"query": topic}
     if chat_session_id:
         # The dispatcher supplies the origin, never model-authored arguments.
@@ -152,7 +211,7 @@ async def do_trigger_research(content: str, owner: Optional[str] = None, *, chat
     try:
         async with httpx.AsyncClient(timeout=_START_TIMEOUT_SECONDS) as client:
             resp = await client.post(f"{_INTERNAL_BASE}/api/research/start",
-                                     json=payload, headers=_internal_headers(owner))
+                                     json=payload, headers=headers)
         if resp.status_code >= 400:
             return {
                 "error": f"research/start returned HTTP {resp.status_code}: {resp.text[:_MAX_ERROR_CHARS]}",

@@ -60,7 +60,17 @@ def test_disabled_research_cannot_be_restored_by_hint_or_history():
 @pytest.mark.parametrize('status', [200, 503])
 async def test_chat_dispatches_research_and_streams_only_confirmed_job_link(monkeypatch, status):
     import src.clean_agent_preview as preview
-    monkeypatch.setenv('AUTH_ENABLED', 'false')
+    from types import SimpleNamespace
+
+    stamp = 7.0
+    account = "0ce7b7d8-285e-4e51-a1b0-8f1e2c21db1c"
+    monkeypatch.setenv('AUTH_ENABLED', 'true')
+    monkeypatch.setattr('core.auth.get_auth_manager', lambda: SimpleNamespace(
+        is_configured=True,
+        get_user_created_stamp=lambda owner: stamp if owner == 'fixture-owner' else None,
+        signed_in_account_id=lambda username, created=None: account if username == 'fixture-owner' and created == stamp else None,
+        get_privileges=lambda owner: {'can_use_research': True},
+    ))
     posted = []
     responses = iter([
         {'tool_calls': [{'index': 0, 'id': 'research-call', 'function': {

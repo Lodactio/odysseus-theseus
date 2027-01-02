@@ -220,6 +220,7 @@ async def test_research_start_binds_owner_and_uses_quick_chat_default_only(store
         assert started[0]['max_rounds'] == expected
         assert started[0]['chat_id'] == origin
         assert started[0]['delivery'] == (DELIVER_SUMMARY if origin else None)
+        assert started[0]['account_id'] is None  # auth-disabled starts invent no UUID
         blocked = await client.post('/api/research/start', json={'query': 'fixture', 'origin_chat_id': 'foreign'})
         assert blocked.status_code == 404
         assert len(started) == 1
@@ -236,17 +237,32 @@ async def test_tool_cannot_spoof_origin_and_defaults_to_two_rounds(monkeypatch, 
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
         async def post(self, url, **kwargs):
-            posted.append(kwargs['json'])
+            posted.append({'json': kwargs['json'], 'headers': kwargs['headers']})
             return httpx.Response(200, json={'session_id': 'rp-fixture'})
     monkeypatch.setattr(httpx, 'AsyncClient', Client)
-    arguments = {'topic': 'AI', 'origin_chat_id': 'foreign'}
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from src.agent_runtime.authority import RequestAuthority, bind_request_authority
+    from src.research_jobs import RESEARCH_OWNER_CREATED_HEADER
+
+    stamp = 7.0
+    account = "0ce7b7d8-285e-4e51-a1b0-8f1e2c21db1c"
+    monkeypatch.setenv("AUTH_ENABLED", "true")
+    monkeypatch.setattr("core.auth.get_auth_manager", lambda: SimpleNamespace(
+        is_configured=True,
+        get_user_created_stamp=lambda owner: stamp,
+        signed_in_account_id=lambda username, created=None: account if created == stamp else None,
+    ))
+    arguments = {'topic': 'AI', 'origin_chat_id': 'foreign', 'owner_created': 1.0}
     if rounds is not None: arguments['max_rounds'] = rounds
-    result = await do_trigger_research(json.dumps(arguments),
-        owner='alice', chat_session_id='origin')
+    with bind_request_authority(replace(RequestAuthority.empty(owner='alice'), owner_created=stamp)):
+        result = await do_trigger_research(json.dumps(arguments),
+            owner='alice', chat_session_id='origin')
     assert result['exit_code'] == 0
     expected = {'query': 'AI', 'origin_chat_id': 'origin', 'max_rounds': 2 if rounds is None else rounds}
     # No max_time: the research route derives it from research_run_timeout_seconds.
-    assert posted[0] == expected
+    assert posted[0]['json'] == expected
+    assert posted[0]['headers'][RESEARCH_OWNER_CREATED_HEADER] == repr(stamp)
 
 
 @pytest.mark.asyncio

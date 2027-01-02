@@ -324,10 +324,15 @@ async def test_two_starts_with_one_repeat_key_run_once(world):
 
 
 @pytest.mark.asyncio
-async def test_a_follow_up_is_a_second_job_and_survives_a_crash(world, job_database):
+async def test_a_follow_up_is_a_second_job_and_survives_a_crash(
+    world, job_database, monkeypatch,
+):
+    # This legacy un-stamped report is eligible only for the explicit local-owner
+    # exception. Authenticated runs must carry the current account UUID instead.
+    monkeypatch.setenv("AUTH_ENABLED", "false")
     world.reports.mkdir()
     # Written by a version without jobs.
-    old = {"owner": "ada", "query": "q", "status": "done", "result": "old", "raw_report": "old report",
+    old = {"owner": "", "query": "q", "status": "done", "result": "old", "raw_report": "old report",
            "raw_findings": [], "sources": [{"url": "https://example.org/a"}], "started_at": 1, "completed_at": 5}
     (world.reports / "rp-1.json").write_text(json.dumps(old))
     handler = _handler()

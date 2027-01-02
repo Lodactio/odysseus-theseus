@@ -126,6 +126,7 @@ async def test_panel_auto_rounds_use_normal_minimum(monkeypatch, rounds, expecte
     from routes.research import research_routes
 
     monkeypatch.setenv("AUTH_ENABLED", "false")
+    assert research_routes._auth_disabled()
     monkeypatch.setattr(research_routes, "resolve_endpoint", lambda *a, **kw: ("http://m.test", "m", {}))
     monkeypatch.setattr("src.model_policy.require_model_allowed_for_owner", lambda *a, **k: None)
     started = []

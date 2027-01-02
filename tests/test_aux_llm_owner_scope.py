@@ -97,9 +97,8 @@ def test_research_routes_fallbacks_are_owner_scoped():
     assert 'resolve_endpoint("utility", owner=user)' in src
     assert 'resolve_endpoint("default", owner=user)' in src
     assert 'resolve_endpoint("chat", owner=user)' in src
-    assert '_merge(*resolve_endpoint("chat", owner=user))' in src
-    assert '_merge(*resolve_endpoint("research", owner=user))' in src
-    assert '_merge(*resolve_endpoint("utility", owner=user))' in src
+    # The spinoff fallback order and caller are exercised by the route test
+    # for unavailable endpoints in test_research_job_access.py.
     assert "ep = _owned_enabled_endpoint(db, user)" in src
     assert "db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True).first()" not in src
     # _resolve_research_endpoint derives the scope from the session owner. The
