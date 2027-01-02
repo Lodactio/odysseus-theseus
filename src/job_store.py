@@ -270,6 +270,65 @@ class JobStore:
             ).order_by(ExecutionJob.created_at.desc()).first()
             return _job(row) if row else None
 
+    def active_count(self, caller: Caller, owner_created: Optional[float]) -> int:
+        """Count only current work. Expired claims await server recovery."""
+        from sqlalchemy import func
+        from src.owner_identity import auth_disabled
+        from src.run_status import WAITING_PHASES
+
+        allow_null_generation = owner_created is None and auth_disabled()
+        filters = [
+            ExecutionJob.owner == caller.user,
+            or_(ExecutionJob.phase == RunPhase.QUEUED.value,
+                ExecutionJob.phase.in_([p.value for p in WAITING_PHASES]),
+                and_(ExecutionJob.phase == RunPhase.RUNNING.value,
+                     ExecutionJob.claim_expires_at > utcnow_naive())),
+        ]
+        if owner_created is not None:
+            filters.append(ExecutionJob.created_at >= datetime.fromtimestamp(
+                owner_created, timezone.utc).replace(tzinfo=None))
+        with self._transaction() as db:
+            if db.get_bind().dialect.name == "sqlite":
+                generation = ExecutionJob.input["options"]["owner_created"].as_float()
+                generation_type = func.json_type(ExecutionJob.input, "$.options.owner_created")
+                # Match account_generation_is_current(): only a missing key is
+                # unstamped, and explicit JSON null matches only when auth is
+                # disabled and the caller has no generation stamp. SQLite's
+                # JSON5 parser reports NaN as json_type 'null', so require
+                # strict RFC 8259 validity to keep NaN (and strings, booleans,
+                # arrays, objects, and ±inf) failing closed.
+                if owner_created is not None:
+                    matches_owner = or_(
+                        generation_type.is_(None),
+                        and_(generation_type.in_(("integer", "real")), generation == owner_created),
+                    )
+                elif allow_null_generation:
+                    matches_owner = or_(
+                        generation_type.is_(None),
+                        and_(generation_type == "null", func.json_valid(ExecutionJob.input) == 1),
+                    )
+                else:
+                    matches_owner = generation_type.is_(None)
+                return db.scalar(
+                    select(func.count()).select_from(ExecutionJob).where(*filters, matches_owner)
+                )
+            count = 0
+            for raw_input in db.scalars(select(ExecutionJob.input).where(*filters)):
+                options = raw_input.get("options") if isinstance(raw_input, Mapping) else None
+                if not isinstance(options, Mapping) or "owner_created" not in options:
+                    count += 1
+                    continue
+                stamped = options["owner_created"]
+                if allow_null_generation and stamped is None:
+                    count += 1
+                elif (
+                    owner_created is not None
+                    and type(stamped) in (int, float)
+                    and stamped == owner_created
+                ):
+                    count += 1
+            return count
+
     def for_chat(self, chat_id: str, caller: Caller, delivery: str) -> list[Job]:
         with self._transaction() as db:
             chat = db.get(database.Session, chat_id)

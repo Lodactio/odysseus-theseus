@@ -661,6 +661,17 @@ class ToolApprovalStore:
             pending.tool_name, pending.content
         )
 
+    def pending_count_for(self, owner: str, *, owner_created: float | None = None) -> int:
+        """Count live cards without returning capabilities or consuming them."""
+        user = _normalized_owner(owner)
+        with self._lock:
+            now = time.time()
+            return sum(
+                card.owner == user and card.expires_at > now
+                and (owner_created is None or card.created_at >= owner_created)
+                for card in self._pending.values()
+            )
+
     def peek(self, approval_id: Any) -> PendingToolApproval | None:
         now = time.time()
         with self._lock:
