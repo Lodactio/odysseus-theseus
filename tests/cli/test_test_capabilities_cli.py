@@ -1603,24 +1603,40 @@ def test_child_runs_in_a_new_session_without_controlling_terminal():
 
 
 def test_child_launches_with_high_numbered_descriptors_open():
-    import resource
+    # Run in a child process so raising a low soft RLIMIT_NOFILE (e.g. 1024 on
+    # hosted Linux runners) never mutates the pytest worker's descriptor limit.
+    harness = (
+        "import json, os, pathlib, resource, sys\n"
+        "from tests.helpers.cli_loader import load_script\n"
+        "cli = load_script('test-capabilities')\n"
+        "soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)\n"
+        "target = 2048\n"
+        "if soft < target:\n"
+        "    new_soft = target if hard == resource.RLIM_INFINITY else min(target, hard)\n"
+        "    assert new_soft > 1050, f'RLIMIT_NOFILE hard limit too low ({hard})'\n"
+        "    resource.setrlimit(resource.RLIMIT_NOFILE, (new_soft, hard))\n"
+        "opened = []\n"
+        "try:\n"
+        "    while True:\n"
+        "        fd = os.open(os.devnull, os.O_RDONLY)\n"
+        "        opened.append(fd)\n"
+        "        if fd > 1024:\n"
+        "            break\n"
+        f"    check = cli.run_child([sys.executable, '-I', '-c', 'raise SystemExit(0)'], "
+        f"10, env={{}}, cwd=pathlib.Path({str(ROOT)!r}), exit_only=True)\n"
+        "finally:\n"
+        "    for fd in opened:\n"
+        "        os.close(fd)\n"
+        "print(json.dumps({'max_fd': opened[-1], 'check': check}))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", harness], cwd=ROOT, capture_output=True, text=True, timeout=30,
+    )
 
-    soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
-    if soft <= 1050:
-        pytest.skip(f"RLIMIT_NOFILE soft limit too low ({soft})")
-    opened = []
-    try:
-        while True:
-            fd = os.open(os.devnull, os.O_RDONLY)
-            opened.append(fd)
-            if fd > 1024:
-                break
-        check = _raw("raise SystemExit(0)", exit_only=True)
-    finally:
-        for fd in opened:
-            os.close(fd)
-
-    assert opened[-1] > 1024
+    assert done.returncode == 0, done.stderr
+    data = json.loads(done.stdout)
+    assert data["max_fd"] > 1024
+    check = data["check"]
     assert (check["availability"], check["status"], check["raw_exit"]) == ("available", "available", 0)
 
 
