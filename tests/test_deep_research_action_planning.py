@@ -2,6 +2,8 @@ import asyncio
 import json
 import time
 
+import pytest
+
 from src.deep_research import DeepResearcher
 from src.research_navigator import ResearchAction, ResearchNavigator, ResearchPage
 
@@ -338,6 +340,32 @@ def test_direct_reads_do_not_consume_search_fetch_budget(monkeypatch):
     assert researcher.analyzed_urls[1]["requested_by"] == "web_search"
 
 
+def test_direct_link_duplicate_does_not_consume_search_slot(monkeypatch):
+    monkeypatch.setattr("src.settings.get_setting", lambda _key, default=None: default)
+    navigator = _ActionNavigator()
+    researcher = _researcher(navigator)
+    researcher.max_urls_per_round = 1
+    direct = "https://official.gov/direct"
+    alternate = "https://docs.example.com/alternate"
+
+    async def search(_query, *, count):
+        return [{"url": direct, "title": "Official manual"}, {"url": alternate, "title": "Alternate manual"}]
+
+    async def extract(url, _question, title):
+        if url == alternate:
+            return {"url": url, "title": title, "summary": "Alternate evidence"}
+
+    navigator.search = search
+    researcher._fetch_and_extract = extract
+    findings = asyncio.run(researcher._execute_research_actions(
+        [ResearchAction("web_fetch", {"url": direct}), ResearchAction("web_search", {"query": "manual"})],
+        "Find the manual",
+    ))
+
+    assert [finding["url"] for finding in findings] == [alternate]
+    assert [page["url"] for page in researcher.analyzed_urls] == [direct, alternate]
+
+
 def test_explicit_url_extraction_dedupes_and_strips_sentence_punctuation():
     researcher = _researcher(_ActionNavigator())
 
@@ -438,6 +466,56 @@ def test_generate_queries_rejects_meta_only_queries():
     ))
 
     assert queries == ["Gustav III Swedish king dancing"]
+
+
+@pytest.mark.parametrize("reply", [
+    '["", "   ", null, false]',
+    TimeoutError("planner deadline"),
+    RuntimeError("model unavailable"),
+])
+def test_generate_queries_recovers_from_unusable_reply(reply):
+    researcher = _researcher(_ActionNavigator())
+
+    async def planner(*_args, **_kwargs):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    researcher._llm = planner
+
+    assert asyncio.run(researcher._generate_queries("Where is Sweden?", "", 1)) == [
+        "Sweden", "Sweden fact check", "Sweden reliable sources",
+    ]
+
+
+def test_query_array_respects_round_budget_and_dispatches_unique_queries():
+    researcher = _researcher(_ActionNavigator())
+    researcher.queries_used.add("previous query")
+    dispatched = []
+
+    async def planner(*_args, **_kwargs):
+        return json.dumps([
+            " previous query ", " Previous  Query ", " ", " Swedish  geography ", "swedish geography",
+            'Sweden "Nordic region"', "Sweden site:example.org", "SITE:example.org Sweden",
+            "Sweden demographics", "Beyond the round budget",
+        ])
+
+    async def search(query):
+        dispatched.append(query)
+        return []
+
+    researcher._llm = planner
+    researcher._search = search
+
+    async def run():
+        queries = await researcher._generate_queries("Where is Sweden?", "", 1)
+        await researcher._search_and_extract(queries, "Where is Sweden?")
+
+    asyncio.run(run())
+    assert dispatched == [
+        "Swedish  geography", 'Sweden "Nordic region"',
+        "Sweden site:example.org", "Sweden demographics",
+    ]
 
 
 def test_search_result_prioritization_drops_generic_hits_when_topic_hits_exist():
